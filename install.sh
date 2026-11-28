@@ -86,7 +86,7 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR"
 
 info "Compile MFADemo…"
-swiftc \
+swiftc -parse-as-library \
     -o "$MACOS_DIR/MFADemo" \
     -framework SwiftUI \
     -framework AppKit \
