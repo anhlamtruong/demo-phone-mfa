@@ -21,6 +21,9 @@ enum DemoState: String {
 class DemoViewModel: ObservableObject {
     @Published var logLines: [String] = []
     @Published var state: DemoState = .ready
+    @Published var auth8Url = ""
+    @Published var migrateAccounts = ""
+    @Published var showMigrate = false
 
     private var process: Process?
 
@@ -186,9 +189,6 @@ class DemoViewModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var vm = DemoViewModel()
-    @State private var auth8Url = ""
-    @State private var migrateAccounts = ""
-    @State private var showMigrate = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -209,31 +209,31 @@ struct ContentView: View {
                     .controlSize(.large)
                     .disabled(vm.isRunning)
 
-                Button(showMigrate ? "Ẩn Auth8" : "Migrate → Auth8") {
-                    showMigrate.toggle()
+                Button(vm.showMigrate ? "Ẩn Auth8" : "Migrate → Auth8") {
+                    vm.showMigrate.toggle()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
                 .disabled(vm.isRunning)
             }
 
-            if showMigrate {
+            if vm.showMigrate {
                 VStack(spacing: 8) {
                     HStack {
-                        TextField("Auth8 URL", text: $auth8Url)
+                        TextField("Auth8 URL", text: $vm.auth8Url)
                             .textFieldStyle(.roundedBorder)
                         Button("Quét Duo") { vm.listDuoAccounts() }
                             .disabled(vm.isRunning)
                     }
                     HStack {
-                        TextField("Accounts (để trống = tất cả)", text: $migrateAccounts)
+                        TextField("Accounts (để trống = tất cả)", text: $vm.migrateAccounts)
                             .textFieldStyle(.roundedBorder)
                         Button("Bắt đầu Migration") {
-                            vm.migrate(auth8Url: auth8Url, accounts: migrateAccounts)
+                            vm.migrate(auth8Url: vm.auth8Url, accounts: vm.migrateAccounts)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.purple)
-                        .disabled(vm.isRunning || auth8Url.isEmpty)
+                        .disabled(vm.isRunning || vm.auth8Url.isEmpty)
                     }
                 }
                 .padding(.horizontal, 4)

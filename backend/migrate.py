@@ -67,10 +67,18 @@ def list_duo_accounts() -> list[str]:
     script = ("# task: List all accounts in Duo Mobile\n"
               + lister + "\nrun()\n")
     result = run_phone_script(script, timeout=60)
+    if result.returncode != 0:
+        log("❌ Không quét được Duo Mobile.")
+        if result.stderr:
+            for line in result.stderr.strip().splitlines()[-3:]:
+                log(f"  phone-harness: {line}")
+        return []
     for line in result.stdout.splitlines():
         if line.startswith("ACCOUNTS:"):
             try:
-                return json.loads(line[len("ACCOUNTS:"):])
+                accounts = json.loads(line[len("ACCOUNTS:"):])
+                if isinstance(accounts, list) and all(isinstance(name, str) for name in accounts):
+                    return accounts
             except json.JSONDecodeError:
                 pass
     log("⚠️  Không lấy được danh sách account từ Duo.")
@@ -343,6 +351,7 @@ def main():
                 log(f"  {i}. {name}")
         else:
             log("Không tìm thấy account nào.")
+            sys.exit(1)
         return
 
     if not args.auth8_url:
