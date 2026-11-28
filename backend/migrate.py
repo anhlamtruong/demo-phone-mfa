@@ -338,9 +338,53 @@ def migrate_accounts(auth8_url: str, accounts: list[str], client: OpenAI, model:
 # CLI
 # ---------------------------------------------------------------------------
 
+def migrate_to_authn8(accounts: list[str]) -> dict:
+    """Scan Duo for each account, grab current code to verify, register in AuthN8 vault."""
+    from authn8 import Vault
+
+    vault = Vault()
+    results = {}
+
+    log(f"\n{'='*60}")
+    log(f"Migration: {len(accounts)} accounts → AuthN8 vault")
+    log(f"{'='*60}\n")
+
+    for i, account in enumerate(accounts, 1):
+        log(f"[{i}/{len(accounts)}] 📱 {account}")
+
+        if vault.has(account):
+            log(f"  = Đã có trong AuthN8, bỏ qua")
+            results[account] = {"status": "exists"}
+            continue
+
+        log(f"  Đang lấy code từ Duo để verify…")
+        code = get_code_from_duo(account)
+
+        if code:
+            log(f"  ✅ Verified (code: ***{code[-2:]})")
+            vault.add(account, "", digits=6, period=30)
+            log(f"  → Đã thêm vào AuthN8 (proxy mode — sẽ dùng phone-harness lấy code)")
+            results[account] = {"status": "added_proxy"}
+        else:
+            log(f"  ⚠️  Không verify được — thêm vào AuthN8 không verify")
+            vault.add(account, "", digits=6, period=30)
+            results[account] = {"status": "added_unverified"}
+
+    success = sum(1 for r in results.values() if r["status"] in ("added_proxy", "exists"))
+    log(f"\n{'='*60}")
+    log(f"KẾT QUẢ: {success}/{len(results)} accounts OK")
+    log(f"  Vault: {vault.count} accounts total")
+    log(f"  Dùng: python authn8.py list (xem tất cả)")
+    log(f"  Agent: GET http://127.0.0.1:8028/code/<name>")
+    log(f"{'='*60}")
+
+    return results
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Batch 2FA migration: Duo → Auth8")
-    parser.add_argument("--auth8-url", help="Auth8 migration page URL")
+    parser = argparse.ArgumentParser(description="Batch 2FA migration: Duo → Auth8/AuthN8")
+    parser.add_argument("--auth8-url", help="Auth8 migration page URL (browser automation)")
+    parser.add_argument("--to-authn8", action="store_true", help="Import Duo accounts into local AuthN8 vault")
     parser.add_argument("--accounts", help="Comma-separated account names (default: auto-detect from Duo)")
     parser.add_argument("--list-only", action="store_true", help="Just list Duo accounts, don't migrate")
     args = parser.parse_args()
@@ -359,8 +403,24 @@ def main():
             sys.exit(1)
         return
 
+    # Determine target
+    if args.to_authn8:
+        if args.accounts:
+            account_list = [a.strip() for a in args.accounts.split(",")]
+        else:
+            log("📱 Đang quét Duo Mobile…")
+            account_list = list_duo_accounts()
+            if not account_list:
+                log("❌ Không tìm thấy account nào trên Duo.")
+                sys.exit(1)
+            log(f"Tìm thấy {len(account_list)} accounts")
+        migrate_to_authn8(account_list)
+        return
+
     if not args.auth8_url:
-        log("❌ Cần --auth8-url. Ví dụ: python migrate.py --auth8-url https://app.auth8.com/migrate")
+        log("❌ Cần --auth8-url hoặc --to-authn8")
+        log("   python migrate.py --to-authn8                    # → local AuthN8 vault")
+        log("   python migrate.py --auth8-url https://...        # → Auth8 web")
         sys.exit(1)
 
     # Discover accounts

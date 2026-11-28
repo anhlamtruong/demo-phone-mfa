@@ -113,6 +113,34 @@ class DemoViewModel: ObservableObject {
         }
     }
 
+    func migrateToAuthN8(accounts: String) {
+        guard !isRunning else { return }
+        state = .running
+        logLines = []
+        addLog("📱 Scan Duo → AuthN8 vault…")
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = appSupport.appendingPathComponent("MFADemo")
+        let venvPython = base.appendingPathComponent("venv/bin/python").path
+        let script = base.appendingPathComponent("migrate.py").path
+        let envFile = base.appendingPathComponent(".env").path
+
+        guard FileManager.default.fileExists(atPath: venvPython) else {
+            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
+            state = .error
+            return
+        }
+
+        var args = ["--to-authn8"]
+        if !accounts.isEmpty {
+            args += ["--accounts", accounts]
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.runProcess(python: venvPython, script: script, args: args, envFile: envFile)
+        }
+    }
+
     private func runProcess(python: String, script: String, args: [String], envFile: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: python)
@@ -220,20 +248,30 @@ struct ContentView: View {
             if vm.showMigrate {
                 VStack(spacing: 8) {
                     HStack {
-                        TextField("Auth8 URL", text: $vm.auth8Url)
+                        TextField("Accounts (để trống = tất cả)", text: $vm.migrateAccounts)
                             .textFieldStyle(.roundedBorder)
                         Button("Quét Duo") { vm.listDuoAccounts() }
                             .disabled(vm.isRunning)
                     }
-                    HStack {
-                        TextField("Accounts (để trống = tất cả)", text: $vm.migrateAccounts)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Bắt đầu Migration") {
-                            vm.migrate(auth8Url: vm.auth8Url, accounts: vm.migrateAccounts)
+                    HStack(spacing: 12) {
+                        Button("Scan → AuthN8") {
+                            vm.migrateToAuthN8(accounts: vm.migrateAccounts)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.purple)
-                        .disabled(vm.isRunning || vm.auth8Url.isEmpty)
+                        .tint(.green)
+                        .controlSize(.large)
+                        .disabled(vm.isRunning)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                TextField("Auth8 URL (optional)", text: $vm.auth8Url)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("→ Auth8 Web") {
+                                    vm.migrate(auth8Url: vm.auth8Url, accounts: vm.migrateAccounts)
+                                }
+                                .disabled(vm.isRunning || vm.auth8Url.isEmpty)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 4)
