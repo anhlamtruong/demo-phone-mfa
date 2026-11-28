@@ -74,7 +74,9 @@ info "Python venv OK"
 # ── Copy backend + .env ──────────────────────────────────────────────────
 cp "$SCRIPT_DIR/backend/demo.py" "$APP_SUPPORT/demo.py"
 cp "$SCRIPT_DIR/backend/duo_reader.py" "$APP_SUPPORT/duo_reader.py"
-info "demo.py → $APP_SUPPORT/"
+cp "$SCRIPT_DIR/backend/duo_lister.py" "$APP_SUPPORT/duo_lister.py"
+cp "$SCRIPT_DIR/backend/migrate.py" "$APP_SUPPORT/migrate.py"
+info "backend → $APP_SUPPORT/"
 
 if [[ -f "$SCRIPT_DIR/.env" ]]; then
     cp "$SCRIPT_DIR/.env" "$APP_SUPPORT/.env"

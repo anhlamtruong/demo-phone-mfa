@@ -50,14 +50,70 @@ class DemoViewModel: ObservableObject {
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runProcess(python: venvPython, script: script, scenario: scenario, envFile: envFile)
+            self?.runProcess(python: venvPython, script: script, args: ["--scenario", scenario], envFile: envFile)
         }
     }
 
-    private func runProcess(python: String, script: String, scenario: String, envFile: String) {
+    func migrate(auth8Url: String, accounts: String) {
+        guard !isRunning else { return }
+        state = .running
+        logLines = []
+        addLog("Bắt đầu migration → Auth8…")
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = appSupport.appendingPathComponent("MFADemo")
+        let venvPython = base.appendingPathComponent("venv/bin/python").path
+        let script = base.appendingPathComponent("migrate.py").path
+        let envFile = base.appendingPathComponent(".env").path
+
+        guard FileManager.default.fileExists(atPath: venvPython) else {
+            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
+            state = .error
+            return
+        }
+        guard FileManager.default.fileExists(atPath: script) else {
+            addLog("❌ Không tìm thấy migrate.py.")
+            state = .error
+            return
+        }
+
+        var args = ["--auth8-url", auth8Url]
+        if !accounts.isEmpty {
+            args += ["--accounts", accounts]
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.runProcess(python: venvPython, script: script, args: args, envFile: envFile)
+        }
+    }
+
+    func listDuoAccounts() {
+        guard !isRunning else { return }
+        state = .running
+        logLines = []
+        addLog("📱 Đang quét Duo Mobile…")
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = appSupport.appendingPathComponent("MFADemo")
+        let venvPython = base.appendingPathComponent("venv/bin/python").path
+        let script = base.appendingPathComponent("migrate.py").path
+        let envFile = base.appendingPathComponent(".env").path
+
+        guard FileManager.default.fileExists(atPath: venvPython) else {
+            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
+            state = .error
+            return
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.runProcess(python: venvPython, script: script, args: ["--list-only"], envFile: envFile)
+        }
+    }
+
+    private func runProcess(python: String, script: String, args: [String], envFile: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: python)
-        proc.arguments = [script, "--scenario", scenario]
+        proc.arguments = [script] + args
 
         var env = ProcessInfo.processInfo.environment
         if FileManager.default.fileExists(atPath: envFile) {
@@ -130,14 +186,17 @@ class DemoViewModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var vm = DemoViewModel()
+    @State private var auth8Url = ""
+    @State private var migrateAccounts = ""
+    @State private var showMigrate = false
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 12) {
             Text("Demo MFA — AI + iPhone")
                 .font(.system(size: 24, weight: .bold))
-                .padding(.top, 12)
+                .padding(.top, 8)
 
-            HStack(spacing: 20) {
+            HStack(spacing: 16) {
                 Button("Demo Facebook") { vm.run(scenario: "facebook") }
                     .buttonStyle(.borderedProminent)
                     .tint(.blue)
@@ -149,6 +208,35 @@ struct ContentView: View {
                     .tint(.red)
                     .controlSize(.large)
                     .disabled(vm.isRunning)
+
+                Button(showMigrate ? "Ẩn Auth8" : "Migrate → Auth8") {
+                    showMigrate.toggle()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(vm.isRunning)
+            }
+
+            if showMigrate {
+                VStack(spacing: 8) {
+                    HStack {
+                        TextField("Auth8 URL", text: $auth8Url)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Quét Duo") { vm.listDuoAccounts() }
+                            .disabled(vm.isRunning)
+                    }
+                    HStack {
+                        TextField("Accounts (để trống = tất cả)", text: $migrateAccounts)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Bắt đầu Migration") {
+                            vm.migrate(auth8Url: auth8Url, accounts: migrateAccounts)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.purple)
+                        .disabled(vm.isRunning || auth8Url.isEmpty)
+                    }
+                }
+                .padding(.horizontal, 4)
             }
 
             HStack {
@@ -182,7 +270,7 @@ struct ContentView: View {
             }
         }
         .padding(20)
-        .frame(width: 620, height: 480)
+        .frame(width: 680, height: 540)
     }
 
     private var statusColor: Color {
