@@ -1,8 +1,10 @@
-"""Apply the phone-harness 0.3.3 Vision options workaround on this Mac.
+"""Apply phone-harness 0.3.3 compatibility workarounds on this Mac.
 
 Passing a bridged Python dict to VNImageRequestHandler raises
 NSInvalidArgumentException on the tested macOS/PyObjC combination. No options
 are needed, so use the native nil value instead. Run with the tool's Python.
+The live Mirroring toolbar is also excluded from interstitial detection;
+actual connection, passcode and permission prompts remain visible.
 """
 
 from importlib.util import find_spec
@@ -24,6 +26,36 @@ def main():
         print("phone-harness Vision OCR options workaround already applied")
     else:
         print("phone-harness OCR implementation differs; leaving it unchanged")
+
+    mirror_spec = find_spec("phone_harness.mirror")
+    if mirror_spec is None or mirror_spec.origin is None:
+        raise SystemExit("Cannot locate phone_harness.mirror in this environment")
+    mirror_path = Path(mirror_spec.origin)
+    source = mirror_path.read_text()
+    before = "    walk(target)\n    return out"
+    legacy_after = (
+        "    walk(target)\n"
+        "    # MFADemo: native live-stream toolbar buttons are not interstitials.\n"
+        "    return [(role, text, node) for role, text, node in out\n"
+        "            if not (role == 'AXButton' and text in {'Home Screen', 'App Switcher'})]"
+    )
+    after = (
+        "    walk(target)\n"
+        "    # MFADemo: toolbar/window chrome is not a connection interstitial.\n"
+        "    return [(role, text, node) for role, text, node in out\n"
+        "            if not (role == 'AXButton' and (\n"
+        "                text in {'Home Screen', 'App Switcher'} or\n"
+        "                _AS.AXUIElementCopyAttributeValue(node, 'AXSubrole', None)[1]\n"
+        "                in {'AXCloseButton', 'AXMinimizeButton', 'AXZoomButton'}))]"
+    )
+    source = source.replace(legacy_after, before, 1)
+    if before in source:
+        mirror_path.write_text(source.replace(before, after, 1))
+        print("Applied phone-harness live toolbar detection workaround")
+    elif after in source:
+        print("phone-harness live toolbar detection workaround already applied")
+    else:
+        print("phone-harness mirror implementation differs; leaving it unchanged")
 
 
 if __name__ == "__main__":

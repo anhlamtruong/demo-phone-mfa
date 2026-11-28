@@ -66,7 +66,10 @@ def list_duo_accounts() -> list[str]:
     lister = Path(__file__).with_name("duo_lister.py").read_text()
     script = ("# task: List all accounts in Duo Mobile\n"
               + lister + "\nrun()\n")
-    result = run_phone_script(script, timeout=60)
+    result = run_phone_script(script, timeout=180)
+    for line in result.stdout.splitlines():
+        if line.startswith("SCAN_STATUS:"):
+            log(line)
     if result.returncode != 0:
         log("❌ Không quét được Duo Mobile.")
         if result.stderr:

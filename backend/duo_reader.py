@@ -6,7 +6,13 @@ import time
 
 
 def service_labels(boxes, service):
+    service, separator, account = service.partition(" :: ")
     labels = [b for b in boxes if service.casefold() in b["text"].casefold()]
+    if separator:
+        labels = [label for label in labels if any(
+            8 < box["y"] - label["y"] < 35 and
+            box["text"].strip().casefold() == account.strip().casefold()
+            for box in boxes)]
     issuer_labels = [b for b in labels if "third" in b["text"].casefold()]
     if issuer_labels:
         return issuer_labels
