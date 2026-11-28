@@ -88,7 +88,10 @@ class Vault:
 
     def _load(self) -> dict:
         if self.path.exists():
-            data = json.loads(self.path.read_text())
+            text = self.path.read_text().strip()
+            if not text:
+                return {"accounts": {}, "meta": {"version": 1}}
+            data = json.loads(text)
             if not isinstance(data, dict) or not isinstance(data.get("accounts"), dict):
                 raise ValueError("Invalid AuthN8 vault; refusing to replace existing data")
             return data
