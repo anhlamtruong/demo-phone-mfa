@@ -77,6 +77,7 @@ cp "$SCRIPT_DIR/backend/duo_reader.py" "$APP_SUPPORT/duo_reader.py"
 cp "$SCRIPT_DIR/backend/duo_lister.py" "$APP_SUPPORT/duo_lister.py"
 cp "$SCRIPT_DIR/backend/migrate.py" "$APP_SUPPORT/migrate.py"
 cp "$SCRIPT_DIR/backend/authn8.py" "$APP_SUPPORT/authn8.py"
+cp "$SCRIPT_DIR/backend/extract_secrets.py" "$APP_SUPPORT/extract_secrets.py"
 info "backend → $APP_SUPPORT/"
 
 if [[ -f "$SCRIPT_DIR/.env" ]]; then

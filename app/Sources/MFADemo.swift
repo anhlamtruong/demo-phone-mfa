@@ -141,6 +141,36 @@ class DemoViewModel: ObservableObject {
         }
     }
 
+    func extractSecrets(accounts: String) {
+        guard !isRunning else { return }
+        state = .running
+        logLines = []
+        addLog("🔑 Extract TOTP secrets → AuthN8…")
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = appSupport.appendingPathComponent("MFADemo")
+        let venvPython = base.appendingPathComponent("venv/bin/python").path
+        let script = base.appendingPathComponent("extract_secrets.py").path
+        let envFile = base.appendingPathComponent(".env").path
+
+        guard FileManager.default.fileExists(atPath: venvPython) else {
+            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
+            state = .error
+            return
+        }
+
+        var args: [String] = []
+        if accounts.isEmpty {
+            args = ["--all"]
+        } else {
+            args = ["--accounts", accounts]
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.runProcess(python: venvPython, script: script, args: args, envFile: envFile)
+        }
+    }
+
     private func runProcess(python: String, script: String, args: [String], envFile: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: python)
@@ -262,16 +292,21 @@ struct ContentView: View {
                         .controlSize(.large)
                         .disabled(vm.isRunning)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                TextField("Auth8 URL (optional)", text: $vm.auth8Url)
-                                    .textFieldStyle(.roundedBorder)
-                                Button("→ Auth8 Web") {
-                                    vm.migrate(auth8Url: vm.auth8Url, accounts: vm.migrateAccounts)
-                                }
-                                .disabled(vm.isRunning || vm.auth8Url.isEmpty)
-                            }
+                        Button("🔑 Extract Secrets") {
+                            vm.extractSecrets(accounts: vm.migrateAccounts)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.large)
+                        .disabled(vm.isRunning)
+                    }
+                    HStack {
+                        TextField("Auth8 URL (optional)", text: $vm.auth8Url)
+                            .textFieldStyle(.roundedBorder)
+                        Button("→ Auth8 Web") {
+                            vm.migrate(auth8Url: vm.auth8Url, accounts: vm.migrateAccounts)
+                        }
+                        .disabled(vm.isRunning || vm.auth8Url.isEmpty)
                     }
                 }
                 .padding(.horizontal, 4)
