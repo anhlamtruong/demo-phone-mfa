@@ -203,7 +203,11 @@ class Auth8Agent:
             return "Clicked."
         elif name == "browser_fill":
             field, value = args["field"], args["value"]
-            log(f"  AI fill: {field}")
+            if value == "__CODE__" or "code" in field.lower() or "totp" in field.lower():
+                value = getattr(self, "_pending_code", "")
+                log(f"  AI fill: {field} (code filled securely)")
+            else:
+                log(f"  AI fill: {field}")
             try:
                 self.page.get_by_label(field, exact=False).first.fill(value, timeout=5000)
             except Exception:
@@ -220,11 +224,12 @@ class Auth8Agent:
         return f"Unknown tool: {name}"
 
     def enter_code(self, account_name: str, code: str, max_steps: int = 15) -> bool:
+        self._pending_code = code
         system_prompt = (
             f"You are entering a TOTP code into Auth8 for the account '{account_name}'. "
-            f"The 6-digit code is: {code}. "
             f"Look at the page, find the right field for the TOTP/verification code, "
-            f"type the code, and submit/confirm it. "
+            f"and call browser_fill with value='__CODE__' — the system fills the real code securely. "
+            f"NEVER put the actual code in your messages or tool calls. "
             f"If you see an 'account name' or 'service' field, enter '{account_name}'. "
             f"When done successfully, call report_done(success=true). "
             f"If something goes wrong, call report_done(success=false, message='what went wrong')."
@@ -290,16 +295,13 @@ def migrate_accounts(auth8_url: str, accounts: list[str], client: OpenAI, model:
             code = get_code_from_duo(account)
 
             if not code:
-                log(f"  ⚠️  FALLBACK: Không lấy được code tự động.")
-                log(f"  👉 Hãy đọc code cho {account} từ Duo Mobile trên iPhone")
-                log(f"  ⏳ Chờ nhập code thủ công… (nhập vào Auth8 trên browser)")
-                results[account] = {"status": "fallback", "code": None}
-                # Navigate to Auth8 for manual entry
+                log(f"  ⚠️  FALLBACK: Không lấy được code tự động cho {account}.")
+                log(f"  👉 Hãy đọc code từ Duo Mobile trên iPhone và nhập thủ công vào Auth8")
                 page.goto(auth8_url, wait_until="domcontentloaded", timeout=30000)
                 time.sleep(2)
-                log(f"  ⏸️  Auth8 đã mở — nhập code thủ công cho {account}")
-                input(f"  Nhấn Enter khi đã xong {account}...")
-                results[account]["status"] = "manual"
+                log(f"  ⏸️  Auth8 đã mở — chờ 60 giây để nhập code thủ công…")
+                time.sleep(60)
+                results[account] = {"status": "manual"}
                 continue
 
             log(f"  ✅ Code: ***{code[-2:]}")
@@ -314,12 +316,12 @@ def migrate_accounts(auth8_url: str, accounts: list[str], client: OpenAI, model:
 
             if success:
                 log(f"  ✅ {account} → Auth8 OK")
-                results[account] = {"status": "success", "code": f"***{code[-2:]}"}
+                results[account] = {"status": "success"}
             else:
-                log(f"  ❌ {account} → Auth8 FAIL")
-                log(f"  👉 FALLBACK: Code là {code} — nhập thủ công vào Auth8")
-                results[account] = {"status": "fallback_with_code", "code": code}
-                input(f"  Nhấn Enter khi đã xong {account}...")
+                log(f"  ❌ {account} → Auth8 AI failed")
+                log(f"  👉 FALLBACK: Đọc code từ Duo trên iPhone và nhập thủ công (60 giây)…")
+                time.sleep(60)
+                results[account] = {"status": "manual"}
 
             time.sleep(1)
 
@@ -383,16 +385,16 @@ def main():
     log("KẾT QUẢ MIGRATION")
     log(f"{'='*60}")
     success = sum(1 for r in results.values() if r["status"] == "success")
-    manual = sum(1 for r in results.values() if r["status"] in ("manual", "fallback_with_code"))
-    failed = sum(1 for r in results.values() if r["status"] == "fallback")
+    manual = sum(1 for r in results.values() if r["status"] == "manual")
+    failed = sum(1 for r in results.values() if r["status"] not in ("success", "manual"))
     log(f"  ✅ Tự động: {success}")
     log(f"  👤 Thủ công: {manual}")
     log(f"  ❌ Thất bại: {failed}")
     log(f"  Tổng: {len(results)}")
 
     for name, r in results.items():
-        status = {"success": "✅", "manual": "👤", "fallback_with_code": "👤", "fallback": "❌"}
-        log(f"  {status.get(r['status'], '?')} {name}: {r['status']}")
+        icon = {"success": "✅", "manual": "👤"}.get(r["status"], "❌")
+        log(f"  {icon} {name}: {r['status']}")
 
     sys.exit(0 if failed == 0 else 1)
 
