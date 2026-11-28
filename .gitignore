@@ -1,0 +1,7 @@
+.env
+build/
+*.app
+__pycache__/
+.venv/
+venv/
+.DS_Store
