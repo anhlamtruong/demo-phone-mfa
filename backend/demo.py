@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -192,6 +193,15 @@ class BrowserAgent:
             snapshot = self.page.locator("body").inner_text(timeout=5000)
         return self.redact_passwords(snapshot)[:8000]
 
+    def facebook_logged_in(self) -> bool:
+        url = urlsplit(self.page.url)
+        if url.scheme != "https" or url.hostname not in {"facebook.com", "www.facebook.com", "m.facebook.com"}:
+            return False
+        if url.path.startswith(("/login", "/checkpoint", "/two_step_verification", "/recover", "/auth_platform")):
+            return False
+        cookies = {c["name"]: c["value"] for c in self.page.context.cookies("https://www.facebook.com")}
+        return bool(cookies.get("c_user") and cookies.get("xs"))
+
     def execute_tool(self, name: str, args: dict) -> str:
         if name == "browser_snapshot":
             snap = self.snapshot()
@@ -201,15 +211,15 @@ class BrowserAgent:
             text = args["text"]
             log(f"AI đang bấm: {text}")
             try:
-                loc = self.page.get_by_text(text, exact=False).first
+                loc = self.page.get_by_role("button", name=text, exact=True).first
                 loc.click(timeout=5000)
             except Exception:
                 try:
-                    loc = self.page.get_by_role("button", name=text).first
+                    loc = self.page.get_by_role("link", name=text, exact=True).first
                     loc.click(timeout=5000)
                 except Exception:
                     try:
-                        loc = self.page.get_by_role("link", name=text).first
+                        loc = self.page.get_by_text(text, exact=True).first
                         loc.click(timeout=5000)
                     except Exception as e:
                         return f"Could not click '{text}': {e}"
@@ -284,7 +294,10 @@ class BrowserAgent:
 
             msg = response.choices[0].message
 
-            if msg.content and "DONE" in msg.content:
+            if msg.content and msg.content.strip() == "DONE":
+                if self.scenario == "facebook" and not self.facebook_logged_in():
+                    log("❌ AI báo DONE nhưng chưa xác nhận được phiên đăng nhập Facebook.")
+                    return False
                 log("Đăng nhập thành công ✅")
                 return True
 
