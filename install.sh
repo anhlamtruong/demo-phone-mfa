@@ -46,6 +46,13 @@ APP_SUPPORT="$HOME/Library/Application Support/MFADemo"
 VENV="$APP_SUPPORT/venv"
 BUILD_DIR="$SCRIPT_DIR/build"
 
+PHONE_HARNESS_PYTHON="$(uv tool dir)/phone-harness/bin/python"
+if [[ -x "$PHONE_HARNESS_PYTHON" ]]; then
+    "$PHONE_HARNESS_PYTHON" "$SCRIPT_DIR/scripts/patch_phone_harness_ocr.py"
+else
+    warn "phone-harness không nằm trong uv tool env; bỏ qua bản vá Vision OCR."
+fi
+
 mkdir -p "$APP_SUPPORT"
 mkdir -p "$BUILD_DIR"
 
