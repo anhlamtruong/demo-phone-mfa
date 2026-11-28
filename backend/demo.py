@@ -37,6 +37,10 @@ def get_env(key: str) -> str:
 # phone-harness: get 2FA code from Duo Mobile on the real iPhone
 # ---------------------------------------------------------------------------
 
+class PhoneSetupRequired(RuntimeError):
+    pass
+
+
 def get_code_from_duo(service: str) -> str | None:
     """Run phone-harness to read a TOTP code from Duo Mobile on the iPhone."""
     reader = Path(__file__).with_name("duo_reader.py").read_text()
@@ -70,6 +74,11 @@ def get_code_from_duo(service: str) -> str | None:
 
     if "FAIL" in stdout:
         log("⚠️  Không tìm thấy code trên Duo Mobile. Kiểm tra iPhone đã khóa và Duo đã mở.")
+    if "universalAccessAuthWarn" in result.stderr:
+        raise PhoneSetupRequired(
+            "macOS đang chờ cấp quyền cho ứng dụng. Hoàn tất hộp quyền trong "
+            "System Settings, đóng hộp đó rồi bấm Demo lại."
+        )
     if result.stderr:
         for line in result.stderr.strip().splitlines()[-3:]:
             log(f"  phone-harness: {line}")
@@ -322,7 +331,11 @@ class BrowserAgent:
                 except json.JSONDecodeError:
                     fn_args = {}
 
-                result = self.execute_tool(fn_name, fn_args)
+                try:
+                    result = self.execute_tool(fn_name, fn_args)
+                except PhoneSetupRequired as e:
+                    log(f"⏳ {e}")
+                    return False
                 self.messages.append({
                     "role": "tool",
                     "tool_call_id": tc.id,

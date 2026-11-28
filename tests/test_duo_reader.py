@@ -1,6 +1,8 @@
 import unittest
+from unittest.mock import Mock, patch
 
 from backend.duo_reader import read_fresh_code, select_code
+from backend.demo import PhoneSetupRequired, get_code_from_duo
 
 
 def boxes(code="123 456"):
@@ -12,6 +14,12 @@ def boxes(code="123 456"):
 
 
 class DuoReaderTest(unittest.TestCase):
+    def test_macos_permission_dialog_stops_phone_retry_loop(self):
+        result = Mock(stdout="", stderr="universalAccessAuthWarn still has focus", returncode=1)
+        with patch("backend.demo.subprocess.run", return_value=result):
+            with self.assertRaises(PhoneSetupRequired):
+                get_code_from_duo("Facebook")
+
     def test_does_not_take_preceding_accounts_closer_code(self):
         value, info = select_code(boxes(), "Facebook")
         self.assertEqual(value, "123456")
