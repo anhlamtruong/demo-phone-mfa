@@ -338,11 +338,14 @@ def migrate_accounts(auth8_url: str, accounts: list[str], client: OpenAI, model:
 # CLI
 # ---------------------------------------------------------------------------
 
-def migrate_to_authn8(accounts: list[str]) -> dict:
+def migrate_to_authn8(accounts: list[str], vault_path=None) -> dict:
     """Scan Duo for each account, grab current code to verify, register in AuthN8 vault."""
-    from authn8 import Vault
+    if __package__:
+        from .authn8 import Vault
+    else:
+        from authn8 import Vault
 
-    vault = Vault()
+    vault = Vault(vault_path)
     results = {}
 
     log(f"\n{'='*60}")
@@ -361,7 +364,7 @@ def migrate_to_authn8(accounts: list[str]) -> dict:
         code = get_code_from_duo(account)
 
         if code:
-            log(f"  ✅ Verified (code: ***{code[-2:]})")
+            log("  ✅ Đọc được mã từ Duo (chưa xác minh với dịch vụ)")
             vault.add(account, "", digits=6, period=30)
             log(f"  → Đã thêm vào AuthN8 (proxy mode — sẽ dùng phone-harness lấy code)")
             results[account] = {"status": "added_proxy"}
@@ -385,6 +388,7 @@ def main():
     parser = argparse.ArgumentParser(description="Batch 2FA migration: Duo → Auth8/AuthN8")
     parser.add_argument("--auth8-url", help="Auth8 migration page URL (browser automation)")
     parser.add_argument("--to-authn8", action="store_true", help="Import Duo accounts into local AuthN8 vault")
+    parser.add_argument("--vault", type=Path, help="Use an alternate local AuthN8 vault file")
     parser.add_argument("--accounts", help="Comma-separated account names (default: auto-detect from Duo)")
     parser.add_argument("--list-only", action="store_true", help="Just list Duo accounts, don't migrate")
     args = parser.parse_args()
@@ -414,7 +418,9 @@ def main():
                 log("❌ Không tìm thấy account nào trên Duo.")
                 sys.exit(1)
             log(f"Tìm thấy {len(account_list)} accounts")
-        migrate_to_authn8(account_list)
+        results = migrate_to_authn8(account_list, args.vault)
+        if any(r["status"] == "added_unverified" for r in results.values()):
+            sys.exit(1)
         return
 
     if not args.auth8_url:

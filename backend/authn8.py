@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """AuthN8 — Local TOTP vault for storing secrets and generating codes on demand.
 
-Stores TOTP secrets in an encrypted JSON file. Agents call get_code() instead
+Stores accounts in a permission-restricted local JSON file (not encrypted).
+Agents call get_code() instead
 of phone-harness each time they need a 2FA code.
 
 Usage:
     # Add a secret manually
     python authn8.py add --name "Facebook :: user@example.com" --secret JBSWY3DPEHPK3PXP
 
-    # Import from migration scan (reads codes + extracts secrets from Duo)
-    python authn8.py import --from-duo
+    # Register Duo account metadata as phone-backed proxies (no secret extraction)
+    python authn8.py import-duo
 
     # Get current code for an account
     python authn8.py code --name "Facebook :: user@example.com"
@@ -33,9 +34,11 @@ import os
 import struct
 import sys
 import time
+import tempfile
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from threading import Lock
+from urllib.parse import unquote, urlsplit
 
 # ---------------------------------------------------------------------------
 # TOTP implementation (no external dependency)
@@ -68,11 +71,11 @@ def time_remaining(period: int = 30) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Vault — encrypted local storage
+# Vault — permission-restricted local storage
 # ---------------------------------------------------------------------------
 
 class Vault:
-    """Stores TOTP account secrets in a JSON file, optionally encrypted."""
+    """Local JSON storage with owner-only permissions, without encryption."""
 
     def __init__(self, path: str | Path | None = None):
         if path is None:
@@ -85,19 +88,26 @@ class Vault:
 
     def _load(self) -> dict:
         if self.path.exists():
-            try:
-                return json.loads(self.path.read_text())
-            except (json.JSONDecodeError, OSError):
-                return {"accounts": {}, "meta": {"version": 1}}
+            data = json.loads(self.path.read_text())
+            if not isinstance(data, dict) or not isinstance(data.get("accounts"), dict):
+                raise ValueError("Invalid AuthN8 vault; refusing to replace existing data")
+            return data
         return {"accounts": {}, "meta": {"version": 1}}
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2, ensure_ascii=False))
+        # Write with mode 0600 from creation, then replace atomically. Never
+        # truncate the current vault or briefly expose new secrets via umask.
+        descriptor, temporary = tempfile.mkstemp(prefix=".authn8-", dir=self.path.parent)
         try:
-            self.path.chmod(0o600)
-        except OSError:
-            pass
+            with os.fdopen(descriptor, "w") as stream:
+                json.dump(self._data, stream, indent=2, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
     def add(self, name: str, secret: str, digits: int = 6, period: int = 30,
             algorithm: str = "sha1", issuer: str = "", account: str = "") -> None:
@@ -107,8 +117,8 @@ class Vault:
                 "digits": digits,
                 "period": period,
                 "algorithm": algorithm,
-                "issuer": issuer or name.split(" :: ")[0] if " :: " in name else name,
-                "account": account or (name.split(" :: ")[1] if " :: " in name else ""),
+                "issuer": issuer or name.split(" :: ", 1)[0],
+                "account": account or (name.split(" :: ", 1)[1] if " :: " in name else ""),
                 "added_at": int(time.time()),
             }
             self._save()
@@ -149,9 +159,11 @@ class Vault:
     @staticmethod
     def _phone_fallback(name: str) -> str | None:
         try:
-            from migrate import get_code_from_duo
-            service = name.split(" :: ")[0] if " :: " in name else name
-            return get_code_from_duo(service)
+            if __package__:
+                from .migrate import get_code_from_duo
+            else:
+                from migrate import get_code_from_duo
+            return get_code_from_duo(name)
         except Exception:
             return None
 
@@ -203,19 +215,20 @@ class AuthN8Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length))
 
     def do_GET(self):
-        if self.path == "/accounts":
+        path = urlsplit(self.path).path
+        if path == "/accounts":
             accounts = self.vault.list_accounts()
             self._json_response({"accounts": accounts, "count": len(accounts)})
 
-        elif self.path.startswith("/code/"):
-            name = self.path[6:].replace("%20", " ").replace("+", " ")
+        elif path.startswith("/code/"):
+            name = unquote(path[6:])
             code, ttl = self.vault.get_code_with_ttl(name)
             if code:
                 self._json_response({"name": name, "code": code, "ttl": ttl})
             else:
                 self._json_response({"error": f"Account '{name}' not found"}, 404)
 
-        elif self.path == "/health":
+        elif path == "/health":
             self._json_response({"status": "ok", "accounts": self.vault.count})
 
         else:
@@ -264,6 +277,8 @@ def run_server(vault: Vault, port: int = 8028):
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped.", flush=True)
+    finally:
+        server.server_close()
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +287,7 @@ def run_server(vault: Vault, port: int = 8028):
 
 def main():
     parser = argparse.ArgumentParser(description="AuthN8 — Local TOTP vault")
+    parser.add_argument("--vault", type=Path, help="Use an alternate local vault file")
     sub = parser.add_subparsers(dest="command")
 
     p_add = sub.add_parser("add", help="Add a TOTP account")
@@ -297,7 +313,7 @@ def main():
     p_export = sub.add_parser("export", help="Export vault (names only, no secrets)")
 
     args = parser.parse_args()
-    vault = Vault()
+    vault = Vault(args.vault)
 
     if args.command == "add":
         try:
@@ -326,9 +342,7 @@ def main():
             return
         print(f"AuthN8 Vault — {len(accounts)} accounts:\n", flush=True)
         for i, acct in enumerate(accounts, 1):
-            code, ttl = vault.get_code_with_ttl(acct["name"])
             print(f"  {i:2d}. {acct['name']}", flush=True)
-            print(f"      Code: {code}  (expires in {ttl}s)", flush=True)
 
     elif args.command == "remove":
         if vault.remove(args.name):
@@ -342,7 +356,10 @@ def main():
 
     elif args.command == "import-duo":
         print("📱 Importing accounts from Duo scan into AuthN8 (proxy mode)…", flush=True)
-        from migrate import list_duo_accounts
+        if __package__:
+            from .migrate import list_duo_accounts
+        else:
+            from migrate import list_duo_accounts
         accounts = list_duo_accounts()
         if not accounts:
             print("❌ No accounts found on Duo.", flush=True)
