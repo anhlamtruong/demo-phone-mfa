@@ -167,11 +167,30 @@ class BrowserAgent:
         self.password_env_key = "FB_PASSWORD" if scenario == "facebook" else "GOOGLE_PASSWORD"
         self.messages: list[dict] = []
 
+    def redact_passwords(self, text: str) -> str:
+        passwords = {
+            os.environ.get("FB_PASSWORD", ""),
+            os.environ.get("GOOGLE_PASSWORD", ""),
+        }
+        try:
+            passwords.update(self.page.locator('input[type="password"]').evaluate_all(
+                "elements => elements.map(element => element.value).filter(Boolean)"
+            ))
+        except Exception:
+            pass
+        for password in sorted(passwords - {""}, key=len, reverse=True):
+            # ARIA snapshots and Playwright error messages can quote/escape values.
+            for value in {password, json.dumps(password)[1:-1],
+                          json.dumps(password, ensure_ascii=False)[1:-1]}:
+                text = text.replace(value, "[REDACTED]")
+        return text
+
     def snapshot(self) -> str:
         try:
-            return self.page.accessibility.snapshot().__repr__()[:8000]
+            snapshot = self.page.locator("body").aria_snapshot(timeout=5000)
         except Exception:
-            return self.page.content()[:4000]
+            snapshot = self.page.locator("body").inner_text(timeout=5000)
+        return self.redact_passwords(snapshot)[:8000]
 
     def execute_tool(self, name: str, args: dict) -> str:
         if name == "browser_snapshot":
@@ -288,7 +307,7 @@ class BrowserAgent:
                 self.messages.append({
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": result,
+                    "content": self.redact_passwords(result),
                 })
 
         log("⚠️  Hết bước AI mà chưa đăng nhập xong.")
