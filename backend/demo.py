@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -36,43 +37,21 @@ def get_env(key: str) -> str:
 # phone-harness: get 2FA code from Duo Mobile on the real iPhone
 # ---------------------------------------------------------------------------
 
-DUO_SCRIPT_TEMPLATE = r'''
-open_app("Duo Mobile")
-wait_stable()
-import re, time
-SERVICE = "__SERVICE__"
-def grab():
-    boxes = screen()
-    hit = [b for b in boxes if SERVICE.lower() in b["text"].lower()]
-    codes = [(b, "".join(m.groups())) for b in boxes
-             if (m := re.fullmatch(r"(\d{3})\s?(\d{3})", b["text"].strip()))]
-    if not codes:
-        return None
-    if hit:
-        codes.sort(key=lambda c: abs(c[0]["y"] - hit[0]["y"]))
-    return codes[0][1]
-code = grab()
-for _ in range(5):
-    if code: break
-    scroll("down", 0.5); time.sleep(1.2)
-    code = grab()
-if code:
-    time.sleep(1.0)
-    code = grab() or code
-print("CODE:" + code if code else "FAIL")
-'''
-
-
 def get_code_from_duo(service: str) -> str | None:
     """Run phone-harness to read a TOTP code from Duo Mobile on the iPhone."""
-    script = DUO_SCRIPT_TEMPLATE.replace("__SERVICE__", service)
+    reader = Path(__file__).with_name("duo_reader.py").read_text()
+    script = ("# task: Complete the user's MFA demo with the personal iPhone\n"
+              "# step: Read a fresh code from the matching Duo account\n"
+              + reader + "\nrun(" + json.dumps(service) + ")\n")
+    executable = shutil.which("phone-harness") or str(Path.home() / ".local/bin/phone-harness")
     try:
         result = subprocess.run(
-            ["phone-harness"],
+            [executable],
             input=script,
             capture_output=True,
             text=True,
             timeout=120,
+            env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0"},
         )
     except FileNotFoundError:
         log("❌ phone-harness chưa cài. Chạy: uv tool install phone-harness")
@@ -82,8 +61,11 @@ def get_code_from_duo(service: str) -> str | None:
         return None
 
     stdout = result.stdout
+    for line in stdout.splitlines():
+        if line.startswith("DUO_STATUS:"):
+            log(line)
     m = re.search(r"CODE:(\d{6})", stdout)
-    if m:
+    if m and result.returncode == 0:
         return m.group(1)
 
     if "FAIL" in stdout:
@@ -140,7 +122,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "get_code_from_duo",
-            "description": "Get a 6-digit 2FA/TOTP code from the Duo Mobile app on the connected iPhone. Call this when the site asks for a verification code.",
+            "description": "Read a fresh TOTP code from Duo on the iPhone, fill the verification field and submit it immediately. Call this at the verification-code screen. The code is handled locally and is not returned; take a browser_snapshot afterward.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -167,12 +149,14 @@ class BrowserAgent:
         self.model = model
         self.password_env_key = "FB_PASSWORD" if scenario == "facebook" else "GOOGLE_PASSWORD"
         self.messages: list[dict] = []
+        self.sensitive_values: set[str] = set()
 
     def redact_passwords(self, text: str) -> str:
         passwords = {
             os.environ.get("FB_PASSWORD", ""),
             os.environ.get("GOOGLE_PASSWORD", ""),
         }
+        passwords.update(self.sensitive_values)
         try:
             passwords.update(self.page.locator('input[type="password"]').evaluate_all(
                 "elements => elements.map(element => element.value).filter(Boolean)"
@@ -201,6 +185,15 @@ class BrowserAgent:
             return False
         cookies = {c["name"]: c["value"] for c in self.page.context.cookies("https://www.facebook.com")}
         return bool(cookies.get("c_user") and cookies.get("xs"))
+
+    def wait_for_facebook_session(self, timeout: float = 8) -> bool:
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.facebook_logged_in():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self.page.wait_for_timeout(250)
 
     def execute_tool(self, name: str, args: dict) -> str:
         if name == "browser_snapshot":
@@ -251,8 +244,18 @@ class BrowserAgent:
             log("Đang lấy code từ Duo trên iPhone…")
             code = get_code_from_duo(service)
             if code:
-                log("Đã có code, đang điền…")
-                return f"The 6-digit code is: {code}"
+                self.sensitive_values.add(code)
+                log("Đã có mã mới, đang điền và xác thực…")
+                try:
+                    field = self.page.get_by_role("textbox", name=re.compile(r"code|mã", re.I)).first
+                    field.fill(code, timeout=5000)
+                    self.page.get_by_role("button", name=re.compile(
+                        r"^(Continue|Next|Verify|Confirm|Tiếp tục|Tiếp|Xác minh)$", re.I
+                    )).first.click(timeout=5000)
+                    time.sleep(2)
+                    return "Fresh code filled and submitted locally. Take a snapshot to check the result."
+                except Exception as e:
+                    return self.redact_passwords(f"Could not submit verification code: {e}")
             else:
                 return "FAIL: could not read the code from the iPhone. The user should check that the iPhone is locked and on the desk."
 
@@ -267,7 +270,7 @@ class BrowserAgent:
             f"The email is: {email}. "
             f"For the password field, call browser_fill with value='__FROM_ENV__' — the system fills it securely. "
             f"NEVER put the actual password in your messages or tool calls. "
-            f"When the site asks for a 2FA / verification code, call get_code_from_duo(service='{service}'). "
+            f"When the site asks for a 2FA / verification code, call get_code_from_duo(service='{service}'); it fills and submits the code for you. Never invent or type a code yourself. "
             f"Start by calling browser_snapshot to see the page, then proceed step by step. "
             f"After each action, take another snapshot to see the result. "
             f"When you see the logged-in home page or dashboard, respond with DONE."
@@ -280,6 +283,9 @@ class BrowserAgent:
         self.messages.append({"role": "user", "content": f"Here is the current page:\n{snap}\n\nPlease log in."})
 
         for step in range(max_steps):
+            if self.scenario == "facebook" and self.facebook_logged_in():
+                log("Đăng nhập thành công ✅ (đã xác nhận phiên Facebook)")
+                return True
             try:
                 response = self.client.chat.completions.create(
                     model=self.model,
@@ -295,7 +301,7 @@ class BrowserAgent:
             msg = response.choices[0].message
 
             if msg.content and msg.content.strip() == "DONE":
-                if self.scenario == "facebook" and not self.facebook_logged_in():
+                if self.scenario == "facebook" and not self.wait_for_facebook_session():
                     log("❌ AI báo DONE nhưng chưa xác nhận được phiên đăng nhập Facebook.")
                     return False
                 log("Đăng nhập thành công ✅")
@@ -323,6 +329,9 @@ class BrowserAgent:
                     "content": self.redact_passwords(result),
                 })
 
+        if self.scenario == "facebook" and self.wait_for_facebook_session():
+            log("Đăng nhập thành công ✅ (đã xác nhận phiên Facebook)")
+            return True
         log("⚠️  Hết bước AI mà chưa đăng nhập xong.")
         return False
 
@@ -402,7 +411,7 @@ def main():
     )
     args = parser.parse_args()
 
-    load_dotenv()
+    load_dotenv(Path(__file__).with_name(".env"), override=True)
 
     ai_base_url = get_env("AI_BASE_URL")
     ai_api_key = get_env("AI_API_KEY")
