@@ -152,7 +152,7 @@ def rewind_accounts():
         raise RuntimeError("Could not reach the top of the Duo account list")
 
 
-def run():
+def scan_cards():
     ensure_device()
     open_accounts()
     rewind_accounts()
@@ -183,10 +183,18 @@ def run():
     if len(cards) != expected:
         raise RuntimeError("Duo scan coverage does not match its Accounts count")
     cards.sort(key=lambda card: card["position"])
+    return cards
+
+
+def account_selectors(cards):
     seen: dict[str, int] = {}
     selectors = []
     for card in cards:
         base = card["label"] + " :: " + card["account"]
         seen[base] = seen.get(base, 0) + 1
         selectors.append(base if seen[base] == 1 else f"{base} #{seen[base]}")
-    print("ACCOUNTS:" + json.dumps(selectors), flush=True)
+    return selectors
+
+
+def run():
+    print("ACCOUNTS:" + json.dumps(account_selectors(scan_cards())), flush=True)

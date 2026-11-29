@@ -5,18 +5,23 @@ The AI agent logs into each service, navigates to 2FA/authenticator setup,
 reads the TOTP secret key, stores it in AuthN8, and verifies by entering
 an AuthN8-generated code back into the service.
 
+Secret extraction requires loopback inference. The operator must verify that
+the runtime behind that endpoint is local and coordinate live enrollment.
+
 Usage:
     python extract_secrets.py --accounts "Facebook :: user@email.com"
     python extract_secrets.py --all         # all accounts from AuthN8 vault
 """
 
 import argparse
+import ipaddress
 import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -36,6 +41,29 @@ def get_env(key: str) -> str:
         log(f"❌ Thiếu biến môi trường: {key}")
         sys.exit(1)
     return val
+
+
+def require_local_model_url(base_url: str) -> str:
+    """Reject off-machine inference before creating a model or browser client.
+
+    Loopback is a necessary transport check, not proof that a local proxy does
+    its inference locally. The operator must also verify the model runtime.
+    """
+    try:
+        parsed = urlsplit(base_url)
+        host = parsed.hostname or ""
+        local = host.lower() == "localhost"
+        if not local:
+            local = ipaddress.ip_address(host).is_loopback
+        valid = (parsed.scheme in {"http", "https"} and local
+                 and not parsed.username and not parsed.password
+                 and not parsed.query and not parsed.fragment)
+        parsed.port  # Validate the port without including the URL in errors.
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("Secret extraction requires an approved local model on a loopback URL; no model request was sent.")
+    return base_url
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +209,11 @@ class SecretExtractorAgent:
         self.sensitive_values: set[str] = set()
         self._extracted_secret: str | None = None
         self._pending_code: str | None = None
+        self._verification_active = False
+        self._code_filled = False
+        self._code_submitted = False
+        self._verification_baseline = ""
+        self._verification_snapshot: str | None = None
 
     def redact(self, text: str) -> str:
         passwords = {os.environ.get(self.password_env_key, "")}
@@ -197,7 +230,24 @@ class SecretExtractorAgent:
             snap = self.page.locator("body").aria_snapshot(timeout=5000)
         except Exception:
             snap = self.page.locator("body").inner_text(timeout=5000)
-        return self.redact(snap)[:8000]
+        result = self.redact(snap)[:8000]
+        if self._verification_active and self._code_submitted:
+            self._verification_snapshot = result
+        return result
+
+    def verification_evidence(self) -> bool:
+        """Require fresh page evidence, rather than a model's success claim."""
+        if not (self._code_filled and self._code_submitted and self._verification_snapshot):
+            return False
+        current = " ".join(self._verification_snapshot.casefold().split())
+        previous = " ".join(self._verification_baseline.casefold().split())
+        if re.search(r"\b(?:not verified|not successful|incomplete|invalid code|incorrect code|"
+                     r"verification failed|code was rejected|try again)\b", current):
+            return False
+        markers = ("authenticator app added", "authenticator app updated",
+                   "authenticator app changed", "verification successful",
+                   "two-factor authentication enabled")
+        return any(marker in current and marker not in previous for marker in markers)
 
     def _read_secret_from_page(self) -> str | None:
         """Read TOTP secret directly from page DOM — never via AI."""
@@ -241,18 +291,20 @@ class SecretExtractorAgent:
                     except Exception as e:
                         return f"Could not click '{text}': {e}"
             time.sleep(1.5)
+            if self._verification_active and self._code_filled:
+                self._code_submitted = True
+                self._verification_snapshot = None
             return "Clicked."
 
         elif name == "browser_fill":
             field, value = args["field"], args["value"]
+            verification_code = value == "__CODE__"
             if value == "__FROM_ENV__" or "password" in field.lower():
                 value = os.environ.get(self.password_env_key, "")
                 log(f"    AI fill: {field} (password filled securely)")
             elif value == "__CODE__":
                 if self._pending_code:
                     value = self._pending_code
-                    self._pending_code = None
-                    self._code_submitted = True
                     log(f"    AI fill: {field} (verification code filled securely)")
                 else:
                     return "No pending code available. Use get_duo_code first or wait for report_secret verification."
@@ -270,11 +322,21 @@ class SecretExtractorAgent:
                         loc = self.page.get_by_role("textbox", name=re.compile(field, re.I)).first
                         loc.fill(value, timeout=5000)
                     except Exception as e:
-                        return f"Could not fill '{field}': {e}"
+                        return self.redact(f"Could not fill '{field}': {e}")
+            if verification_code:
+                self._pending_code = None
+                if self._verification_active:
+                    self._code_filled = True
+                    self._code_submitted = False
+                    self._verification_snapshot = None
             time.sleep(0.5)
             return "Filled."
 
         elif name == "browser_navigate":
+            if self._verification_active:
+                self._code_filled = False
+                self._code_submitted = False
+                self._verification_snapshot = None
             url = args["url"]
             log(f"    AI navigate: {url}")
             self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -383,10 +445,9 @@ class SecretExtractorAgent:
                     verified = self._verify_and_complete(secret, messages)
                     if verified:
                         return secret
-                    log(f"    ⚠️  Verification failed, continuing extraction…")
-                    messages.append({"role": "user", "content": "The verification code was rejected by the service. The secret may be wrong. Navigate to the setup page again and call report_secret_visible when you see the key."})
+                    log("    ⚠️  Verification could not be proven. Stopping for owner review; not starting another enrollment.")
                     self._extracted_secret = None
-                    continue
+                    return None
 
                 if result.startswith("EXTRACTION_FAILED:"):
                     return None
@@ -397,6 +458,13 @@ class SecretExtractorAgent:
         return None
 
     def _verify_and_complete(self, secret: str, messages: list) -> bool:
+        try:
+            return self._run_verification(secret, messages)
+        finally:
+            self._verification_active = False
+            self._pending_code = None
+
+    def _run_verification(self, secret: str, messages: list) -> bool:
         """Generate a code from the secret, have the AI enter it and confirm via snapshot."""
         try:
             from authn8 import totp
@@ -406,8 +474,12 @@ class SecretExtractorAgent:
         code = totp(secret)
         self._pending_code = code
         self.sensitive_values.add(code)
+        self._verification_active = True
+        self._code_filled = False
         self._code_submitted = False
-        log(f"    Verifying secret — generated code: ***{code[-2:]}")
+        self._verification_snapshot = None
+        self._verification_baseline = self.snapshot()
+        log("    Verifying secret — generated code: ***")
 
         verify_tools = EXTRACT_TOOLS + [{
             "type": "function",
@@ -467,11 +539,11 @@ class SecretExtractorAgent:
                     fn_args = {}
 
                 if tc.function.name == "confirm_verification":
-                    evidence = fn_args.get("evidence", "")
-                    if not self._code_submitted:
-                        messages.append({"role": "tool", "tool_call_id": tc.id, "content": "REJECTED: You must fill the code field with __CODE__ and submit the form BEFORE calling confirm_verification. Take a snapshot, fill the code, submit, then take another snapshot to check."})
+                    if not self.verification_evidence():
+                        messages.append({"role": "tool", "tool_call_id": tc.id, "content": "REJECTED: Verification needs a successful code fill, a submission action and a fresh page snapshot showing a new accepted-authenticator result. A model claim alone is not evidence."})
                         continue
-                    log(f"    ✅ AI confirms verification: {evidence[:100]}")
+                    log("    ✅ New authenticator acceptance found in the post-submission page snapshot")
+                    self._verification_active = False
                     return True
 
                 if tc.function.name == "report_failure":
@@ -520,20 +592,32 @@ def get_service_config(account_name: str) -> dict | None:
     }
 
 
+def credential_matches_account(account_name: str, email: str) -> bool:
+    """Never reuse one service credential for another explicit email card."""
+    _, separator, account = account_name.partition(" :: ")
+    if not separator:
+        return True
+    account = re.sub(r"\s+#\d+$", "", account).strip()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+", account):
+        return True  # Non-email labels still require the operator's mapping.
+    return account.casefold() == email.strip().casefold()
+
+
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
 
 def extract_secrets(accounts: list[str], vault_path=None) -> dict:
     """Extract TOTP secrets from each service and store in AuthN8."""
+    base_url = require_local_model_url(get_env("AI_BASE_URL"))
     from authn8 import Vault, totp as generate_totp
 
     vault = Vault(vault_path)
     client = OpenAI(
-        base_url=get_env("AI_BASE_URL"),
+        base_url=base_url,
         api_key=get_env("AI_API_KEY"),
     )
-    model = os.environ.get("AI_MODEL", "gpt-4o")
+    model = get_env("AI_MODEL")
     results = {}
 
     log(f"\n{'='*60}")
@@ -570,6 +654,11 @@ def extract_secrets(accounts: list[str], vault_path=None) -> dict:
             if not os.environ.get(password_env):
                 log(f"  ⚠️  Thiếu {password_env} trong .env — bỏ qua")
                 results[account] = {"status": "skipped", "reason": f"missing {password_env}"}
+                continue
+
+            if not credential_matches_account(account, email):
+                log("  ⚠️  Configured credential does not match this account's email — skipping")
+                results[account] = {"status": "skipped", "reason": "credential_account_mismatch"}
                 continue
 
             start_url = config.get("login_url") or config.get("security_url")
@@ -646,8 +735,12 @@ def main():
         log("❌ Cần --accounts hoặc --all")
         sys.exit(1)
 
-    results = extract_secrets(accounts, args.vault)
-    if any(r["status"] in ("failed", "error") for r in results.values()):
+    try:
+        results = extract_secrets(accounts, args.vault)
+    except ValueError as exc:
+        log(f"❌ {exc}")
+        sys.exit(1)
+    if any(r["status"] not in ("extracted", "exists") for r in results.values()):
         sys.exit(1)
 
 

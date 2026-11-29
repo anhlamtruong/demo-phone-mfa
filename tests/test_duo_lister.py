@@ -34,6 +34,8 @@ class DuoListerTest(unittest.TestCase):
         duo_lister.remember_cards(cards, [first, second], 0)
         duo_lister.remember_cards(cards, [{**second, "y": 180}], 100)
         self.assertEqual(len(cards), 2)
+        self.assertEqual(duo_lister.account_selectors(cards), [
+            "Google :: synthetic", "Google :: synthetic #2"])
 
     def test_scroll_alignment_is_measured_instead_of_assumed(self):
         before = [box("Unique issuer", 400), box("Unique account", 420)]
