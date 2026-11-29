@@ -56,3 +56,15 @@ class DuoListerTest(unittest.TestCase):
         result = service_labels(boxes, "Google - Third-Party :: second@example.invalid")
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["y"], 500)
+
+    def test_app_may_reopen_below_the_accounts_header(self):
+        window = {"y": 0, "h": 1000}
+        cards = [{"label": "Google - Third-Party"}, {"label": "Third-Party"}]
+        views = [([], window, []), ([], window, []),
+                 ([box("Duo Mobile", 400)], window, []), ([], window, cards)]
+        with patch.object(duo_lister, "read_view", side_effect=views), \
+                patch.object(duo_lister, "home", create=True), \
+                patch.object(duo_lister, "press", create=True), \
+                patch.object(duo_lister, "tap", create=True), \
+                patch.object(duo_lister, "settle"):
+            duo_lister.open_accounts()

@@ -100,10 +100,14 @@ def read_view():
     return boxes, window, list_accounts(boxes, window)
 
 
+def is_accounts_view(boxes, records):
+    return account_count(boxes) is not None or (len(records) >= 2 and
+            any("third-party" in row["label"].casefold() for row in records))
+
+
 def open_accounts():
     boxes, window, records = read_view()
-    if account_count(boxes) is not None or (len(records) >= 2 and
-            any("third-party" in row["label"].casefold() for row in records)):
+    if is_accounts_view(boxes, records):
         return
     home()
     settle()
@@ -123,8 +127,8 @@ def open_accounts():
             # Spotlight/Home Screen labels sit below their app icon.
             tap(icons[0]["x"], icons[0]["y"] - 35)
             settle()
-            boxes, _, _ = read_view()
-            if account_count(boxes) is not None:
+            boxes, _, records = read_view()
+            if is_accounts_view(boxes, records):
                 return
             raise RuntimeError("Duo app selection did not open the Accounts screen")
         if attempt == 0:
@@ -133,10 +137,7 @@ def open_accounts():
     raise RuntimeError("Could not verify the Duo Accounts screen; refusing to scan search results")
 
 
-def run():
-    ensure_device()
-    open_accounts()
-
+def rewind_accounts():
     # Begin at the top even if a prior session left Duo near the bottom.
     previous = None
     for _ in range(25):
@@ -149,6 +150,12 @@ def run():
         settle()
     else:
         raise RuntimeError("Could not reach the top of the Duo account list")
+
+
+def run():
+    ensure_device()
+    open_accounts()
+    rewind_accounts()
 
     boxes, window, _ = read_view()
     expected = account_count(boxes)
