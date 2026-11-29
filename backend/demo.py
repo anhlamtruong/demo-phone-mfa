@@ -55,14 +55,14 @@ def get_code_from_duo(service: str) -> str | None:
             input=script,
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=300 if " :: " in service else 180,
             env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0"},
         )
     except FileNotFoundError:
         log("❌ phone-harness chưa cài. Chạy: uv tool install phone-harness")
         return None
     except subprocess.TimeoutExpired:
-        log("❌ phone-harness hết thời gian chờ (180s)")
+        log("❌ phone-harness hết thời gian chờ")
         return None
 
     stdout = result.stdout

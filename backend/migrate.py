@@ -97,7 +97,7 @@ def get_code_from_duo(service: str) -> str | None:
     navigation = Path(__file__).with_name("duo_lister.py").read_text()
     script = ("# task: Read a fresh code from Duo Mobile\n"
               + navigation + "\n" + reader + "\nrun(" + json.dumps(service) + ")\n")
-    result = run_phone_script(script, timeout=180)
+    result = run_phone_script(script, timeout=300 if " :: " in service else 180)
 
     for line in result.stdout.splitlines():
         if line.startswith("DUO_STATUS:"):
