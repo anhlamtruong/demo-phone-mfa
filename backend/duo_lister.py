@@ -183,5 +183,10 @@ def run():
     if len(cards) != expected:
         raise RuntimeError("Duo scan coverage does not match its Accounts count")
     cards.sort(key=lambda card: card["position"])
-    selectors = [card["label"] + " :: " + card["account"] for card in cards]
+    seen: dict[str, int] = {}
+    selectors = []
+    for card in cards:
+        base = card["label"] + " :: " + card["account"]
+        seen[base] = seen.get(base, 0) + 1
+        selectors.append(base if seen[base] == 1 else f"{base} #{seen[base]}")
     print("ACCOUNTS:" + json.dumps(selectors), flush=True)

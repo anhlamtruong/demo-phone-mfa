@@ -7,6 +7,7 @@ import time
 
 def service_labels(boxes, service):
     service, separator, account = service.partition(" :: ")
+    account = re.sub(r'\s+#\d+$', '', account)
     labels = [b for b in boxes if service.casefold() in b["text"].casefold()]
     if separator:
         labels = [label for label in labels if any(
