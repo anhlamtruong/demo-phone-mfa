@@ -188,6 +188,8 @@ class SecretExtractorAgent:
         for pw in sorted(passwords - {""}, key=len, reverse=True):
             text = text.replace(pw, "[REDACTED]")
         text = re.sub(r'\b[A-Z2-7]{16,}\b', '[SECRET_REDACTED]', text)
+        text = re.sub(r'\b[a-z2-7]{16,}\b', '[SECRET_REDACTED]', text)
+        text = re.sub(r'\b[A-Za-z2-7]{16,}\b', '[SECRET_REDACTED]', text)
         return text
 
     def snapshot(self) -> str:
@@ -250,6 +252,7 @@ class SecretExtractorAgent:
                 if self._pending_code:
                     value = self._pending_code
                     self._pending_code = None
+                    self._code_submitted = True
                     log(f"    AI fill: {field} (verification code filled securely)")
                 else:
                     return "No pending code available. Use get_duo_code first or wait for report_secret verification."
@@ -403,6 +406,7 @@ class SecretExtractorAgent:
         code = totp(secret)
         self._pending_code = code
         self.sensitive_values.add(code)
+        self._code_submitted = False
         log(f"    Verifying secret — generated code: ***{code[-2:]}")
 
         verify_tools = EXTRACT_TOOLS + [{
@@ -464,6 +468,9 @@ class SecretExtractorAgent:
 
                 if tc.function.name == "confirm_verification":
                     evidence = fn_args.get("evidence", "")
+                    if not self._code_submitted:
+                        messages.append({"role": "tool", "tool_call_id": tc.id, "content": "REJECTED: You must fill the code field with __CODE__ and submit the form BEFORE calling confirm_verification. Take a snapshot, fill the code, submit, then take another snapshot to check."})
+                        continue
                     log(f"    ✅ AI confirms verification: {evidence[:100]}")
                     return True
 
