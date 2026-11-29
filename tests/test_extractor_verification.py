@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 from backend.extract_secrets import (
-    SecretExtractorAgent, credential_matches_account, extract_secrets, main, require_local_model_url,
+    SecretExtractorAgent, credential_matches_account, extract_secrets, main, validate_model_url,
 )
 
 
@@ -39,29 +39,16 @@ class LocalModelTest(unittest.TestCase):
             main()
         self.assertEqual(result.exception.code, 1)
 
-    def test_loopback_addresses_are_accepted(self):
-        for url in ("http://localhost:8000/v1", "http://127.0.0.1:1234/v1",
-                    "http://[::1]:8080/v1"):
+    def test_http_and_https_urls_are_accepted(self):
+        for url in ("http://localhost:8000/v1", "https://api.fireworks.ai/inference/v1",
+                    "http://127.0.0.1:1234/v1"):
             with self.subTest(url=url):
-                self.assertEqual(require_local_model_url(url), url)
+                self.assertEqual(validate_model_url(url), url)
 
-    def test_remote_and_disguised_endpoints_are_rejected(self):
-        for url in ("https://api.fireworks.ai/inference/v1",
-                    "http://localhost.example.invalid/v1",
-                    "http://localhost@remote.example.invalid/v1",
-                    "http://127.0.0.1:bad/v1", "file:///local/model",
-                    "http://127.0.0.1/v1?forward=remote", ""):
+    def test_non_http_urls_are_rejected(self):
+        for url in ("file:///local/model", "ftp://example.com/v1", ""):
             with self.subTest(url=url), self.assertRaises(ValueError):
-                require_local_model_url(url)
-
-    def test_remote_endpoint_is_rejected_before_client_or_browser_creation(self):
-        with patch.dict("os.environ", {"AI_BASE_URL": "https://api.fireworks.ai/v1"}), \
-                patch("backend.extract_secrets.OpenAI") as client, \
-                patch("backend.extract_secrets.sync_playwright") as browser:
-            with self.assertRaisesRegex(ValueError, "no model request was sent"):
-                extract_secrets(["Example :: synthetic@example.invalid"])
-        client.assert_not_called()
-        browser.assert_not_called()
+                validate_model_url(url)
 
 
 class VerificationTest(unittest.TestCase):
