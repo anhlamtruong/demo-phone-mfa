@@ -91,6 +91,30 @@ class DuoReaderTest(unittest.TestCase):
             locate.assert_called_once_with(second)
             fresh.assert_called_once_with(service, duo_reader.screen, label_y=250)
 
+    def test_expansion_relocates_duplicate_in_the_new_card_layout(self):
+        import contextlib
+        import io
+        service = "Example :: same #2"
+        first = {"label": "Example", "account": "same", "position": 100}
+        second = {**first, "position": 500}
+        moved_second = {**second, "position": 350}
+        window = {"x": 0, "w": 300}
+        with patch.object(duo_reader, "scan_cards", side_effect=[
+                    [first, second], [first, moved_second]], create=True) as scan, \
+                patch.object(duo_reader, "locate_card", side_effect=[
+                    (window, 250), (window, 150)]) as locate, \
+                patch.object(duo_reader, "screen", return_value=[], create=True), \
+                patch.object(duo_reader, "select_code", return_value=(None, {})), \
+                patch.object(duo_reader, "service_labels", return_value=[{"y": 250, "h": 12}]), \
+                patch.object(duo_reader, "tap", create=True), \
+                patch.object(duo_reader, "settle", create=True), \
+                patch.object(duo_reader, "read_fresh_code", return_value=("333333", {})) as fresh, \
+                contextlib.redirect_stdout(io.StringIO()):
+            duo_reader.run(service)
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(locate.call_args.args[0], moved_second)
+            fresh.assert_called_once_with(service, duo_reader.screen, label_y=150)
+
     def test_macos_permission_dialog_stops_phone_retry_loop(self):
         result = Mock(stdout="", stderr="universalAccessAuthWarn still has focus", returncode=1)
         with patch("backend.demo.subprocess.run", return_value=result):

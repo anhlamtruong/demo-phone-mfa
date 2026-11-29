@@ -128,6 +128,11 @@ def run_occurrence(service):
         tap(window["x"] + window["w"] * 0.88,
             label_y + matches[0].get("h", 12) * 0.8)
         settle()
+        # Expanding a card can scroll it into view or collapse another card.
+        # Rebuild its physical position from the new layout; the old screen
+        # row and even the old content offset are no longer authoritative.
+        target = occurrence_card(scan_cards(), service)
+        window, label_y = locate_card(target)
     value, info = read_fresh_code(service, screen, label_y=label_y)
     print("DUO_STATUS:" + json.dumps(info), flush=True)
     print("CODE:" + value if value else "FAIL", flush=True)

@@ -55,7 +55,7 @@ def get_code_from_duo(service: str) -> str | None:
             input=script,
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=300 if " :: " in service else 180,
             # The CLI's opt-out telemetry can include its task and stdout.
             # This process handles real account labels and OTPs; keep them local.
             env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
@@ -65,7 +65,7 @@ def get_code_from_duo(service: str) -> str | None:
         log("❌ phone-harness chưa cài. Chạy: uv tool install phone-harness")
         return None
     except subprocess.TimeoutExpired:
-        log("❌ phone-harness hết thời gian chờ (180s)")
+        log("❌ phone-harness hết thời gian chờ")
         return None
 
     stdout = result.stdout

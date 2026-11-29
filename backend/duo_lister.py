@@ -48,6 +48,13 @@ def list_accounts(boxes, window):
         title, subtitle = group[:2]
         if not 8 < subtitle["y"] - title["y"] < 30:
             continue
+        # A right-hand chevron and a left-hand brand logo can form a vertical
+        # OCR pair inside an expanded card. Real issuer/account lines overlap
+        # horizontally in the card's text column (OCR x is the box centre).
+        left = max(box["x"] - box.get("w", 0) / 2 for box in (title, subtitle))
+        right = min(box["x"] + box.get("w", 0) / 2 for box in (title, subtitle))
+        if right <= left:
+            continue
         if account_count([title]) is not None or title["text"].strip().casefold() in {
                 "duo mobile", "accounts", "settings", "back", "add", "copy"}:
             continue
