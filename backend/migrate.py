@@ -51,7 +51,10 @@ def run_phone_script(script_text: str, timeout: int = 120) -> subprocess.Complet
             capture_output=True,
             text=True,
             timeout=timeout,
-            env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0"},
+            # Account selectors and CLI stdout may contain private labels/OTPs.
+            # Override inherited telemetry settings for this invocation only.
+            env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
+                 "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"},
         )
     except FileNotFoundError:
         log("❌ phone-harness chưa cài. Chạy: uv tool install phone-harness")
