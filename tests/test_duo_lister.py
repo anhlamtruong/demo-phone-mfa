@@ -10,6 +10,16 @@ def box(text, y, width=200):
 
 
 class DuoListerTest(unittest.TestCase):
+    def test_expanded_card_icons_do_not_form_a_phantom_account(self):
+        title = {**box("Example - Third-Party", 350, 300), "x": 350}
+        account = {**box("public@example.invalid", 370, 600), "x": 500}
+        right_glyph = {**box(">>>", 500, 64), "x": 856}
+        left_logo = {**box("aws", 520, 40), "x": 188}
+        cards = duo_lister.list_accounts(
+            [title, account, right_glyph, left_logo], {"x": 0, "y": 0, "w": 1000, "h": 1000})
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["account"], "public@example.invalid")
+
     def test_only_account_cards_are_reported(self):
         boxes = [
             box("Face ID turned off", 200), box("Device notice", 220),
