@@ -127,22 +127,21 @@ EXTRACT_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "report_secret",
+            "name": "report_secret_visible",
             "description": (
-                "Report the TOTP secret key you found on the page. "
-                "The secret is a base32 string (letters A-Z, digits 2-7, usually 16-32 chars) "
-                "shown near a QR code when setting up an authenticator app. "
-                "After reporting, the system will verify it by generating a code."
+                "Call this when you can see a TOTP secret key / setup key on the page. "
+                "Do NOT copy the secret into your message — the system reads it directly from the page. "
+                "Just describe where on the page the key is shown."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "secret": {
+                    "location_hint": {
                         "type": "string",
-                        "description": "The TOTP secret key (base32 string).",
+                        "description": "Where on the page the secret is displayed (e.g. 'below the QR code', 'in the setup key field').",
                     },
                 },
-                "required": ["secret"],
+                "required": ["location_hint"],
             },
         },
     },
@@ -188,6 +187,7 @@ class SecretExtractorAgent:
         passwords.update(self.sensitive_values)
         for pw in sorted(passwords - {""}, key=len, reverse=True):
             text = text.replace(pw, "[REDACTED]")
+        text = re.sub(r'\b[A-Z2-7]{16,}\b', '[SECRET_REDACTED]', text)
         return text
 
     def snapshot(self) -> str:
@@ -196,6 +196,30 @@ class SecretExtractorAgent:
         except Exception:
             snap = self.page.locator("body").inner_text(timeout=5000)
         return self.redact(snap)[:8000]
+
+    def _read_secret_from_page(self) -> str | None:
+        """Read TOTP secret directly from page DOM — never via AI."""
+        try:
+            text = self.page.locator("body").inner_text(timeout=5000)
+        except Exception:
+            return None
+        matches = re.findall(r'\b([A-Z2-7]{16,64})\b', text)
+        for candidate in matches:
+            try:
+                from authn8 import decode_base32
+                decode_base32(candidate)
+                return candidate
+            except Exception:
+                continue
+        matches = re.findall(r'\b([a-zA-Z2-7]{16,64})\b', text)
+        for candidate in matches:
+            try:
+                from authn8 import decode_base32
+                decode_base32(candidate.upper())
+                return candidate.upper()
+            except Exception:
+                continue
+        return None
 
     def execute_tool(self, name: str, args: dict) -> str:
         if name == "browser_snapshot":
@@ -273,11 +297,15 @@ class SecretExtractorAgent:
                     return self.redact(f"Could not auto-submit Duo code: {e}. Try filling manually with browser_fill.")
             return "FAIL: could not read code from iPhone."
 
-        elif name == "report_secret":
-            secret = args["secret"].strip().upper().replace(" ", "")
-            log(f"    AI found secret: {secret[:4]}…{secret[-4:]}")
-            self._extracted_secret = secret
-            return f"SECRET_EXTRACTED:{secret}"
+        elif name == "report_secret_visible":
+            hint = args.get("location_hint", "")
+            log(f"    AI says secret visible: {hint}")
+            secret = self._read_secret_from_page()
+            if secret:
+                log(f"    Read secret from page: ***")
+                self._extracted_secret = secret
+                return f"SECRET_EXTRACTED"
+            return "Could not find a valid base32 secret on the page. Navigate closer to where the key is shown and try again."
 
         elif name == "report_failure":
             reason = args["reason"]
@@ -297,14 +325,15 @@ class SecretExtractorAgent:
             f"2. If the site asks for a 2FA/verification code during login, call get_duo_code(service='{issuer}')\n"
             f"3. Navigate to Security / 2FA / Authenticator app settings\n"
             f"4. Find the option to 'Set up authenticator app' or 'Change authenticator' or 'Show secret key'\n"
-            f"5. Look for the TOTP secret key — it's a base32 string (letters+digits, 16-32 chars) shown "
-            f"near the QR code, often labeled 'secret key', 'setup key', 'manual entry key', or similar\n"
-            f"6. Call report_secret(secret=<the key>) when you find it\n"
-            f"7. After reporting, the system will generate a verification code — fill it with value='__CODE__'\n\n"
+            f"5. Look for where the TOTP secret / setup key is displayed on the page "
+            f"(near a QR code, labeled 'secret key', 'setup key', 'manual entry key', or similar)\n"
+            f"6. Call report_secret_visible(location_hint='where you see it') — the system reads the key directly from the page\n"
+            f"7. After the system reads the key, it generates a verification code — fill it with value='__CODE__'\n\n"
             f"SECURITY RULES:\n"
             f"- NEVER put actual passwords in your messages — use '__FROM_ENV__'\n"
             f"- NEVER put actual TOTP codes in your messages — use '__CODE__' or get_duo_code\n"
-            f"- If you can't find the secret, call report_failure with the reason\n\n"
+            f"- NEVER copy or type the secret key — call report_secret_visible and the system reads it\n"
+            f"- If you can't find the secret setup page, call report_failure with the reason\n\n"
             f"Start by calling browser_snapshot to see the current page."
         )
 
@@ -345,14 +374,15 @@ class SecretExtractorAgent:
 
                 result = self.execute_tool(tc.function.name, fn_args)
 
-                if result.startswith("SECRET_EXTRACTED:"):
-                    secret = result.split(":", 1)[1]
-                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": "Secret received. Verifying…"})
+                if result == "SECRET_EXTRACTED":
+                    secret = self._extracted_secret
+                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": "Secret read from page. Generating verification code…"})
                     verified = self._verify_and_complete(secret, messages)
                     if verified:
                         return secret
                     log(f"    ⚠️  Verification failed, continuing extraction…")
-                    messages.append({"role": "user", "content": "The verification code was rejected. Try extracting the secret again or look for a different key."})
+                    messages.append({"role": "user", "content": "The verification code was rejected by the service. The secret may be wrong. Navigate to the setup page again and call report_secret_visible when you see the key."})
+                    self._extracted_secret = None
                     continue
 
                 if result.startswith("EXTRACTION_FAILED:"):
@@ -364,7 +394,7 @@ class SecretExtractorAgent:
         return None
 
     def _verify_and_complete(self, secret: str, messages: list) -> bool:
-        """Generate a code from the secret, have the AI enter it to verify."""
+        """Generate a code from the secret, have the AI enter it and confirm via snapshot."""
         try:
             from authn8 import totp
         except ImportError:
@@ -375,20 +405,45 @@ class SecretExtractorAgent:
         self.sensitive_values.add(code)
         log(f"    Verifying secret — generated code: ***{code[-2:]}")
 
+        verify_tools = EXTRACT_TOOLS + [{
+            "type": "function",
+            "function": {
+                "name": "confirm_verification",
+                "description": (
+                    "Call this ONLY after you have entered the verification code with __CODE__, "
+                    "submitted the form, AND taken a snapshot that shows the service accepted it "
+                    "(e.g. 'Authenticator app added', 'Verification successful', a success banner, "
+                    "or the security settings page showing the authenticator is now active). "
+                    "If the snapshot shows an error, rejection, or 'try again', do NOT call this."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "evidence": {"type": "string", "description": "What the page shows that confirms success."},
+                    },
+                    "required": ["evidence"],
+                },
+            },
+        }]
+
         messages.append({
             "role": "user",
             "content": (
-                "I've generated a verification code from the secret. "
-                "Please fill the verification/confirmation field with value='__CODE__' "
-                "and submit it to complete the authenticator setup. "
-                "Take a snapshot first to see where to enter it."
+                "I've generated a verification code from the secret. Steps:\n"
+                "1. Take a browser_snapshot to see the verification form\n"
+                "2. Fill the code field with value='__CODE__'\n"
+                "3. Submit/confirm the form\n"
+                "4. Take another browser_snapshot to see the result\n"
+                "5. If the page shows success, call confirm_verification with what you see\n"
+                "6. If the page shows an error or rejection, call report_failure\n"
+                "Do NOT assume success without checking the page after submission."
             ),
         })
 
-        for _ in range(10):
+        for _ in range(12):
             try:
                 response = self.client.chat.completions.create(
-                    model=self.model, messages=messages, tools=EXTRACT_TOOLS,
+                    model=self.model, messages=messages, tools=verify_tools,
                     tool_choice="auto", temperature=0,
                 )
             except Exception as e:
@@ -397,9 +452,6 @@ class SecretExtractorAgent:
 
             msg = response.choices[0].message
             if not msg.tool_calls:
-                content = (msg.content or "").lower()
-                if any(w in content for w in ["success", "verified", "confirmed", "complete", "done"]):
-                    return True
                 messages.append({"role": "assistant", "content": msg.content or ""})
                 continue
 
@@ -409,6 +461,16 @@ class SecretExtractorAgent:
                     fn_args = json.loads(tc.function.arguments)
                 except json.JSONDecodeError:
                     fn_args = {}
+
+                if tc.function.name == "confirm_verification":
+                    evidence = fn_args.get("evidence", "")
+                    log(f"    ✅ AI confirms verification: {evidence[:100]}")
+                    return True
+
+                if tc.function.name == "report_failure":
+                    log(f"    ❌ Verification rejected: {fn_args.get('reason', '')}")
+                    return False
+
                 result = self.execute_tool(tc.function.name, fn_args)
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": self.redact(result)})
 
@@ -436,16 +498,18 @@ SERVICE_CONFIGS = {
 
 
 def get_service_config(account_name: str) -> dict | None:
-    """Match an account name like 'Facebook :: user@email.com' to a service config."""
+    """Match an account name like 'Facebook - Third-Party :: user@email.com' to a service config."""
     issuer = account_name.split(" :: ")[0].strip() if " :: " in account_name else account_name.strip()
+    issuer_clean = re.sub(r'\s*[-–]\s*(Third.Party|TOTP|OTP).*$', '', issuer, flags=re.I).strip()
     for name, config in SERVICE_CONFIGS.items():
-        if issuer.lower() == name.lower():
+        if issuer_clean.lower() == name.lower() or issuer.lower().startswith(name.lower()):
             return config
+    env_base = re.sub(r'[^A-Za-z0-9]', '_', issuer_clean).upper()
     return {
         "login_url": None,
         "security_url": None,
-        "password_env": f"{issuer.upper()}_PASSWORD",
-        "email_env": f"{issuer.upper()}_EMAIL",
+        "password_env": f"{env_base}_PASSWORD",
+        "email_env": f"{env_base}_EMAIL",
     }
 
 
@@ -575,7 +639,9 @@ def main():
         log("❌ Cần --accounts hoặc --all")
         sys.exit(1)
 
-    extract_secrets(accounts, args.vault)
+    results = extract_secrets(accounts, args.vault)
+    if any(r["status"] in ("failed", "error") for r in results.values()):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
