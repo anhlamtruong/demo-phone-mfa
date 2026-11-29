@@ -113,7 +113,8 @@ class Vault:
                 os.unlink(temporary)
 
     def add(self, name: str, secret: str, digits: int = 6, period: int = 30,
-            algorithm: str = "sha1", issuer: str = "", account: str = "") -> None:
+            algorithm: str = "sha1", issuer: str = "", account: str = "",
+            phone_read_confirmed: bool = False) -> None:
         with self._lock:
             self._data["accounts"][name] = {
                 "secret": secret,
@@ -123,6 +124,7 @@ class Vault:
                 "issuer": issuer or name.split(" :: ", 1)[0],
                 "account": account or (name.split(" :: ", 1)[1] if " :: " in name else ""),
                 "added_at": int(time.time()),
+                "phone_read_confirmed": phone_read_confirmed,
             }
             self._save()
 
@@ -180,6 +182,7 @@ class Vault:
                     "account": acct.get("account", ""),
                     "digits": acct.get("digits", 6),
                     "period": acct.get("period", 30),
+                    "phone_read_confirmed": acct.get("phone_read_confirmed", False),
                 })
             return result
 

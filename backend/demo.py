@@ -44,9 +44,10 @@ class PhoneSetupRequired(RuntimeError):
 def get_code_from_duo(service: str) -> str | None:
     """Run phone-harness to read a TOTP code from Duo Mobile on the iPhone."""
     reader = Path(__file__).with_name("duo_reader.py").read_text()
+    navigation = Path(__file__).with_name("duo_lister.py").read_text()
     script = ("# task: Complete the user's MFA demo with the personal iPhone\n"
               "# step: Read a fresh code from the matching Duo account\n"
-              + reader + "\nrun(" + json.dumps(service) + ")\n")
+              + navigation + "\n" + reader + "\nrun(" + json.dumps(service) + ")\n")
     executable = shutil.which("phone-harness") or str(Path.home() / ".local/bin/phone-harness")
     try:
         result = subprocess.run(
@@ -54,14 +55,14 @@ def get_code_from_duo(service: str) -> str | None:
             input=script,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=180,
             env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0"},
         )
     except FileNotFoundError:
         log("❌ phone-harness chưa cài. Chạy: uv tool install phone-harness")
         return None
     except subprocess.TimeoutExpired:
-        log("❌ phone-harness hết thời gian chờ (120s)")
+        log("❌ phone-harness hết thời gian chờ (180s)")
         return None
 
     stdout = result.stdout

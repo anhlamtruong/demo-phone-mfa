@@ -94,9 +94,10 @@ def list_duo_accounts() -> list[str]:
 def get_code_from_duo(service: str) -> str | None:
     """Read a fresh TOTP code for a specific service from Duo Mobile."""
     reader = Path(__file__).with_name("duo_reader.py").read_text()
+    navigation = Path(__file__).with_name("duo_lister.py").read_text()
     script = ("# task: Read a fresh code from Duo Mobile\n"
-              + reader + "\nrun(" + json.dumps(service) + ")\n")
-    result = run_phone_script(script, timeout=120)
+              + navigation + "\n" + reader + "\nrun(" + json.dumps(service) + ")\n")
+    result = run_phone_script(script, timeout=180)
 
     for line in result.stdout.splitlines():
         if line.startswith("DUO_STATUS:"):
@@ -355,7 +356,8 @@ def migrate_to_authn8(accounts: list[str], vault_path=None) -> dict:
     for i, account in enumerate(accounts, 1):
         log(f"[{i}/{len(accounts)}] 📱 {account}")
 
-        if vault.has(account):
+        existing = vault._data["accounts"].get(account, {})
+        if existing.get("secret") or existing.get("phone_read_confirmed"):
             log(f"  = Đã có trong AuthN8, bỏ qua")
             results[account] = {"status": "exists"}
             continue
@@ -365,7 +367,7 @@ def migrate_to_authn8(accounts: list[str], vault_path=None) -> dict:
 
         if code:
             log("  ✅ Đọc được mã từ Duo (chưa xác minh với dịch vụ)")
-            vault.add(account, "", digits=6, period=30)
+            vault.add(account, "", digits=6, period=30, phone_read_confirmed=True)
             log(f"  → Đã thêm vào AuthN8 (proxy mode — sẽ dùng phone-harness lấy code)")
             results[account] = {"status": "added_proxy"}
         else:

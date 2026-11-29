@@ -43,6 +43,14 @@ class DuoReaderTest(unittest.TestCase):
         self.assertEqual(info["service_labels"], 1)
         self.assertEqual(info["vertical_distance"], 80)
 
+    def test_code_in_next_account_card_is_not_selected(self):
+        data = [
+            {"text": "Facebook - Third-Party", "y": 100, "confidence": 1},
+            {"text": "Google - Third-Party", "y": 180, "confidence": 1},
+            {"text": "Passcode 123456", "y": 240, "confidence": 1},
+        ]
+        self.assertIsNone(select_code(data, "Facebook")[0])
+
     def test_waits_for_rollover_and_confirms_new_code(self):
         reads = iter([boxes(), boxes(), boxes("654 321"), boxes("654 321")])
         now = [0.0]

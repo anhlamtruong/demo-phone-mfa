@@ -33,9 +33,14 @@ def select_code(boxes, service):
     if not labels:
         return None, {**info, "reason": "service_not_visible"}
     # A code above the issuer belongs to the preceding account card.
-    candidates = [(code["y"] - label["y"], value, code, label)
-                  for label in labels for code, value in codes
-                  if 0 < code["y"] - label["y"] < 180]
+    candidates = []
+    other_cards = [box for box in boxes if re.search(r"Third[\s-]?Party", box["text"], re.I)]
+    for label in labels:
+        end = min((box["y"] for box in other_cards if box["y"] > label["y"] + 8),
+                  default=label["y"] + 180)
+        for code, value in codes:
+            if label["y"] < code["y"] < min(end, label["y"] + 180):
+                candidates.append((code["y"] - label["y"], value, code, label))
     if not candidates:
         return None, {**info, "reason": "no_code_below_service"}
     candidates.sort(key=lambda item: item[0])
@@ -63,9 +68,9 @@ def read_fresh_code(service, read_screen, pause=time.sleep, clock=time.monotonic
 
 def run(service):
     ensure_device()
-    open_app("Duo Mobile")
-    wait_stable()
-    for attempt in range(4):
+    open_accounts()
+    rewind_accounts()
+    for attempt in range(40):
         boxes = screen()
         value, info = select_code(boxes, service)
         if value:
@@ -77,14 +82,14 @@ def run(service):
             window = find_window()
             tap(window["x"] + window["w"] * 0.88,
                 labels[0]["y"] + labels[0].get("h", 12) * 0.8)
-            wait_stable()
+            settle()
         elif len(labels) > 1:
             print('DUO_STATUS:{"reason":"ambiguous_service_accounts"}', flush=True)
             print("FAIL", flush=True)
             return
         else:
-            scroll("down", 0.4)
-            wait_stable()
+            scroll("down", 0.3)
+            settle()
     value, info = read_fresh_code(service, screen)
     print("DUO_STATUS:" + json.dumps(info), flush=True)
     print("CODE:" + value if value else "FAIL", flush=True)

@@ -110,3 +110,28 @@ class AuthN8Test(TestCase):
                 self.assertRaises(SystemExit) as result:
             migrate.main()
         self.assertEqual(result.exception.code, 1)
+
+    def test_import_retries_unconfirmed_existing_proxy(self):
+        with TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            path = Path(folder) / "vault.json"
+            name = "Synthetic :: account"
+            authn8.Vault(path).add(name, "")
+            with patch.object(migrate, "get_code_from_duo", return_value="123456") as phone:
+                result = migrate.migrate_to_authn8([name], path)
+            phone.assert_called_once_with(name)
+            self.assertEqual(result[name]["status"], "added_proxy")
+            with patch.object(migrate, "get_code_from_duo") as phone:
+                result = migrate.migrate_to_authn8([name], path)
+            phone.assert_not_called()
+            self.assertEqual(result[name]["status"], "exists")
+
+    def test_import_keeps_existing_secret_without_overwriting(self):
+        with TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            path = Path(folder) / "vault.json"
+            name, secret = "Synthetic :: account", "JBSWY3DPEHPK3PXP"
+            authn8.Vault(path).add(name, secret)
+            with patch.object(migrate, "get_code_from_duo") as phone:
+                result = migrate.migrate_to_authn8([name], path)
+            phone.assert_not_called()
+            self.assertEqual(result[name]["status"], "exists")
+            self.assertEqual(json.loads(path.read_text())["accounts"][name]["secret"], secret)
