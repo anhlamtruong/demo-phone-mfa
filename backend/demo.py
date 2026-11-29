@@ -56,7 +56,10 @@ def get_code_from_duo(service: str) -> str | None:
             capture_output=True,
             text=True,
             timeout=300 if " :: " in service else 180,
-            env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0"},
+            # The CLI's opt-out telemetry can include its task and stdout.
+            # This process handles real account labels and OTPs; keep them local.
+            env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
+                 "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"},
         )
     except FileNotFoundError:
         log("❌ phone-harness chưa cài. Chạy: uv tool install phone-harness")
