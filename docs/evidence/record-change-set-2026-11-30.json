@@ -1,0 +1,69 @@
+{
+  "checked_on": "2026-11-30",
+  "account": "617394174723",
+  "region": "us-east-1",
+  "stack": "demo-phone-mfa-onboarding",
+  "change_set": "arn:aws:cloudformation:us-east-1:617394174723:changeSet/record-observation-46abeee-20261130165452/dc7fad5d-a1b2-46b2-8006-be7dbe0786bd",
+  "change_set_name": "record-observation-46abeee-20261130165452",
+  "status": "CREATE_COMPLETE",
+  "execution_status": "AVAILABLE",
+  "canonical_template_sha256": "aad8720fa8f09822d978e00373e8529a67fb77dee4612e608533e11d185efd39",
+  "template_matches": true,
+  "validation_errors": [],
+  "changes": [
+    {
+      "action": "Modify",
+      "id": "AuthorizerFunction",
+      "type": "AWS::Lambda::Function",
+      "replacement": "False"
+    },
+    {
+      "action": "Modify",
+      "id": "BrokerFunction",
+      "type": "AWS::Lambda::Function",
+      "replacement": "False"
+    },
+    {
+      "action": "Modify",
+      "id": "BrokerIntegration",
+      "type": "AWS::ApiGatewayV2::Integration",
+      "replacement": "False"
+    },
+    {
+      "action": "Add",
+      "id": "RecordObservationRoute",
+      "type": "AWS::ApiGatewayV2::Route",
+      "replacement": null
+    },
+    {
+      "action": "Modify",
+      "id": "RunAuthorizer",
+      "type": "AWS::ApiGatewayV2::Authorizer",
+      "replacement": "False"
+    }
+  ],
+  "before_functions": [
+    {
+      "logical_id": "AuthorizerFunction",
+      "name": "demo-phone-mfa-onboarding-AuthorizerFunction-AhwIpjLjuwtk",
+      "code_sha256": "VFBQlK8jlobWbGNKqQLo/DJNhQYjuAFNd124PpogFBU=",
+      "revision_id": "7150240e-c1fb-41ee-9e22-89cd1ae5ad04",
+      "state": "Active",
+      "last_update_status": "Successful"
+    },
+    {
+      "logical_id": "BrokerFunction",
+      "name": "demo-phone-mfa-onboarding-BrokerFunction-DhLwWEJ4mGA0",
+      "code_sha256": "VFBQlK8jlobWbGNKqQLo/DJNhQYjuAFNd124PpogFBU=",
+      "revision_id": "e116087c-2da6-4936-9130-3569b0375b78",
+      "state": "Active",
+      "last_update_status": "Successful"
+    }
+  ],
+  "executed": false,
+  "remaining": [
+    "Owner approval to execute the validated change set",
+    "macOS authentication for the current app's Accessibility request",
+    "Native phone inventory and remaining real migration acceptance"
+  ]
+}
