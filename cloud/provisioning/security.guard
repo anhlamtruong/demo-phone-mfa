@@ -1,0 +1,38 @@
+# Project controls; this is a focused stack check, not a compliance certification.
+let routes = Resources.*[ Type == 'AWS::ApiGatewayV2::Route' ]
+rule all_routes_are_authenticated when %routes !empty {
+    %routes.Properties.AuthorizationType == 'CUSTOM'
+    %routes.Properties.AuthorizerId exists
+}
+
+rule assignment_auth_is_current {
+    Resources.RunAuthorizer.Properties.AuthorizerResultTtlInSeconds == 0
+    Resources.RunAuthorizer.Properties.AuthorizerPayloadFormatVersion == '2.0'
+    Resources.RunAuthorizer.Properties.IdentitySource[0] == '$request.header.Authorization'
+    Resources.RunAuthorizer.Properties.IdentitySource[1] == '$request.header.X-Onboarding-Run'
+}
+
+let permissions = Resources.*[ Type == 'AWS::Lambda::Permission' ]
+rule invoke_scope_is_owned when %permissions !empty {
+    %permissions.Properties.Principal == 'apigateway.amazonaws.com'
+    %permissions.Properties.SourceAccount.Ref == 'AWS::AccountId'
+    %permissions.Properties.SourceArn exists
+}
+
+let logs = Resources.*[ Type == 'AWS::Logs::LogGroup' ]
+rule logs_are_bounded_and_retained when %logs !empty {
+    %logs.Properties.RetentionInDays == 7
+    %logs.DeletionPolicy == 'Retain'
+    %logs.UpdateReplacePolicy == 'Retain'
+}
+
+rule access_log_does_not_record_credentials {
+    Resources.DefaultStage.Properties.AccessLogSettings.Format == '{"requestId":"$context.requestId","routeKey":"$context.routeKey","status":"$context.status"}'
+    Resources.DefaultStage.Properties.DefaultRouteSettings.ThrottlingRateLimit == 2
+    Resources.DefaultStage.Properties.DefaultRouteSettings.ThrottlingBurstLimit == 5
+}
+
+let roles = Resources.*[ Type == 'AWS::IAM::Role' ]
+rule runtime_roles_only_read_assigned_credentials when %roles !empty {
+    %roles.Properties.Policies.*.PolicyDocument.Statement.*.Action[*] IN ['kms:Decrypt', 'secretsmanager:GetSecretValue']
+}

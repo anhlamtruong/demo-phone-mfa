@@ -1,0 +1,607 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Assigned AuthN8 login/OTP provisioning for native testers; protected API reads only its own Secrets Manager namespace.",
+  "Metadata": {
+    "AWSToolsMetrics": {
+      "AWSAgentToolkit": "aws-cloudformation@3"
+    },
+    "com.aws.cloudformation.Context": {
+      "arch": "Native private enrollment -> HTTP API custom authorizer -> read-only Python broker -> Secrets Manager/AuthN8 API",
+      "must": [
+        "No actual credentials in template, parameters, code or logs.",
+        "Assignments and credentials are not public installer constants."
+      ],
+      "ref": [
+        {
+          "at": "cloud/provisioning/README.md",
+          "has": "protocol, ownership, validation and deployment status"
+        }
+      ],
+      "runtime_source_sha256": "8f76a3b1d58baa4c0e0826b2f0ac3b6a8590068ab7e84afef5ec5278c547999a"
+    }
+  },
+  "Parameters": {
+    "AssignmentNamespace": {
+      "Type": "String",
+      "Default": "testers",
+      "AllowedPattern": "[A-Za-z0-9_-]{1,48}",
+      "Description": "Non-secret namespace under this stack name; real assignments are provisioned separately."
+    },
+    "SecretsKmsKeyArn": {
+      "Type": "String",
+      "AllowedPattern": "arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+",
+      "Description": "Exact existing KMS key used by the assigned Secrets Manager records."
+    }
+  },
+  "Mappings": {
+    "RuntimeSource": {
+      "Inline": {
+        "Code": "\"\"\"Read-only Secrets Manager broker for assigned, expiring tester sessions.\n\nDeploy behind an authenticated/throttled API front door. Each private download\ninvitation authenticates exactly one tester run. Invitations are expiring bearer\ncredentials, not public installer configuration and not claimed to be single-use.\nNo AWS access keys or AuthN8 API tokens are delivered to the desktop client.\n\"\"\"\n\nfrom dataclasses import dataclass\nimport hashlib\nimport hmac\nimport json\nimport os\nimport re\nimport time\nfrom urllib.error import HTTPError, URLError\nfrom urllib.request import HTTPRedirectHandler, Request, build_opener\nfrom uuid import UUID\n\n\nclass ProvisioningError(Exception):\n    def __init__(self, status, code):\n        super().__init__(code)\n        self.status = status\n        self.code = code\n\n\ndef header_value(headers, name):\n    if not isinstance(headers, dict):\n        raise ProvisioningError(401, \"invalid_session\")\n    values = [v for k, v in headers.items() if isinstance(k, str) and k.lower() == name.lower()]\n    if len(values) != 1 or not isinstance(values[0], str):\n        raise ProvisioningError(401, \"invalid_session\")\n    return values[0]\n\n\ndef canonical_id(value):\n    if not isinstance(value, str):\n        raise ProvisioningError(400, \"invalid_request\")\n    try:\n        parsed = str(UUID(value))\n    except ValueError:\n        raise ProvisioningError(400, \"invalid_request\") from None\n    if parsed != value:\n        raise ProvisioningError(400, \"invalid_request\")\n    return parsed\n\n\n@dataclass(frozen=True, repr=False)\nclass TesterRecord:\n    run_id: str\n    tester_id: str\n    token_hash: str\n    issued_at: int\n    expires_at: int\n    expected_team: str\n    email: str\n    password: str\n    api_token: str\n    otp_account_id: str\n\n    @classmethod\n    def decode(cls, secret):\n        try:\n            value = json.loads(secret)\n            auth = value[\"authn8\"]\n            if type(value[\"version\"]) is not int or value[\"version\"] != 1 or not isinstance(auth, dict):\n                raise ValueError()\n            record = cls(canonical_id(value[\"run_id\"]), canonical_id(value[\"tester_id\"]),\n                value[\"enrollment_token_sha256\"], value[\"issued_at\"], value[\"expires_at\"],\n                value[\"expected_team\"], auth[\"email\"], auth[\"password\"],\n                auth.get(\"api_token\", \"\"), auth.get(\"otp_account_id\", \"\"))\n            if not isinstance(record.token_hash, str) or re.fullmatch(r\"[a-f0-9]{64}\", record.token_hash) is None:\n                raise ValueError()\n            if type(record.issued_at) is not int or type(record.expires_at) is not int:\n                raise ValueError()\n            if not 0 < record.expires_at - record.issued_at <= 86400:\n                raise ValueError()\n            if not isinstance(record.expected_team, str) or not 0 < len(record.expected_team) <= 256:\n                raise ValueError()\n            if not record.expected_team.strip() or any(ord(c) < 32 for c in record.expected_team):\n                raise ValueError()\n            if not isinstance(record.email, str) or \"@\" not in record.email or any(c.isspace() for c in record.email):\n                raise ValueError()\n            if not isinstance(record.password, str) or not 0 < len(record.password) <= 4096:\n                raise ValueError()\n            if not isinstance(record.api_token, str) or not isinstance(record.otp_account_id, str):\n                raise ValueError()\n            if bool(record.api_token) != bool(record.otp_account_id):\n                raise ValueError()\n            if record.api_token and (not isinstance(record.api_token, str) or\n                    not record.api_token.startswith((\"ak_\", \"pat_\")) or\n                    not record.api_token.isascii() or any(c.isspace() or ord(c) < 32 for c in record.api_token) or\n                    not isinstance(record.otp_account_id, str) or\n                    re.fullmatch(r\"[A-Za-z0-9_-]{1,128}\", record.otp_account_id) is None):\n                raise ValueError()\n            return record\n        except (KeyError, TypeError, ValueError, ProvisioningError):\n            raise ProvisioningError(503, \"provisioning_unavailable\") from None\n\n\nclass SecretValueStore:\n    def __init__(self, client, prefix):\n        if not isinstance(prefix, str) or re.fullmatch(r\"[A-Za-z0-9/_+=.@-]{1,256}\", prefix) is None:\n            raise ValueError(\"invalid_secret_prefix\")\n        self.client = client\n        self.prefix = prefix.rstrip(\"/\")\n\n    def load(self, run_id):\n        run_id = canonical_id(run_id)\n        try:\n            response = self.client.get_secret_value(SecretId=self.prefix + \"/\" + run_id, VersionStage=\"AWSCURRENT\")\n        except self.client.exceptions.ResourceNotFoundException:\n            raise ProvisioningError(401, \"invalid_session\") from None\n        secret = response.get(\"SecretString\")\n        if not isinstance(secret, str) or len(secret) > 16384:\n            raise ProvisioningError(503, \"provisioning_unavailable\")\n        return TesterRecord.decode(secret)\n\n\nclass NoRedirect(HTTPRedirectHandler):\n    def redirect_request(self, request, file_pointer, code, message, headers, new_url):\n        return None\n\n\nclass AuthN8ReadAPI:\n    def __init__(self, opener=None):\n        self.opener = opener or build_opener(NoRedirect())\n\n    def code(self, record):\n        if not record.api_token or not record.otp_account_id:\n            raise ProvisioningError(503, \"otp_not_configured\")\n        request = Request(\"https://api.authn8.com/api/v1/otp/\" + record.otp_account_id,\n            headers={\"Authorization\": \"Bearer \" + record.api_token, \"Accept\": \"application/json\"})\n        try:\n            with self.opener.open(request, timeout=10) as response:\n                if response.status != 200:\n                    raise ValueError()\n                data = response.read(16385)\n                if len(data) > 16384:\n                    raise ValueError()\n            value = json.loads(data)\n            if not isinstance(value, dict) or (\"success\" in value and value[\"success\"] is not True):\n                raise ValueError()\n            payload = value.get(\"data\", value)\n            if not isinstance(payload, dict):\n                raise ValueError()\n            code = payload.get(\"code\")\n            if not isinstance(code, str) or re.fullmatch(r\"[0-9]{6}\", code) is None:\n                raise ValueError()\n            if \"accountId\" in payload and payload[\"accountId\"] != record.otp_account_id:\n                raise ValueError()\n            if \"code\" in value and value[\"code\"] != code:\n                raise ValueError()\n            return code\n        except (HTTPError, URLError, TimeoutError, ValueError, OSError):\n            # Never return an upstream body, header, URL, password or API token.\n            raise ProvisioningError(503, \"authn8_unavailable\") from None\n\n\nclass Broker:\n    def __init__(self, store, authn8, clock=time.time):\n        self.store = store\n        self.authn8 = authn8\n        self.clock = clock\n\n    def authenticate(self, headers, run_id):\n        run_id = canonical_id(run_id)\n        if canonical_id(header_value(headers, \"X-Onboarding-Run\")) != run_id:\n            raise ProvisioningError(401, \"invalid_session\")\n        match = re.fullmatch(r\"Bearer ([A-Za-z0-9_-]{43,128})\", header_value(headers, \"Authorization\"), flags=re.I)\n        if not match:\n            raise ProvisioningError(401, \"invalid_session\")\n        record = self.store.load(run_id)\n        actual_hash = hashlib.sha256(match.group(1).encode(\"ascii\")).hexdigest()\n        if (record.run_id != run_id or not record.issued_at <= self.clock() < record.expires_at or\n                not hmac.compare_digest(record.token_hash, actual_hash)):\n            raise ProvisioningError(401, \"invalid_session\")\n        return record\n\n    def handle(self, event, *, require_authorizer=False):\n        method = event.get(\"requestContext\", {}).get(\"http\", {}).get(\"method\") or event.get(\"httpMethod\")\n        path = event.get(\"rawPath\") or event.get(\"path\")\n        if method != \"POST\" or path not in {\"/v1/authn8/login-configuration\", \"/v1/authn8/otp\"}:\n            raise ProvisioningError(404, \"not_found\")\n        headers = event.get(\"headers\")\n        # Reject missing/malformed identity sources before any secret lookup.\n        if re.fullmatch(r\"Bearer ([A-Za-z0-9_-]{43,128})\", header_value(headers, \"Authorization\"), flags=re.I) is None:\n            raise ProvisioningError(401, \"invalid_session\")\n        raw = event.get(\"body\", \"\")\n        if event.get(\"isBase64Encoded\") or not isinstance(raw, str) or len(raw) > 2048:\n            raise ProvisioningError(400, \"invalid_request\")\n        try:\n            body = json.loads(raw)\n        except ValueError:\n            raise ProvisioningError(400, \"invalid_request\") from None\n        if not isinstance(body, dict) or set(body) != {\"run_id\"}:\n            raise ProvisioningError(400, \"invalid_request\")\n        run_id = canonical_id(body[\"run_id\"])\n        record = self.authenticate(headers, run_id)\n        if require_authorizer:\n            authorizer = event.get(\"requestContext\", {}).get(\"authorizer\", {}).get(\"lambda\", {})\n            if authorizer.get(\"run_id\") != record.run_id or authorizer.get(\"tester_id\") != record.tester_id:\n                raise ProvisioningError(403, \"authorizer_context_required\")\n        common = {\"version\": 1, \"run_id\": record.run_id, \"tester_id\": record.tester_id,\n                  \"expires_at\": record.expires_at}\n        if path == \"/v1/authn8/login-configuration\":\n            return {**common, \"expected_team\": record.expected_team, \"otp_available\": bool(record.api_token),\n                    \"authn8\": {\"email\": record.email, \"password\": record.password}}\n        return {**common, \"code\": self.authn8.code(record)}\n\n\n_runtime = None\n\n\ndef runtime_broker():\n    global _runtime\n    if _runtime is None:\n        # Runtime IAM role/default credential chain; never desktop AWS keys.\n        import boto3\n        client = boto3.client(\"secretsmanager\")\n        _runtime = Broker(SecretValueStore(client, os.environ[\"MFA_SECRET_PREFIX\"]), AuthN8ReadAPI())\n    return _runtime\n\n\ndef response(status, body):\n    return {\"statusCode\": status, \"headers\": {\"Content-Type\": \"application/json\", \"Cache-Control\": \"no-store\",\n            \"Pragma\": \"no-cache\"}, \"body\": json.dumps(body)}\n\n\ndef lambda_handler(event, context):\n    try:\n        # The API front door must have authenticated the same run/member. The\n        # broker still validates the bearer independently against AWSCURRENT.\n        authorizer = event.get(\"requestContext\", {}).get(\"authorizer\", {}).get(\"lambda\", {})\n        run_id = canonical_id(header_value(event.get(\"headers\"), \"X-Onboarding-Run\"))\n        if authorizer.get(\"run_id\") != run_id or not authorizer.get(\"tester_id\"):\n            raise ProvisioningError(403, \"authorizer_context_required\")\n        broker = runtime_broker()\n        return response(200, broker.handle(event, require_authorizer=True))\n    except ProvisioningError as error:\n        return response(error.status, {\"error\": error.code})\n    except Exception:\n        # Top-level service boundary: sanitized failure, never event/SDK logs.\n        return response(503, {\"error\": \"provisioning_unavailable\"})\n\n\ndef authorizer_handler(event, context):\n    try:\n        if (event.get(\"version\") != \"2.0\" or event.get(\"type\") != \"REQUEST\" or\n                event.get(\"requestContext\", {}).get(\"http\", {}).get(\"method\") != \"POST\" or\n                event.get(\"rawPath\") not in {\"/v1/authn8/login-configuration\", \"/v1/authn8/otp\"}):\n            return {\"isAuthorized\": False}\n        headers = event.get(\"headers\")\n        run_id = canonical_id(header_value(headers, \"X-Onboarding-Run\"))\n        record = runtime_broker().authenticate(headers, run_id)\n        return {\"isAuthorized\": True, \"context\": {\"run_id\": record.run_id, \"tester_id\": record.tester_id}}\n    except Exception:\n        # A denial must not disclose credentials, existence, expiry or errors.\n        return {\"isAuthorized\": False}\n"
+      }
+    }
+  },
+  "Resources": {
+    "BrokerLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Retain operational metadata for diagnosis; never record secret-bearing request/response bodies.",
+          "must": [
+            "No credentials, invitation headers, OTPs or bodies in logs.",
+            "Retain records across stack replacement."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "AuthorizerLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Retain operational metadata for diagnosis; never record secret-bearing request/response bodies.",
+          "must": [
+            "No credentials, invitation headers, OTPs or bodies in logs.",
+            "Retain records across stack replacement."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "AccessLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Retain operational metadata for diagnosis; never record secret-bearing request/response bodies.",
+          "must": [
+            "No credentials, invitation headers, OTPs or bodies in logs.",
+            "Retain records across stack replacement."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "BrokerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReadAssignedSecrets",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "kms:Decrypt"
+                  ],
+                  "Resource": [
+                    {
+                      "Ref": "SecretsKmsKeyArn"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": [
+                        "secretsmanager.us-east-1.amazonaws.com"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "secretsmanager:GetSecretValue"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/${AssignmentNamespace}/*"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Separate execution identity; runtime permissions generated from actual SDK source and narrowed to this namespace/key.",
+          "must": [
+            "Never grant secret enumeration or writes.",
+            "Keep secret scope within this stack's assignment namespace.",
+            "Use only the selected Secrets Manager KMS key."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "BrokerFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Runtime": "python3.13",
+        "Architectures": [
+          "arm64"
+        ],
+        "Handler": "index.lambda_handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "BrokerRole",
+            "Arn"
+          ]
+        },
+        "MemorySize": 256,
+        "Timeout": 20,
+        "Code": {
+          "ZipFile": {
+            "Fn::FindInMap": [
+              "RuntimeSource",
+              "Inline",
+              "Code"
+            ]
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "MFA_SECRET_PREFIX": {
+              "Fn::Sub": "${AWS::StackName}/${AssignmentNamespace}"
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogGroup": {
+            "Ref": "BrokerLogGroup"
+          },
+          "LogFormat": "JSON"
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "demo-phone-mfa"
+          }
+        ]
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Short Python request handler; on-demand Lambda reuses the existing backend runtime without a server or browser.",
+          "must": [
+            "Do not put credentials into code or environment variables.",
+            "No function URL or anonymous direct access.",
+            "Only sanitized errors leave this function."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "AuthorizerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReadAssignedSecrets",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "kms:Decrypt"
+                  ],
+                  "Resource": [
+                    {
+                      "Ref": "SecretsKmsKeyArn"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": [
+                        "secretsmanager.us-east-1.amazonaws.com"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "secretsmanager:GetSecretValue"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/${AssignmentNamespace}/*"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Separate execution identity; runtime permissions generated from actual SDK source and narrowed to this namespace/key.",
+          "must": [
+            "Never grant secret enumeration or writes.",
+            "Keep secret scope within this stack's assignment namespace.",
+            "Use only the selected Secrets Manager KMS key."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "AuthorizerFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Runtime": "python3.13",
+        "Architectures": [
+          "arm64"
+        ],
+        "Handler": "index.authorizer_handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "AuthorizerRole",
+            "Arn"
+          ]
+        },
+        "MemorySize": 256,
+        "Timeout": 10,
+        "Code": {
+          "ZipFile": {
+            "Fn::FindInMap": [
+              "RuntimeSource",
+              "Inline",
+              "Code"
+            ]
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "MFA_SECRET_PREFIX": {
+              "Fn::Sub": "${AWS::StackName}/${AssignmentNamespace}"
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogGroup": {
+            "Ref": "AuthorizerLogGroup"
+          },
+          "LogFormat": "JSON"
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "demo-phone-mfa"
+          }
+        ]
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Short Python request handler; on-demand Lambda reuses the existing backend runtime without a server or browser.",
+          "must": [
+            "Do not put credentials into code or environment variables.",
+            "No function URL or anonymous direct access.",
+            "Only sanitized errors leave this function."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "ProvisioningApi": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${AWS::StackName}-api"
+        },
+        "ProtocolType": "HTTP",
+        "DisableExecuteApiEndpoint": false
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Narrow native-client HTTPS API; custom authorization and throttling without REST usage-plan features.",
+          "must": [
+            "Only explicit authenticated POST routes are allowed.",
+            "Do not enable permissive browser CORS for credentials."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "RunAuthorizer": {
+      "Type": "AWS::ApiGatewayV2::Authorizer",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ProvisioningApi"
+        },
+        "Name": "AssignedTester",
+        "AuthorizerType": "REQUEST",
+        "AuthorizerUri": {
+          "Fn::Sub": "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthorizerFunction.Arn}/invocations"
+        },
+        "AuthorizerPayloadFormatVersion": "2.0",
+        "EnableSimpleResponses": true,
+        "AuthorizerResultTtlInSeconds": 0,
+        "IdentitySource": [
+          "$request.header.Authorization",
+          "$request.header.X-Onboarding-Run"
+        ]
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Authenticate the private assignment before the configuration/OTP integration runs.",
+          "must": [
+            "Require bearer plus matching canonical run ID.",
+            "Never cache grants after expiry/revocation.",
+            "Return identity context only, never credentials."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "BrokerIntegration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ProvisioningApi"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationMethod": "POST",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "BrokerFunction",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0",
+        "TimeoutInMillis": 25000
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Forward only the two authenticated native requests to the broker.",
+          "must": [
+            "Preserve the authorizer run/member context."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "LoginRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ProvisioningApi"
+        },
+        "RouteKey": "POST /v1/authn8/login-configuration",
+        "AuthorizationType": "CUSTOM",
+        "AuthorizerId": {
+          "Ref": "RunAuthorizer"
+        },
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "BrokerIntegration"
+              }
+            ]
+          ]
+        }
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Expose this one assigned-tester operation.",
+          "must": [
+            "Authorization must remain CUSTOM, never NONE."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "OTPRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ProvisioningApi"
+        },
+        "RouteKey": "POST /v1/authn8/otp",
+        "AuthorizationType": "CUSTOM",
+        "AuthorizerId": {
+          "Ref": "RunAuthorizer"
+        },
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "BrokerIntegration"
+              }
+            ]
+          ]
+        }
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Expose this one assigned-tester operation.",
+          "must": [
+            "Authorization must remain CUSTOM, never NONE."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "AuthorizerInvokePermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "AuthorizerFunction"
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceAccount": {
+          "Ref": "AWS::AccountId"
+        },
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ProvisioningApi}/authorizers/${RunAuthorizer}"
+        }
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Allow only this API's authorizer invocation.",
+          "must": [
+            "Keep SourceAccount and exact authorizer SourceArn restrictions."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "BrokerInvokePermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "BrokerFunction"
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceAccount": {
+          "Ref": "AWS::AccountId"
+        },
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ProvisioningApi}/*/POST/v1/authn8/*"
+        }
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Allow only this API's narrow POST namespace to invoke the broker.",
+          "must": [
+            "Never broaden to other APIs/accounts/methods."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      }
+    },
+    "DefaultStage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ProvisioningApi"
+        },
+        "StageName": "$default",
+        "AutoDeploy": true,
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 5,
+          "ThrottlingRateLimit": 2
+        },
+        "AccessLogSettings": {
+          "DestinationArn": {
+            "Fn::GetAtt": [
+              "AccessLogGroup",
+              "Arn"
+            ]
+          },
+          "Format": "{\"requestId\":\"$context.requestId\",\"routeKey\":\"$context.routeKey\",\"status\":\"$context.status\"}"
+        }
+      },
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Bound low-volume tester traffic and record operational status without sensitive data.",
+          "must": [
+            "No headers, query values, cookies, IP addresses or bodies in access logs.",
+            "Keep throttling enabled."
+          ],
+          "mutable": "change-with-constraints"
+        }
+      },
+      "DependsOn": [
+        "LoginRoute",
+        "OTPRoute",
+        "BrokerInvokePermission",
+        "AuthorizerInvokePermission"
+      ]
+    }
+  },
+  "Outputs": {
+    "BrokerBaseURL": {
+      "Description": "Public HTTPS endpoint to package as MFAProvisioningBaseURL; private assignment is still required.",
+      "Value": {
+        "Fn::GetAtt": [
+          "ProvisioningApi",
+          "ApiEndpoint"
+        ]
+      }
+    },
+    "SecretPrefix": {
+      "Description": "Admin-provisioned assignment secret names must use this namespace.",
+      "Value": {
+        "Fn::Sub": "${AWS::StackName}/${AssignmentNamespace}"
+      }
+    }
+  }
+}

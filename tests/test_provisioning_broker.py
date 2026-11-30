@@ -27,8 +27,9 @@ def record_object(run=RUN1, token=TOKEN1):
 
 
 def event(path="/v1/authn8/login-configuration", run=RUN1, token=TOKEN1):
-    return {"requestContext": {"http": {"method": "POST"}}, "rawPath": path,
-            "headers": {"Authorization": "Bearer " + token}, "body": json.dumps({"run_id": run})}
+    return {"version": "2.0", "type": "REQUEST", "requestContext": {"http": {"method": "POST"},
+            "authorizer": {"lambda": {"run_id": run, "tester_id": TESTER1 if run == RUN1 else "00000000-0000-4000-8000-000000001002"}}}, "rawPath": path,
+            "headers": {"Authorization": "Bearer " + token, "X-Onboarding-Run": run}, "body": json.dumps({"run_id": run})}
 
 
 class RecordStore:
@@ -148,6 +149,39 @@ class ProvisioningBrokerTests(unittest.TestCase):
         self.assertEqual(store.load(RUN1).run_id, RUN1)
         client.get_secret_value.assert_called_once_with(SecretId="mfa-demo/testers/" + RUN1, VersionStage="AWSCURRENT")
         client.list_secrets.assert_not_called()
+
+    def test_authorizer_returns_only_identity_context_and_rejects_other_run(self):
+        with patch.object(handler, "runtime_broker", return_value=self.broker):
+            authorized = handler.authorizer_handler(event(), None)
+            denied = handler.authorizer_handler(event(run=RUN2, token=TOKEN1), None)
+        self.assertEqual(authorized, {"isAuthorized": True, "context": {"run_id": RUN1, "tester_id": TESTER1}})
+        self.assertEqual(denied, {"isAuthorized": False})
+        self.assertNotIn("password", json.dumps(authorized))
+
+    def test_authorizer_rejects_missing_identity_source_and_unconfigured_routes(self):
+        values = [event(), event(path="/v1/authn8/not-configured"), event()]
+        del values[0]["headers"]["X-Onboarding-Run"]
+        values[2]["requestContext"]["http"]["method"] = "GET"
+        with patch.object(handler, "runtime_broker", return_value=self.broker):
+            for value in values:
+                self.assertEqual(handler.authorizer_handler(value, None), {"isAuthorized": False})
+
+    def test_lambda_integration_requires_matching_gateway_context_and_body_header(self):
+        for change in [lambda e: e["requestContext"].pop("authorizer"),
+                       lambda e: e["requestContext"]["authorizer"]["lambda"].update(tester_id="different"),
+                       lambda e: e.update(body=json.dumps({"run_id": RUN2}))]:
+            value = event()
+            change(value)
+            with patch.object(handler, "runtime_broker", return_value=self.broker):
+                result = handler.lambda_handler(value, None)
+            self.assertIn(result["statusCode"], {401, 403})
+            self.assertNotIn("public-fixture-password", result["body"])
+
+    def test_successful_integration_rechecks_current_secret_without_double_lookup(self):
+        with patch.object(handler, "runtime_broker", return_value=self.broker):
+            result = handler.lambda_handler(event(), None)
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(self.store.calls, [RUN1])
 
 
 class AuthN8APITransportTests(unittest.TestCase):

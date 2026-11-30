@@ -25,6 +25,15 @@ class ProvisioningError(Exception):
         self.code = code
 
 
+def header_value(headers, name):
+    if not isinstance(headers, dict):
+        raise ProvisioningError(401, "invalid_session")
+    values = [v for k, v in headers.items() if isinstance(k, str) and k.lower() == name.lower()]
+    if len(values) != 1 or not isinstance(values[0], str):
+        raise ProvisioningError(401, "invalid_session")
+    return values[0]
+
+
 def canonical_id(value):
     if not isinstance(value, str):
         raise ProvisioningError(400, "invalid_request")
@@ -155,19 +164,28 @@ class Broker:
         self.authn8 = authn8
         self.clock = clock
 
-    def handle(self, event):
+    def authenticate(self, headers, run_id):
+        run_id = canonical_id(run_id)
+        if canonical_id(header_value(headers, "X-Onboarding-Run")) != run_id:
+            raise ProvisioningError(401, "invalid_session")
+        match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43,128})", header_value(headers, "Authorization"), flags=re.I)
+        if not match:
+            raise ProvisioningError(401, "invalid_session")
+        record = self.store.load(run_id)
+        actual_hash = hashlib.sha256(match.group(1).encode("ascii")).hexdigest()
+        if (record.run_id != run_id or not record.issued_at <= self.clock() < record.expires_at or
+                not hmac.compare_digest(record.token_hash, actual_hash)):
+            raise ProvisioningError(401, "invalid_session")
+        return record
+
+    def handle(self, event, *, require_authorizer=False):
         method = event.get("requestContext", {}).get("http", {}).get("method") or event.get("httpMethod")
         path = event.get("rawPath") or event.get("path")
         if method != "POST" or path not in {"/v1/authn8/login-configuration", "/v1/authn8/otp"}:
             raise ProvisioningError(404, "not_found")
         headers = event.get("headers")
-        if not isinstance(headers, dict):
-            raise ProvisioningError(401, "invalid_session")
-        values = [v for k, v in headers.items() if isinstance(k, str) and k.lower() == "authorization"]
-        if len(values) != 1 or not isinstance(values[0], str):
-            raise ProvisioningError(401, "invalid_session")
-        match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43,128})", values[0], flags=re.I)
-        if not match:
+        # Reject missing/malformed identity sources before any secret lookup.
+        if re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43,128})", header_value(headers, "Authorization"), flags=re.I) is None:
             raise ProvisioningError(401, "invalid_session")
         raw = event.get("body", "")
         if event.get("isBase64Encoded") or not isinstance(raw, str) or len(raw) > 2048:
@@ -179,11 +197,11 @@ class Broker:
         if not isinstance(body, dict) or set(body) != {"run_id"}:
             raise ProvisioningError(400, "invalid_request")
         run_id = canonical_id(body["run_id"])
-        record = self.store.load(run_id)
-        actual_hash = hashlib.sha256(match.group(1).encode("ascii")).hexdigest()
-        if (record.run_id != run_id or not record.issued_at <= self.clock() < record.expires_at or
-                not hmac.compare_digest(record.token_hash, actual_hash)):
-            raise ProvisioningError(401, "invalid_session")
+        record = self.authenticate(headers, run_id)
+        if require_authorizer:
+            authorizer = event.get("requestContext", {}).get("authorizer", {}).get("lambda", {})
+            if authorizer.get("run_id") != record.run_id or authorizer.get("tester_id") != record.tester_id:
+                raise ProvisioningError(403, "authorizer_context_required")
         common = {"version": 1, "run_id": record.run_id, "tester_id": record.tester_id,
                   "expires_at": record.expires_at}
         if path == "/v1/authn8/login-configuration":
@@ -212,9 +230,31 @@ def response(status, body):
 
 def lambda_handler(event, context):
     try:
-        return response(200, runtime_broker().handle(event))
+        # The API front door must have authenticated the same run/member. The
+        # broker still validates the bearer independently against AWSCURRENT.
+        authorizer = event.get("requestContext", {}).get("authorizer", {}).get("lambda", {})
+        run_id = canonical_id(header_value(event.get("headers"), "X-Onboarding-Run"))
+        if authorizer.get("run_id") != run_id or not authorizer.get("tester_id"):
+            raise ProvisioningError(403, "authorizer_context_required")
+        broker = runtime_broker()
+        return response(200, broker.handle(event, require_authorizer=True))
     except ProvisioningError as error:
         return response(error.status, {"error": error.code})
     except Exception:
         # Top-level service boundary: sanitized failure, never event/SDK logs.
         return response(503, {"error": "provisioning_unavailable"})
+
+
+def authorizer_handler(event, context):
+    try:
+        if (event.get("version") != "2.0" or event.get("type") != "REQUEST" or
+                event.get("requestContext", {}).get("http", {}).get("method") != "POST" or
+                event.get("rawPath") not in {"/v1/authn8/login-configuration", "/v1/authn8/otp"}):
+            return {"isAuthorized": False}
+        headers = event.get("headers")
+        run_id = canonical_id(header_value(headers, "X-Onboarding-Run"))
+        record = runtime_broker().authenticate(headers, run_id)
+        return {"isAuthorized": True, "context": {"run_id": record.run_id, "tester_id": record.tester_id}}
+    except Exception:
+        # A denial must not disclose credentials, existence, expiry or errors.
+        return {"isAuthorized": False}
