@@ -135,7 +135,9 @@ class DemoViewModel: ObservableObject {
     @Published var currentStep: String = "Preparing..."
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
-    @Published var iphoneConnected = false
+    @Published private(set) var iphoneConnected = false
+    @Published private(set) var phoneConnectionMessage = "Phone connection has not been verified."
+    @Published private(set) var phoneCheckRunning = false
     @Published var mirroringOpen = false
     @Published var sourceResults: [SourceAvailability] = []
     @Published var sourceScanRunning = false
@@ -149,6 +151,8 @@ class DemoViewModel: ObservableObject {
     private let enrollmentStore: EnrollmentPersistence
     private let browserEnvironment: AuthN8BrowserEnvironment
     private let chromeProfileAccess: ChromeProfileReading
+    private let phoneBridge: PhoneOnboarding
+    private let phoneMonitor: PhoneConnectionMonitor
     private let clock: () -> Date
     private var enrollment: StoredEnrollment?
     private var assignedLogin: ProvisionedAuthN8Login?
@@ -161,9 +165,8 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var preparingBrowserSignIn = false
     private var triedRestoringEnrollment = false
     private var pendingAssignment: (OnboardingInvitation, StoredEnrollment?)?
-    private var sourceProcess: Process?
+    private var sourceRequest: PhoneOperationRequest?
     private var sourceGeneration: UUID?
-    private var phoneVerifiedAt: Date?
     @Published var chromeRunning = false
     @Published private(set) var chromeInstalled = false
     @Published var chromeProfiles: [ChromeProfile] = []
@@ -213,7 +216,7 @@ class DemoViewModel: ObservableObject {
     private var checkTimer: Timer?
 
     var allChecksPass: Bool {
-        accessibilityOK && screenRecordingOK && iphoneConnected &&
+        accessibilityOK && screenRecordingOK && iphoneConnected && phoneMonitor.isReady &&
         chromeRunning && chromeProfileAccessOK && selectedProfile?.extensionReady == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
     }
 
@@ -239,7 +242,8 @@ class DemoViewModel: ObservableObject {
 
     init(provisioningClient: AuthN8Provisioning? = nil,
          enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init,
-         browserEnvironment: AuthN8BrowserEnvironment = .live, chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess()) {
+         browserEnvironment: AuthN8BrowserEnvironment = .live, chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess(),
+         phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient()) {
         if let supplied = provisioningClient {
             self.provisioningClient = supplied
         } else if let endpoint = ProvisioningEndpoint.bundled() {
@@ -250,8 +254,26 @@ class DemoViewModel: ObservableObject {
         self.enrollmentStore = enrollmentStore
         self.browserEnvironment = browserEnvironment
         self.chromeProfileAccess = chromeProfileAccess
+        self.phoneBridge = phoneBridge
+        self.phoneMonitor = PhoneConnectionMonitor(client: phoneBridge, clock: clock)
         self.clock = clock
+        phoneMonitor.onUpdate = { [weak self] in
+            guard let self = self else { return }
+            self.iphoneConnected = self.phoneMonitor.isReady
+            self.phoneConnectionMessage = self.phoneMonitor.state.message
+            self.phoneCheckRunning = self.phoneMonitor.isChecking
+            if !self.iphoneConnected {
+                self.sourceResults = self.sourceResults.map { source in
+                    SourceAvailability(id: source.id, status: .unavailable, reason: "phone_not_ready")
+                }
+            }
+        }
         refreshChecks()
+    }
+
+    deinit {
+        checkTimer?.invalidate()
+        sourceRequest?.cancel()
     }
 
     func restoreAssignedProvisioning() {
@@ -424,9 +446,8 @@ class DemoViewModel: ObservableObject {
         accessibilityOK = PermissionChecker.isAccessibilityGranted()
         screenRecordingOK = PermissionChecker.isScreenRecordingGranted()
         mirroringOpen = PermissionChecker.isIPhoneMirroringRunning()
-        if !mirroringOpen || phoneVerifiedAt == nil || Date().timeIntervalSince(phoneVerifiedAt!) > 30 {
-            iphoneConnected = false
-        }
+        phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
+            busy: sourceScanRunning || isRunning)
         chromeRunning = PermissionChecker.isChromeRunning()
         chromeInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") != nil
         do {
@@ -476,6 +497,7 @@ class DemoViewModel: ObservableObject {
 
     func startPollingChecks() {
         checkTimer?.invalidate()
+        phoneMonitor.start()
         refreshChecks()
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshChecks() }
@@ -487,6 +509,13 @@ class DemoViewModel: ObservableObject {
     func stopPollingChecks() {
         checkTimer?.invalidate()
         checkTimer = nil
+        phoneMonitor.stop()
+    }
+
+    func suspendVisibleWork() {
+        stopPollingChecks()
+        if sourceScanRunning { cancelSourceScan() }
+        pauseAuthN8SignIn()
     }
 
     func startMigration() {
@@ -502,58 +531,32 @@ class DemoViewModel: ObservableObject {
 
     func discoverSources() {
         guard canDiscoverSources else { return }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("MFADemo")
-        let python = base.appendingPathComponent("venv/bin/python")
-        let script = base.appendingPathComponent("onboarding.py")
-        guard FileManager.default.fileExists(atPath: python.path),
-              FileManager.default.fileExists(atPath: script.path) else {
-            sourceScanMessage = "The source-discovery component is not installed. Update the app first."
-            screen = .sources
-            return
-        }
         let generation = UUID()
-        let scan = Process()
-        let pipe = Pipe()
-        scan.executableURL = python
-        scan.arguments = ["-u", script.path, "--discover-sources"]
-        scan.environment = ProcessInfo.processInfo.environment.merging([
-            "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"
-        ]) { _, new in new }
-        scan.standardOutput = pipe
-        scan.standardError = FileHandle.nullDevice
+        phoneMonitor.start()
+        phoneMonitor.suspendForDiscovery()
         sourceGeneration = generation
-        sourceProcess = scan
         sourceScanRunning = true
         sourceResults = []
         sourceScanMessage = "Checking the existing phone connection and App Library."
         screen = .sources
-        do { try scan.run() }
-        catch {
-            sourceProcess = nil
-            sourceScanRunning = false
-            sourceScanMessage = "Could not start source discovery. Check the app installation."
-            return
-        }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            scan.waitUntilExit()
-            let report = scan.terminationStatus == 0 ? try? SourceDiscoveryReport.parse(data) : nil
+        sourceRequest = phoneBridge.discover { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.sourceGeneration == generation else { return }
-                self.sourceProcess = nil
+                self.sourceRequest = nil
+                self.sourceGeneration = nil
                 self.sourceScanRunning = false
-                if let report = report {
+                switch result {
+                case .success(let report):
+                    self.phoneMonitor.recordDiscovery(report)
                     self.sourceResults = report.sources
-                    self.iphoneConnected = report.phoneReady
-                    self.phoneVerifiedAt = report.phoneReady ? Date() : nil
                     self.sourceScanMessage = report.phoneReady
                         ? "App discovery finished. Account inventory is the next step; no accounts have been migrated."
-                        : "Phone is not ready. Lock it and restore Mirroring before checking again."
-                } else {
-                    self.iphoneConnected = false
-                    self.phoneVerifiedAt = nil
-                    self.sourceScanMessage = "Could not verify the phone scan. No app was assumed missing."
+                        : "Phone is not ready. Complete the prompt in Mirroring before checking again."
+                case .failure(let error):
+                    self.phoneMonitor.invalidate(.observed(.unavailable))
+                    self.sourceScanMessage = error == .componentUnavailable
+                        ? "The source-discovery component is not installed. Update the app first."
+                        : "Could not verify the phone scan. No app was assumed missing."
                 }
             }
         }
@@ -561,11 +564,10 @@ class DemoViewModel: ObservableObject {
 
     func cancelSourceScan() {
         sourceGeneration = nil
-        if sourceProcess?.isRunning == true { sourceProcess?.terminate() }
-        sourceProcess = nil
+        sourceRequest?.cancel()
+        sourceRequest = nil
         sourceScanRunning = false
-        iphoneConnected = false
-        phoneVerifiedAt = nil
+        phoneMonitor.invalidate()
         sourceScanMessage = "Scan cancelled. Your phone and authenticator accounts were not changed."
     }
 
@@ -898,11 +900,12 @@ struct ContentView: View {
         }
         .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
         .onAppear { vm.restoreAssignedProvisioning(); vm.startPollingChecks() }
-        .onDisappear { vm.stopPollingChecks() }
+        .onDisappear { vm.suspendVisibleWork() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             vm.refreshChecks()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            vm.stopPollingChecks()
             vm.cancelSourceScan()
             vm.cancelProvisioning()
         }
@@ -1028,6 +1031,7 @@ struct SetupView: View {
             .scrollIndicators(.visible)
 
             VStack(spacing: 6) {
+                Text(vm.phoneConnectionMessage)
                 Text(vm.authn8Status)
                 if vm.preparingBrowserSignIn {
                     ProgressView().controlSize(.small)

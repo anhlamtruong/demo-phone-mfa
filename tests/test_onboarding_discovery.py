@@ -1,10 +1,17 @@
 import json
+import os
+from pathlib import Path
+import shlex
 import subprocess
+import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 from backend import onboarding
 from backend.phone_sources import PhoneSourceDiscovery, SOURCES, app_identity, library_header, search_evidence
+from backend.phone_connection import observe_connection
 
 
 WINDOW = {"x": 0, "y": 0, "w": 400, "h": 900}
@@ -140,7 +147,7 @@ class DiscoveryBridgeTest(unittest.TestCase):
         data = payload()
         data["phone_state"] = "unavailable"
         report = onboarding.parse_discovery(wire(data))
-        self.assertEqual(report["sources"][0]["status"], "unavailable")
+        self.assertTrue(all(source["status"] == "unavailable" for source in report["sources"]))
 
     def test_rejects_missing_duplicate_unknown_or_wrong_order_sources(self):
         for mutation in [lambda x: x["sources"].pop(),
@@ -179,6 +186,119 @@ class DiscoveryBridgeTest(unittest.TestCase):
         child.poll.return_value = -9
         with patch.object(onboarding.subprocess, "Popen", return_value=child), self.assertRaisesRegex(ValueError, "discovery_timeout"):
             onboarding.discover_sources(timeout=1)
+        child.kill.assert_called_once()
+        self.assertEqual(child.communicate.call_count, 2)
+
+
+class ConnectionProbeTest(unittest.TestCase):
+    def run_stub(self, directory, child_code):
+        root = Path(directory)
+        child = root / "stub.py"
+        child.write_text(child_code)
+        wrapper = root / "phone-harness"
+        wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -u " + shlex.quote(str(child)) + "\n")
+        wrapper.chmod(0o755)
+        bridge = Path(onboarding.__file__).resolve()
+        return subprocess.Popen([sys.executable, str(bridge), "--check-phone"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**os.environ, "PATH": str(root) + os.pathsep + os.environ.get("PATH", "")})
+
+    def test_cli_filters_real_subprocess_output_without_using_a_phone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            process = self.run_stub(directory, '''import json, os, sys
+sys.stdin.read()
+assert os.environ["DO_NOT_TRACK"] == "1"
+assert os.environ["PHONE_HARNESS_TELEMETRY"] == "0"
+assert os.environ["PHONE_HARNESS_PLATFORM"] == "ios"
+assert os.environ["PHONE_HARNESS_BACKGROUND"] == "0"
+print("PUBLIC_FIXTURE_PRIVATE_NOISE")
+print("PUBLIC_FIXTURE_PRIVATE_STDERR", file=sys.stderr)
+print("PHONE_STATE:" + json.dumps({"state":"ready", "private":"PUBLIC_FIXTURE_PRIVATE_VALUE"}))
+''')
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(json.loads(stdout.removeprefix("ONBOARDING_EVENT:")), {"type":"phone_state", "state":"ready"})
+            self.assertNotIn("PRIVATE", stdout + stderr)
+
+    def test_cli_cancel_terminates_its_owned_child(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            process = self.run_stub(directory, '''import signal, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+def stop(signum, frame):
+    (root / "terminated").touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+sys.stdin.read()
+(root / "started").touch()
+until = time.monotonic() + 5
+while time.monotonic() < until:
+    time.sleep(0.01)
+''')
+            try:
+                until = time.monotonic() + 3
+                while not (root / "started").exists() and time.monotonic() < until:
+                    time.sleep(0.01)
+                self.assertTrue((root / "started").exists())
+                process.terminate()
+                stdout, stderr = process.communicate(timeout=3)
+                self.assertEqual(process.returncode, 130)
+                self.assertTrue((root / "terminated").exists())
+                self.assertNotIn("PRIVATE", stdout + stderr)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+
+    def test_only_structural_state_is_called(self):
+        calls = []
+        def state():
+            calls.append("state")
+            return "ready"
+        self.assertEqual(observe_connection({"connection_state": state}), "ready")
+        self.assertEqual(calls, ["state"])
+
+    def test_only_known_states_escape_the_probe(self):
+        for state in ("ready", "blocked", "no-window", "not-running"):
+            self.assertEqual(observe_connection({"connection_state": lambda: state}), state)
+        for state in ("private raw phone text", [], {"private": "value"}, True, None):
+            self.assertEqual(observe_connection({"connection_state": lambda: state}), "unavailable")
+        def private_error():
+            raise RuntimeError("private@example.invalid 123456")
+        self.assertEqual(observe_connection({"connection_state": private_error}), "unavailable")
+
+    def test_connection_wire_strips_all_other_data_and_noise(self):
+        report = onboarding.parse_connection('private\nPHONE_STATE:{"state":"ready","private":"123456"}\n')
+        self.assertEqual(report, {"state": "ready"})
+        for raw in ('PHONE_STATE:{"state":[]}\n', 'PHONE_STATE:{"state":"unexpected"}\n',
+                    'PHONE_STATE:{"state":"ready"}\nPHONE_STATE:{"state":"blocked"}\n', '{}'):
+            with self.assertRaises(ValueError):
+                onboarding.parse_connection(raw)
+
+    def test_probe_forces_telemetry_opt_out_and_contains_no_actions(self):
+        child = unittest.mock.Mock()
+        child.communicate.return_value = ('PHONE_STATE:{"state":"blocked"}\n', "private stderr")
+        child.returncode = 0
+        child.poll.return_value = 0
+        with patch.object(onboarding.subprocess, "Popen", return_value=child) as launch:
+            self.assertEqual(onboarding.check_connection(), {"state": "blocked"})
+        env = launch.call_args.kwargs["env"]
+        self.assertEqual(env["PHONE_HARNESS_PLATFORM"], "ios")
+        self.assertEqual(env["PHONE_HARNESS_BACKGROUND"], "0")
+        self.assertEqual(env["PHONE_HARNESS_TELEMETRY"], "0")
+        self.assertEqual(env["DO_NOT_TRACK"], "1")
+        script = child.communicate.call_args.args[0]
+        for action in ("ensure_device(", "activate(", "screen(", "screenshot(", "home(", "tap(", "open_app(", "connection_detail("):
+            self.assertNotIn(action, script)
+        self.assertEqual(child.communicate.call_args.kwargs["timeout"], 8)
+
+    def test_connection_timeout_reaps_owned_child(self):
+        child = unittest.mock.Mock()
+        child.communicate.side_effect = [subprocess.TimeoutExpired("phone-harness", 1), ("", "")]
+        child.poll.return_value = -9
+        with patch.object(onboarding.subprocess, "Popen", return_value=child), self.assertRaisesRegex(ValueError, "readiness_timeout"):
+            onboarding.check_connection(timeout=1)
         child.kill.assert_called_once()
         self.assertEqual(child.communicate.call_count, 2)
 

@@ -1,0 +1,225 @@
+import Foundation
+
+enum PhoneConnectionState: String, Decodable {
+    case ready, blocked, noWindow = "no-window", notRunning = "not-running", unavailable
+    var message: String {
+        switch self {
+        case .ready: return "Phone connection verified."
+        case .blocked: return "Complete the prompt shown in iPhone Mirroring before continuing."
+        case .noWindow: return "Open the phone window in iPhone Mirroring and connect your phone."
+        case .notRunning: return "Open iPhone Mirroring to connect your phone."
+        case .unavailable: return "Phone status could not be checked. Check Mirroring and try again."
+        }
+    }
+}
+
+struct PhoneConnectionReport {
+    let state: PhoneConnectionState
+    static func parse(_ data: Data) throws -> PhoneConnectionReport {
+        struct Event: Decodable { let type: String; let state: PhoneConnectionState }
+        guard data.count <= 65536, let text = String(data: data, encoding: .utf8) else { throw PhoneBridgeFailure.invalidResponse }
+        let lines = text.split(separator: "\n").filter { $0.hasPrefix("ONBOARDING_EVENT:") }
+        guard lines.count == 1 else { throw PhoneBridgeFailure.invalidResponse }
+        let event = try JSONDecoder().decode(Event.self, from: Data(lines[0].dropFirst("ONBOARDING_EVENT:".count).utf8))
+        guard event.type == "phone_state" else { throw PhoneBridgeFailure.invalidResponse }
+        return PhoneConnectionReport(state: event.state)
+    }
+}
+
+enum PhoneBridgeFailure: Error, Equatable { case componentUnavailable, operationFailed, invalidResponse, cancelled, timedOut }
+protocol PhoneOperationRequest: AnyObject { func cancel() }
+protocol PhoneOnboarding {
+    @discardableResult func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
+    @discardableResult func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
+}
+
+private final class NativePhoneRequest: PhoneOperationRequest {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var process: Process?
+    func launch(_ process: Process) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !cancelled else { return false }
+        self.process = process
+        do { try process.run() } catch { self.process = nil; throw PhoneBridgeFailure.operationFailed }
+        return true
+    }
+    func finish() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        process = nil
+        return cancelled
+    }
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let owned = process
+        lock.unlock()
+        // The bridge forwards termination only to its owned harness child and
+        // reaps it. Never signal Mirroring, a process group or a capture hold.
+        if owned?.isRunning == true { owned?.terminate() }
+    }
+}
+
+final class NativePhoneOnboardingClient: PhoneOnboarding {
+    // One bridge at a time throughout this app process, including across windows.
+    // A cancelled operation must exit/reap before the next queued job can launch.
+    private static let worker = DispatchQueue(label: "com.demo.mfa.phone-bridge")
+    private let base: URL
+    private let scriptRoot: URL
+    init(base: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!.appendingPathComponent("MFADemo"),
+         scriptRoot: URL? = nil) {
+        self.base = base
+        let packaged = Bundle.main.resourceURL?.appendingPathComponent("PhoneBridge")
+        if let explicit = scriptRoot { self.scriptRoot = explicit }
+        else if let packaged = packaged, FileManager.default.fileExists(atPath: packaged.appendingPathComponent("onboarding.py").path) {
+            self.scriptRoot = packaged
+        } else { self.scriptRoot = base }
+    }
+    private func run<T>(argument: String, parse: @escaping (Data) throws -> T,
+                        completion: @escaping (Result<T, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        let request = NativePhoneRequest()
+        let base = base, scriptRoot = scriptRoot
+        Self.worker.async {
+            let result: Result<T, PhoneBridgeFailure>
+            let python = base.appendingPathComponent("venv/bin/python")
+            let script = scriptRoot.appendingPathComponent("onboarding.py")
+            if !FileManager.default.isExecutableFile(atPath: python.path) || !FileManager.default.fileExists(atPath: script.path) {
+                result = .failure(request.finish() ? .cancelled : .componentUnavailable)
+            } else {
+                let process = Process(), pipe = Pipe()
+                process.executableURL = python
+                process.arguments = ["-u", script.path, argument]
+                process.environment = ProcessInfo.processInfo.environment.merging([
+                    "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
+                    "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"
+                ]) { _, new in new }
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
+                do {
+                    guard try request.launch(process) else {
+                        DispatchQueue.main.async { completion(.failure(.cancelled)) }
+                        return
+                    }
+                    var data = Data(), overflow = false
+                    while let chunk = try pipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
+                        if !overflow && data.count + chunk.count <= 65536 { data.append(chunk) }
+                        else if !overflow { overflow = true; data = Data(); request.cancel() }
+                    }
+                    process.waitUntilExit()
+                    let cancelled = request.finish()
+                    if overflow { result = .failure(.invalidResponse) }
+                    else if cancelled { result = .failure(.cancelled) }
+                    else if process.terminationStatus == 2 { result = .failure(.componentUnavailable) }
+                    else if process.terminationStatus != 0 { result = .failure(Self.failure(data)) }
+                    else {
+                        do { result = .success(try parse(data)) }
+                        catch { result = .failure(.invalidResponse) }
+                    }
+                } catch {
+                    request.cancel()
+                    if process.isRunning { process.waitUntilExit() }
+                    _ = request.finish()
+                    result = .failure(.operationFailed)
+                }
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+        return request
+    }
+    private static func failure(_ data: Data) -> PhoneBridgeFailure {
+        struct Event: Decodable { let type: String; let code: String }
+        guard let text = String(data: data, encoding: .utf8) else { return .operationFailed }
+        let lines = text.split(separator: "\n").filter { $0.hasPrefix("ONBOARDING_EVENT:") }
+        guard lines.count == 1, let event = try? JSONDecoder().decode(Event.self,
+            from: Data(lines[0].dropFirst("ONBOARDING_EVENT:".count).utf8)), event.type == "error" else { return .operationFailed }
+        if ["readiness_timeout", "discovery_timeout"].contains(event.code) { return .timedOut }
+        if ["readiness_unavailable", "discovery_unavailable"].contains(event.code) { return .componentUnavailable }
+        return .operationFailed
+    }
+    @discardableResult func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        run(argument: "--check-phone", parse: PhoneConnectionReport.parse, completion: completion)
+    }
+    @discardableResult func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        run(argument: "--discover-sources", parse: SourceDiscoveryReport.parse, completion: completion)
+    }
+}
+
+enum PhoneMonitorState: Equatable {
+    case unknown, prerequisites, discovering, stale, componentUnavailable, checking
+    case observed(PhoneConnectionState)
+    var message: String {
+        switch self {
+        case .unknown: return "Phone connection has not been verified."
+        case .prerequisites: return "Grant device permissions and open iPhone Mirroring to check the connection."
+        case .discovering: return "Checking authenticators in the visible phone window…"
+        case .stale: return "Phone status needs a fresh check."
+        case .componentUnavailable: return "The phone-check component is unavailable. Update the app installation."
+        case .checking: return "Checking the existing phone connection…"
+        case .observed(let state): return state.message
+        }
+    }
+}
+
+// Main-queue state. Observations expire even while a new probe is in flight.
+// Reconnection updates readiness only; it never restarts a cancelled phone action.
+final class PhoneConnectionMonitor {
+    private let client: PhoneOnboarding
+    private let clock: () -> Date
+    private var enabled = false
+    private var generation: UUID?
+    private var request: PhoneOperationRequest?
+    private var observedAt: Date?
+    private var nextCheckAt = Date.distantPast
+    private(set) var state: PhoneMonitorState = .unknown
+    private(set) var isChecking = false
+    var onUpdate: (() -> Void)?
+    var isReady: Bool {
+        guard state == .observed(.ready), let time = observedAt else { return false }
+        return (0...20).contains(clock().timeIntervalSince(time))
+    }
+    init(client: PhoneOnboarding, clock: @escaping () -> Date = Date.init) { self.client = client; self.clock = clock }
+    deinit { request?.cancel() }
+    private func publish(_ state: PhoneMonitorState) { self.state = state; onUpdate?() }
+    private func cancelRequest() {
+        generation = nil
+        request?.cancel(); request = nil; isChecking = false
+    }
+    func start() { enabled = true; nextCheckAt = .distantPast }
+    func stop() { enabled = false; invalidate(.unknown) }
+    func invalidate(_ state: PhoneMonitorState = .unknown) {
+        cancelRequest(); observedAt = nil; nextCheckAt = .distantPast; publish(state)
+    }
+    func suspendForDiscovery() { invalidate(.discovering) }
+    func recordDiscovery(_ report: SourceDiscoveryReport) {
+        guard enabled else { return }
+        cancelRequest()
+        observedAt = clock(); nextCheckAt = clock().addingTimeInterval(5)
+        publish(.observed(report.phoneReady ? .ready : .unavailable))
+    }
+    func tick(canObserve: Bool, busy: Bool) {
+        guard enabled else { return }
+        guard canObserve else { invalidate(.prerequisites); return }
+        guard !busy else {
+            if state != .discovering || isChecking { suspendForDiscovery() }
+            return
+        }
+        if state == .observed(.ready), !isReady { observedAt = nil; publish(.stale) }
+        guard !isChecking, clock() >= nextCheckAt else { return }
+        let stamp = UUID()
+        generation = stamp
+        isChecking = true
+        if !isReady { publish(.checking) } else { onUpdate?() }
+        request = client.connection { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.enabled, self.generation == stamp, self.isChecking else { return }
+                self.request = nil; self.generation = nil; self.isChecking = false
+                self.observedAt = self.clock(); self.nextCheckAt = self.clock().addingTimeInterval(5)
+                switch result {
+                case .success(let report): self.publish(.observed(report.state))
+                case .failure(.componentUnavailable): self.publish(.componentUnavailable)
+                case .failure: self.publish(.observed(.unavailable))
+                }
+            }
+        }
+    }
+}

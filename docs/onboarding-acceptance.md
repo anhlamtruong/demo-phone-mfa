@@ -9,6 +9,7 @@ Secrets Manager and a private assignment link.
 | Requirement | Current evidence | Missing acceptance |
 | --- | --- | --- |
 | Native checklist and grant actions | Earlier installed UI/permission repair observed; new arm64 Preview inspected with all 12 checks visible; Chrome-folder picker/Cancel observed; safe screenshot captured | Actual grant/read success in native app and final integrated grants on both Macs |
+| Live phone readiness | Read-only structural-state probe; five-second checks, twenty-second freshness bound; owned subprocess queue and cancellation/late-reply tests; no screenshots/refocus/reconnect in heartbeat | Observe granted native app detecting actual ready/blocked/disconnect/reconnect on each Mac |
 | Assigned credentials without tester entry | Native link/client, encrypted enrollment cache, expiry/retry/cancel tests; tester form removed; native client retrieved a public fixture through the deployed gateway | Real private assignment delivery and observed Keychain restore on both Macs |
 | AWS backend | Owner-approved stack reached CREATE_COMPLETE, all 15 resources stable; 10 live fixture HTTP checks and native Swift retrieval pass; lint/Guard/pre-deploy pass | Real private assignment delivery and production lifecycle controls |
 | Cloud data ownership | Deployed IAM/invoke/route policies read back; run/member binding and no-cache revocation verified with a public fixture; private delivery outside runtime scope | Real separately assigned Member identities and end-to-end ownership/isolation |
@@ -27,6 +28,16 @@ Secrets Manager and a private assignment link.
 The original installed app remains separate from the staged source while the
 integrated flow is incomplete. Do not use the old one-click Facebook login result
 as evidence of AuthN8 migration or of this expanded onboarding goal.
+
+`scripts/build_onboarding_app.py` builds a separate `com.demo.mfa.onboarding`
+development bundle with the `mfademo` URL scheme, scoped Keychain service and its
+own phone bridge scripts. The old granted app, Preview, .env and phone/poller
+controls are not overwritten. The builder requires a reviewed clean revision
+and refuses to replace an existing output. It records source/binary hashes and
+verifies code signatures. With ad-hoc signing, changed binaries may still require
+new OS grants. The current builder depends on the Mac's existing MFADemo Python
+runtime and phone-harness; it is not a self-contained/notarized installer and is
+not sufficient for a fresh second Mac.
 
 ## Owner preparation before real operations
 

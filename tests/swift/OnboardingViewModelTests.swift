@@ -26,7 +26,6 @@ struct OnboardingViewModelTests {
         vm.selectedProfileID = profile.id
         vm.accessibilityOK = true
         vm.screenRecordingOK = true
-        vm.iphoneConnected = true
         vm.chromeRunning = true
         vm.authn8Observation = .signedIn(team: "Fixture Team")
         precondition(!vm.allChecksPass, "Web sign-in cannot substitute for extension-session evidence")

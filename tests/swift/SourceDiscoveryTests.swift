@@ -26,6 +26,7 @@ struct SourceDiscoveryTests {
         lost["phone_state"] = "unavailable"
         let disconnected = try SourceDiscoveryReport.parse(bytes(lost))
         precondition(!disconnected.phoneReady && disconnected.sources[0].status == .unavailable)
+        precondition(disconnected.sources.allSatisfy { $0.status == .unavailable })
         rejects(valid + valid)
         rejects(Data("ONBOARDING_EVENT:{\"type\":\"error\",\"code\":\"discovery_timeout\"}\n".utf8))
         rejects(Data("ACCOUNTS:[\"untrusted\"]".utf8))
@@ -41,7 +42,6 @@ struct SourceDiscoveryTests {
             rejects(try bytes(invalid))
         }
         let vm = DemoViewModel()
-        vm.iphoneConnected = true
         vm.sourceScanRunning = true
         vm.cancelSourceScan()
         precondition(!vm.sourceScanRunning && !vm.iphoneConnected)

@@ -129,8 +129,12 @@ protocol EnrollmentPersistence {
 
 struct KeychainEnrollmentStore: EnrollmentPersistence {
     static let service = "com.demo.mfa.enrollment"
+    let serviceName: String
+    init(serviceName: String = (Bundle.main.bundleIdentifier ?? "com.demo.mfa") + ".enrollment") {
+        self.serviceName = serviceName
+    }
     private func query(issuer: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service,
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: serviceName,
          kSecAttrAccount as String: issuer, kSecAttrSynchronizable as String: false]
     }
     func save(_ enrollment: StoredEnrollment, issuer: String) throws {

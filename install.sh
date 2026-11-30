@@ -80,6 +80,7 @@ cp "$SCRIPT_DIR/backend/authn8.py" "$APP_SUPPORT/authn8.py"
 cp "$SCRIPT_DIR/backend/extract_secrets.py" "$APP_SUPPORT/extract_secrets.py"
 cp "$SCRIPT_DIR/backend/qr_bridge.py" "$APP_SUPPORT/qr_bridge.py"
 cp "$SCRIPT_DIR/backend/phone_sources.py" "$APP_SUPPORT/phone_sources.py"
+cp "$SCRIPT_DIR/backend/phone_connection.py" "$APP_SUPPORT/phone_connection.py"
 cp "$SCRIPT_DIR/backend/onboarding.py" "$APP_SUPPORT/onboarding.py"
 info "backend → $APP_SUPPORT/"
 

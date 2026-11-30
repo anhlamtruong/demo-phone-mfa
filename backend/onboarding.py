@@ -21,6 +21,7 @@ STATE_REASONS = {
     "unavailable": {"phone_not_ready"},
     "needs_tester": REASONS - {"app_identity_verified", "app_library_no_results", "tester_unlock_required", "phone_not_ready"},
 }
+CONNECTION_STATES = {"ready", "blocked", "no-window", "not-running", "unavailable"}
 
 
 def parse_discovery(stdout):
@@ -28,7 +29,8 @@ def parse_discovery(stdout):
     if len(lines) != 1:
         raise ValueError("invalid_discovery")
     data = json.loads(lines[0])
-    if not isinstance(data, dict) or data.get("phone_state") not in {"ready", "unavailable"}:
+    if (not isinstance(data, dict) or not isinstance(data.get("phone_state"), str)
+            or data["phone_state"] not in {"ready", "unavailable"}):
         raise ValueError("invalid_discovery")
     sources = data.get("sources")
     if not isinstance(sources, list) or len(sources) != len(SOURCE_IDS):
@@ -36,24 +38,33 @@ def parse_discovery(stdout):
     cleaned = []
     for expected, source in zip(SOURCE_IDS, sources):
         if (not isinstance(source, dict) or source.get("id") != expected or
-                source.get("status") not in SOURCE_STATES or source.get("reason") not in REASONS):
+                not isinstance(source.get("status"), str) or not isinstance(source.get("reason"), str) or
+                source["status"] not in SOURCE_STATES or source["reason"] not in REASONS):
             raise ValueError("invalid_discovery")
         if source["reason"] not in STATE_REASONS[source["status"]]:
             raise ValueError("invalid_discovery")
-        if data["phone_state"] == "unavailable" and source["status"] == "detected":
-            # The connection was lost after detection: don't expose a ready plan.
+        if data["phone_state"] == "unavailable":
+            # Lost observations cannot justify either detection or a missing-app
+            # skip on a phone that may have changed before resumption.
             cleaned.append({"id": expected, "status": "unavailable", "reason": "phone_not_ready"})
         else:
             cleaned.append({k: source[k] for k in ("id", "status", "reason")})
     return {"phone_state": data["phone_state"], "sources": cleaned}
 
 
-def discover_sources(timeout=180):
+def parse_connection(stdout):
+    lines = [line[len("PHONE_STATE:"):] for line in stdout.splitlines() if line.startswith("PHONE_STATE:")]
+    if len(lines) != 1:
+        raise ValueError("invalid_readiness")
+    data = json.loads(lines[0])
+    if (not isinstance(data, dict) or not isinstance(data.get("state"), str)
+            or data["state"] not in CONNECTION_STATES):
+        raise ValueError("invalid_readiness")
+    return {"state": data["state"]}
+
+
+def run_phone_script(script, *, timeout, operation):
     executable = shutil.which("phone-harness") or str(Path.home() / ".local/bin/phone-harness")
-    library = Path(__file__).with_name("phone_sources.py").read_text()
-    script = ("# task: Discover the tester's installed authenticator apps\n"
-              "# step: Verify existing connection and inspect App Library searches\n"
-              + library + '\nimport json\nprint("PHONE_SOURCES:" + json.dumps(PhoneSourceDiscovery(globals()).discover()), flush=True)\n')
     process = subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
                         "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"})
@@ -68,12 +79,12 @@ def discover_sources(timeout=180):
     try:
         stdout, _ = process.communicate(script, timeout=timeout)
         if process.returncode != 0:
-            raise ValueError("discovery_failed")
-        return parse_discovery(stdout)
+            raise ValueError(operation + "_failed")
+        return stdout
     except subprocess.TimeoutExpired:
         process.kill()
         process.communicate()
-        raise ValueError("discovery_timeout") from None
+        raise ValueError(operation + "_timeout") from None
     finally:
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
@@ -86,16 +97,36 @@ def discover_sources(timeout=180):
                 process.wait()
 
 
+def discover_sources(timeout=180):
+    library = Path(__file__).with_name("phone_sources.py").read_text()
+    script = ("# task: Discover the tester's installed authenticator apps\n"
+              "# step: Verify existing connection and inspect App Library searches\n"
+              + library + '\nimport json\nprint("PHONE_SOURCES:" + json.dumps(PhoneSourceDiscovery(globals()).discover()), flush=True)\n')
+    return parse_discovery(run_phone_script(script, timeout=timeout, operation="discovery"))
+
+
+def check_connection(timeout=8):
+    library = Path(__file__).with_name("phone_connection.py").read_text()
+    script = ("# task: Observe the existing iPhone connection\n"
+              "# step: Read structural connection state without changing focus or the phone\n"
+              + library + '\nimport json\nprint("PHONE_STATE:" + json.dumps({"state": observe_connection(globals())}), flush=True)\n')
+    return parse_connection(run_phone_script(script, timeout=timeout, operation="readiness"))
+
+
 def main():
-    parser = argparse.ArgumentParser(description="MFA onboarding discovery bridge")
-    parser.add_argument("--discover-sources", action="store_true", required=True)
-    parser.parse_args()
+    parser = argparse.ArgumentParser(description="MFA onboarding phone bridge")
+    operations = parser.add_mutually_exclusive_group(required=True)
+    operations.add_argument("--discover-sources", action="store_true")
+    operations.add_argument("--check-phone", action="store_true")
+    args = parser.parse_args()
     try:
-        result = discover_sources()
-        print("ONBOARDING_EVENT:" + json.dumps({"type": "sources", **result}), flush=True)
+        result = discover_sources() if args.discover_sources else check_connection()
+        kind = "sources" if args.discover_sources else "phone_state"
+        print("ONBOARDING_EVENT:" + json.dumps({"type": kind, **result}), flush=True)
     except (OSError, ValueError) as error:
         code = str(error) if isinstance(error, ValueError) and str(error) in {
-            "discovery_failed", "discovery_timeout", "invalid_discovery"} else "discovery_unavailable"
+            "discovery_failed", "discovery_timeout", "invalid_discovery", "readiness_failed", "readiness_timeout",
+            "invalid_readiness"} else ("discovery_unavailable" if args.discover_sources else "readiness_unavailable")
         print("ONBOARDING_EVENT:" + json.dumps({"type": "error", "code": code}), flush=True)
         return 1
     return 0

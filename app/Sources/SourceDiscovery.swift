@@ -43,7 +43,7 @@ struct SourceDiscoveryReport {
         let sources: [SourceAvailability]?
     }
     static func parse(_ data: Data) throws -> SourceDiscoveryReport {
-        guard let text = String(data: data, encoding: .utf8) else { throw InvalidReport.invalid }
+        guard data.count <= 65536, let text = String(data: data, encoding: .utf8) else { throw InvalidReport.invalid }
         let events = text.split(separator: "\n").filter { $0.hasPrefix("ONBOARDING_EVENT:") }
         guard events.count == 1 else { throw InvalidReport.invalid }
         let json = Data(events[0].dropFirst("ONBOARDING_EVENT:".count).utf8)
@@ -60,7 +60,7 @@ struct SourceDiscoveryReport {
         guard sources.allSatisfy({ reasons[$0.status]?.contains($0.reason) == true }) else { throw InvalidReport.invalid }
         let ready = event.phone_state == "ready"
         return SourceDiscoveryReport(phoneReady: ready, sources: sources.map { source in
-            if !ready && source.status == .detected {
+            if !ready {
                 return SourceAvailability(id: source.id, status: .unavailable, reason: "phone_not_ready")
             }
             return source
