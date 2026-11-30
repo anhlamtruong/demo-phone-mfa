@@ -10,6 +10,7 @@ struct MFADemoApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .windowResizability(.contentSize)
         .commands { AssignmentCommands() }
@@ -188,6 +189,7 @@ class DemoViewModel: ObservableObject {
     @Published var authn8Observation: AuthN8WebObservation = .unknown
     @Published private(set) var browserMode: AuthN8BrowserMode = .incognito
     @Published private(set) var signInState: AuthN8SignInState = .idle
+    @Published private(set) var signInMethod = ""
     // Will be set only by an observed extension interaction in this run's
     // Incognito context; installation and website sign-in are not substitutes.
     @Published private(set) var extensionSessionVerified = false
@@ -898,9 +900,13 @@ class DemoViewModel: ObservableObject {
                   self.signInController === controller, self.browserRun == run else { return }
             self.signInState = state
             self.testerIdentityVerified = false
+            self.signInMethod = ""
             if case .identityVerified(let team) = state {
                 self.authn8Observation = .signedIn(team: team)
                 self.testerIdentityVerified = true
+                self.signInMethod = controller.didSubmitPassword
+                    ? "Assigned credentials used in this session."
+                    : "Existing browser session matched this assignment."
             }
             else { self.authn8Observation = .unknown; self.extensionSessionVerified = false }
         }
@@ -937,6 +943,7 @@ class DemoViewModel: ObservableObject {
         testerIdentityVerified = false
         extensionSessionVerified = false
         signInState = .idle
+        signInMethod = ""
     }
 
     func openExtensionSetup() {
@@ -1142,6 +1149,7 @@ struct SetupView: View {
 
             VStack(spacing: 6) {
                 Text(vm.authn8Status)
+                if !vm.signInMethod.isEmpty { Text(vm.signInMethod) }
                 if vm.preparingBrowserSignIn {
                     ProgressView().controlSize(.small)
                     Button("Cancel Sign-in") { vm.cancelAuthN8SignIn() }

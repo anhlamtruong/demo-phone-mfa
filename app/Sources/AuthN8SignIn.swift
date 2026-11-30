@@ -103,10 +103,17 @@ enum AuthN8ProfileIdentity {
                         staticLabels: [String], expectedEmail: String) -> Bool? {
         guard AuthN8SignInURLPolicy.trustedOrigin(url), URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == "/profile", url.query == nil,
               url.fragment == nil, hasProfileHeading, hasRole else { return nil }
-        let emails = Set(staticLabels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
-            $0.range(of: #"^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+$"#,
-                     options: [.regularExpression, .caseInsensitive]) != nil
-        }.map { $0.lowercased() })
+        // The observed AuthN8 profile combines its label and address in one
+        // AXStaticText node ("Email user@example.invalid"). Accept only that
+        // exact label shape or a bare email, never arbitrary surrounding text.
+        let pattern = #"^(?:Email(?: Address)?(?:\s*:\s*|\s+))?([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+)$"#
+        let expression = try! NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+        let emails = Set(staticLabels.compactMap { label -> String? in
+            let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text) else { return nil }
+            return String(text[range]).lowercased()
+        })
         guard emails.count == 1, let actual = emails.first else { return nil }
         return actual == expectedEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
@@ -145,6 +152,7 @@ final class AuthN8SignInController {
     private var requestingOTP = false
     private var waitingSince: Date?
     private var submittedAt: Date?
+    private(set) var didSubmitPassword = false
     private var identityRequested = false
     private var identityNavigationAllowed = false
     private var identityRequestedAt: Date?
@@ -309,7 +317,10 @@ final class AuthN8SignInController {
                 guard let self = self else { return }
                 self.inFlight = false
                 guard self.generation == stamp, self.gate.allowed else { return }
-                if performed { self.update(next) } else { self.stop(.actionUncertain) }
+                if performed {
+                    if case .primary = expected { self.didSubmitPassword = true }
+                    self.update(next)
+                } else { self.stop(.actionUncertain) }
             }
         }
     }

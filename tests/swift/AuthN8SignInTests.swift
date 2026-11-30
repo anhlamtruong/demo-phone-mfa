@@ -108,6 +108,7 @@ struct AuthN8SignInTests {
         flow.tick()
         eventually { flow.state == .waitingForPasswordResult }
         precondition(driver.passwordSubmissions == 1)
+        precondition(flow.didSubmitPassword)
         for _ in 0..<3 { flow.tick(); pump() }
         precondition(driver.passwordSubmissions == 1, "Repeated polling must not retry the password")
         flow.pause(); flow.resume(); pump(); flow.tick(); pump()
@@ -247,6 +248,12 @@ struct AuthN8SignInTests {
                 staticLabels: labels, expectedEmail: "public@example.invalid")
         }
         precondition(match(["public@example.invalid", "public@example.invalid"]) == true)
+        precondition(match(["Email public@example.invalid"]) == true)
+        precondition(match(["Email: public@example.invalid", "public@example.invalid"]) == true)
+        precondition(match(["Email Address\npublic@example.invalid"]) == true)
+        precondition(match(["Email other@example.invalid"]) == false)
+        precondition(match(["New Email public@example.invalid"]) == nil)
+        precondition(match(["Email public@example.invalid pending confirmation"]) == nil)
         precondition(match(["other@example.invalid"]) == false)
         precondition(match(["public@example.invalid", "other@example.invalid"]) == nil)
         precondition(match(["Changing to public@example.invalid: waiting for verification"]) == nil)
@@ -264,6 +271,7 @@ struct AuthN8SignInTests {
         flow.tick(); eventually { flow.state == .stopped(.wrongIdentity) }
         precondition(driver.passwordSubmissions == 0 && driver.identityNavigations == 1,
                      "Wrong cached identity must not trigger a login or account change")
+        precondition(!flow.didSubmitPassword)
         flow.cancel()
     }
 }

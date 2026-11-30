@@ -4,17 +4,60 @@ import ctypes
 import argparse
 import ast
 import getpass
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
 import sys
+from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 ACCOUNT = "617394174723"
 REGION = "us-east-1"
 STACK = "demo-phone-mfa-onboarding"
 APP_ID = "com.demo.mfa.onboarding"
+
+
+@dataclass(frozen=True, repr=False)
+class PrivateAssignmentLink:
+    run_id: str
+    url: str
+
+    def __repr__(self):
+        return "PrivateAssignmentLink(redacted)"
+
+    __str__ = __repr__
+
+
+def existing_assignment_link(issuer, run_id, expected_team):
+    from cloud.provisioning.handler import TesterRecord, canonical_id
+    import re
+    run_id = canonical_id(run_id)
+    record_response = issuer.client.get_secret_value(SecretId=issuer.prefix + "/" + run_id, VersionStage="AWSCURRENT")
+    delivery_response = issuer.client.get_secret_value(SecretId=issuer.delivery_prefix + "/" + run_id, VersionStage="AWSCURRENT")
+    raw_record, raw_delivery = record_response.get("SecretString"), delivery_response.get("SecretString")
+    if not isinstance(raw_record, str) or not isinstance(raw_delivery, str) or max(len(raw_record), len(raw_delivery)) > 65536:
+        raise ValueError("invalid_private_delivery")
+    record = TesterRecord.decode(raw_record)
+    delivery = json.loads(raw_delivery)
+    if (record.run_id != run_id or record.expected_team != expected_team or issuer.clock() >= record.expires_at
+            or not isinstance(delivery, dict) or type(delivery.get("version")) is not int or delivery["version"] != 1 or delivery.get("run_id") != run_id
+            or delivery.get("tester_id") != record.tester_id or delivery.get("expires_at") != record.expires_at):
+        raise ValueError("invalid_private_delivery")
+    value = delivery.get("invitation_url")
+    if not isinstance(value, str):
+        raise ValueError("invalid_private_delivery")
+    url = urlsplit(value)
+    token = url.fragment
+    if (url.scheme != "mfademo" or url.netloc != "enroll" or url.path != "/" + run_id or url.query
+            or re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) is None
+            or value != "mfademo://enroll/" + run_id + "#" + token
+            or not hmac.compare_digest(hashlib.sha256(token.encode("ascii")).hexdigest(), record.token_hash)):
+        raise ValueError("invalid_private_delivery")
+    return PrivateAssignmentLink(run_id, value)
 
 
 def read_authn8_env(path):
@@ -103,7 +146,9 @@ class PrivateAppDelivery:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--env", type=Path)
+    intake = parser.add_mutually_exclusive_group()
+    intake.add_argument("--env", type=Path)
+    intake.add_argument("--redeliver", metavar="RUN_ID", help="Privately redeliver an existing unexpired assignment")
     parser.add_argument("--team")
     args = parser.parse_args()
     result = None
@@ -123,6 +168,13 @@ def main():
         delivery = PrivateAppDelivery()
         if not delivery.ready():
             raise RuntimeError("expected_onboarding_app_not_ready")
+        if args.redeliver:
+            if not args.team or args.check:
+                raise ValueError("redelivery_requires_team")
+            saved = existing_assignment_link(issuer, args.redeliver, args.team.strip())
+            delivery.deliver(saved.url)
+            print(json.dumps({"run_id": saved.run_id, "redelivered": True, "new_assignment_created": False}))
+            return 0
         values = read_authn8_env(args.env) if args.env else None
         if values and not args.team:
             raise ValueError("team_required")
