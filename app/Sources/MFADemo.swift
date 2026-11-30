@@ -109,6 +109,11 @@ struct PermissionChecker {
     static func openChrome() {
         NSWorkspace.shared.open(URL(string: "https://authn8.com")!)
     }
+
+    static func openIPhoneMirroring() {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ScreenContinuity") else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
 }
 
 // MARK: - ViewModel
@@ -157,9 +162,12 @@ class DemoViewModel: ObservableObject {
 
     func startPollingChecks() {
         checkTimer?.invalidate()
-        checkTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        refreshChecks()
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshChecks() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        checkTimer = timer
     }
 
     func stopPollingChecks() {
@@ -379,6 +387,9 @@ struct ContentView: View {
         .frame(width: 500, height: 600)
         .onAppear { vm.startPollingChecks() }
         .onDisappear { vm.stopPollingChecks() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            vm.refreshChecks()
+        }
     }
 }
 
@@ -423,11 +434,11 @@ struct SetupView: View {
                     action: PermissionChecker.openScreenRecordingSettings
                 )
                 ChecklistRow(
-                    title: "iPhone Connected (Mirroring)",
+                    title: "iPhone Mirroring Open",
                     isChecked: vm.iphoneConnected,
                     autoDetected: true,
-                    actionLabel: "Check",
-                    action: { vm.refreshChecks() }
+                    actionLabel: "Open Mirroring",
+                    action: PermissionChecker.openIPhoneMirroring
                 )
                 ChecklistRow(
                     title: "Chrome Open",
@@ -437,18 +448,32 @@ struct SetupView: View {
                     action: PermissionChecker.openChrome
                 )
                 ChecklistRow(
-                    title: "AuthN8 Extension Installed",
+                    title: "AuthN8 Extension (confirm installed)",
                     isChecked: vm.extensionInstalled,
                     autoDetected: false,
                     manualToggle: $vm.extensionInstalled
                 )
                 ChecklistRow(
-                    title: "Logged into authn8.com",
+                    title: "AuthN8 Sign-in (confirm signed in)",
                     isChecked: vm.authn8LoggedIn,
                     autoDetected: false,
                     manualToggle: $vm.authn8LoggedIn
                 )
             }
+
+            VStack(spacing: 6) {
+                Text("Permissions and open apps refresh every 2 seconds. Confirm the two AuthN8 items manually.")
+                if !vm.accessibilityOK || !vm.screenRecordingOK {
+                    Text("Already granted access? Quit and reopen MFA Demo if a permission stays red.")
+                }
+                Button("Refresh Checks") { vm.refreshChecks() }
+                Button("Open AuthN8 Sign-in") { vm.openDashboard() }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
 
             Spacer()
 
