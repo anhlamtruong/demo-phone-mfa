@@ -997,7 +997,7 @@ struct SetupView: View {
             Picker("Tester Chrome profile", selection: $vm.selectedProfileID) {
                 Text("Choose a profile…").tag("")
                 ForEach(vm.chromeProfiles) { profile in
-                    Text(profile.name).tag(profile.id)
+                    Text(profile.name + " · " + profile.directory).tag(profile.id)
                 }
             }
             .padding(.horizontal, 24)

@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import CoreGraphics
 
 struct AuthN8BrowserEnvironment {
     let open: (AuthN8BrowserRun) throws -> Void
@@ -162,7 +163,7 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
         }
         if staticLabels.contains(where: { $0.contains("incorrect code") }) { return LocatedPage(observation: .rejected(isOTP: true), fields: fields) }
         if staticLabels.contains(where: {
-            $0.contains("invalid email or password") || $0.contains("invalid credentials") ||
+            $0.contains("invalid email or password") || $0.contains("incorrect email or password") || $0.contains("invalid credentials") ||
             $0.contains("too many failed sign-in") || $0.contains("sign-in session expired")
         }) { return LocatedPage(observation: .rejected(isOTP: false), fields: fields) }
         let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) }
@@ -184,6 +185,55 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
     }
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { locate(run: run).observation }
 
+    private func press(_ key: CGKeyCode, flags: CGEventFlags = []) -> Bool {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return false }
+        down.flags = flags; up.flags = flags
+        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        return true
+    }
+    private func clickCenter(_ node: AXUIElement) -> Bool {
+        guard let rawPoint = value(node, kAXPositionAttribute), CFGetTypeID(rawPoint) == AXValueGetTypeID(),
+              let rawSize = value(node, kAXSizeAttribute), CFGetTypeID(rawSize) == AXValueGetTypeID() else { return false }
+        var point = CGPoint.zero, size = CGSize.zero
+        guard AXValueGetValue(rawPoint as! AXValue, .cgPoint, &point),
+              AXValueGetValue(rawSize as! AXValue, .cgSize, &size), size.width > 0, size.height > 0 else { return false }
+        let center = CGPoint(x: point.x + size.width / 2, y: point.y + size.height / 2)
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) else { return false }
+        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        return true
+    }
+    private func typeInto(_ field: AXUIElement, string: String, unchanged: () -> Bool) -> Bool {
+        guard unchanged() else { return false }
+        _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if !same(element(application, kAXFocusedUIElementAttribute), field) {
+            guard unchanged(), clickCenter(field) else { return false }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        func focused() -> Bool { unchanged() && same(element(application, kAXFocusedUIElementAttribute), field) }
+        guard focused(), press(0, flags: .maskCommand), focused(), press(51) else { return false }
+        Thread.sleep(forTimeInterval: 0.03)
+        if secure(field) { writtenPasswordField = field }
+        // Keyboard input produces normal browser input/change events. Setting
+        // AXValue alone was observed to leave the real sign-in unsubmitted.
+        // Secret text stays in memory; no pasteboard or logging is involved.
+        for scalar in string.unicodeScalars {
+            guard focused() else { return false }
+            let chunk = Array(String(scalar).utf16)
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return false }
+            chunk.withUnsafeBufferPointer { bytes in
+                down.keyboardSetUnicodeString(stringLength: bytes.count, unicodeString: bytes.baseAddress)
+                up.keyboardSetUnicodeString(stringLength: bytes.count, unicodeString: bytes.baseAddress)
+            }
+            down.flags = []; up.flags = []
+            down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return focused()
+    }
+
     private func submit(_ values: [String], expected: AuthN8SignInPage, run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool {
         let original = locate(run: run, requireFront: true)
         guard original.observation == expected, original.fields.count == values.count, let button = original.submit else { return false }
@@ -194,11 +244,10 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
                 zip(fresh.fields, original.fields).allSatisfy { same($0.0, $0.1) } && same(fresh.submit, button)
         }
         for (field, string) in zip(original.fields, values) {
-            guard unchanged(), AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, string as CFString) == .success else { return false }
-            if secure(field) { writtenPasswordField = field }
+            guard typeInto(field, string: string, unchanged: unchanged) else { return false }
         }
         guard unchanged() else { return false }
-        return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+        return clickCenter(button)
     }
     func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         submit([credentials.email, credentials.password], expected: .primary(context: context), run: run, allowed: allowed)

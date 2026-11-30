@@ -40,6 +40,17 @@ class ProvisioningAdminTest(unittest.TestCase):
         self.assertTrue(all(c.kwargs["KmsKeyId"].endswith("public-fixture") for c in calls))
         self.assertNotEqual(calls[0].kwargs["ClientRequestToken"], calls[1].kwargs["ClientRequestToken"])
 
+    def test_read_token_does_not_enable_or_leave_as_signin_otp_configuration(self):
+        client = self.client()
+        result = self.issuer(client).issue(email="one@example.invalid", password="fixture", expected_team="Test",
+            read_api_token="ak_public_read_fixture")
+        record = json.loads(client.create_secret.call_args_list[0].kwargs["SecretString"])
+        self.assertEqual(record["authn8"]["read_api_token"], "ak_public_read_fixture")
+        self.assertEqual(record["authn8"]["api_token"], "")
+        self.assertEqual(record["authn8"]["otp_account_id"], "")
+        self.assertNotIn("ak_public_read_fixture", json.dumps(result))
+        self.assertNotIn("ak_public_read_fixture", client.create_secret.call_args_list[1].kwargs["SecretString"])
+
     def test_delivery_failure_reports_only_owned_partial_metadata_and_does_not_delete(self):
         client = self.client()
         client.create_secret.side_effect = [{"ARN": "assignment-arn"}, RuntimeError("private sdk detail")]

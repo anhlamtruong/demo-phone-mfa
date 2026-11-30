@@ -58,7 +58,7 @@ class AdministratorIssuer:
             raise ValueError("backend_namespace_not_verified")
         return cls(client, prefix, parameters.get("SecretsKmsKeyArn", ""))
 
-    def issue(self, *, email, password, expected_team, api_token="", otp_account_id="", tester_id=None, lifetime_minutes=480):
+    def issue(self, *, email, password, expected_team, api_token="", otp_account_id="", read_api_token="", tester_id=None, lifetime_minutes=480):
         if type(lifetime_minutes) is not int or not 15 <= lifetime_minutes <= 1440:
             raise ValueError("invalid_assignment_lifetime")
         run_id = str(uuid4())
@@ -73,6 +73,13 @@ class AdministratorIssuer:
                   "enrollment_token_sha256": hashlib.sha256(token.encode("ascii")).hexdigest(),
                   "issued_at": now, "expires_at": now + lifetime_minutes * 60, "expected_team": expected_team,
                   "authn8": {"email": email, "password": password, "api_token": api_token, "otp_account_id": otp_account_id}}
+        if read_api_token:
+            if (not isinstance(read_api_token, str) or not read_api_token.startswith(("ak_", "pat_")) or
+                    not read_api_token.isascii() or any(c.isspace() or ord(c) < 32 for c in read_api_token)):
+                raise ValueError("invalid_read_api_token")
+            # Future account-verification access is distinct from the token/ID
+            # pair used for the user's own sign-in OTP. Never return it to apps.
+            record["authn8"]["read_api_token"] = read_api_token
         TesterRecord.decode(json.dumps(record))
         try:
             assignment = self.client.create_secret(Name=self.prefix + "/" + run_id,

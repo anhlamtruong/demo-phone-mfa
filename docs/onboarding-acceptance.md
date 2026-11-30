@@ -47,6 +47,16 @@ part of onboarding.
 
 ## Owner preparation before real operations
 
+Current owner-directed first phase: use this Mac and the existing AuthN8 account
+with team label `Test`; do not require new Members or new sign-in 2FA/bootstrap
+setup for this phase. The owner supplied credentials privately and approved the
+onboarding app's OS/profile grants. Existing factors must remain in place, and
+Duo may supply ordinary sign-in codes when the phone is available. New-factor
+entry/confirmation still requires a tester handoff. Automatic AuthN8 Member
+creation is a requested follow-up; an internal tester UUID is not a created
+AuthN8 Member. Multi-Mac isolation remains unproven and is not covered by this
+one-Mac phase.
+
 Explain the needed preparation before asking the owner/tester to perform a real
 step. Wait for readiness on the dependent live operations; independent code and
 public-fixture tests can continue. Required preparation has been communicated:

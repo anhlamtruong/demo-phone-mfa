@@ -245,6 +245,15 @@ References:
 
 ## Administrator-only issuance
 
+For the current one-Mac/existing-account phase, `scripts/setup_current_authn8.py`
+uses the SDK already shipped with the local AWS CLI. It verifies the AWS account,
+stack and native URL handler before reading hidden prompts or a supplied env
+file. It writes encrypted assignment/delivery records and passes only the
+expiring invitation to the app in memory through Launch Services. The optional
+read API token is stored server-side separately from sign-in OTP configuration;
+it does not turn on 2FA or claim a bootstrap account exists. No new AuthN8 Member
+is created by this helper. Credentials and private links are not printed.
+
 For a token already scoped in the AuthN8 UI to a group containing only one
 bootstrap record, an owner can find that record's ID without reading an OTP:
 
