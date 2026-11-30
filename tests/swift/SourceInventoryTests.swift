@@ -58,7 +58,7 @@ struct SourceInventoryTests {
         precondition(vm.inventoryAccounts.count == 3 && vm.iphoneConnected)
         vm.toggleSourceAccount("duo-1"); vm.toggleSourceAccount("duo-3")
         precondition(vm.selectedSourceAccountIDs == ["duo-1"], "Unknown factors cannot be silently selected")
-        precondition(vm.accounts.isEmpty, "Inventory must not feed the legacy plaintext extraction path")
+        precondition(vm.migrationCheckpoint == nil, "Inventory must not start a migration without plan review")
         vm.readSourceAccounts(.duo)
         precondition(vm.selectedSourceAccountIDs.isEmpty && bridge.requests.count == 2)
         vm.cancelAccountInventory()

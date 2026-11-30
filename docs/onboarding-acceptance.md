@@ -27,8 +27,8 @@ Secrets Manager and a private assignment link.
 | Supported migration methods | Google export and Duo re-enrollment requirements documented | Implement and observe each supported path; distinguish Microsoft TOTP from nonportable factors |
 | Credential-change handoff | Required by goal; new incomplete readiness cannot start extraction | Working pause/continue controls and tester-performed entry/confirmation/submission |
 | Real per-account success | UI no longer promotes local extraction, record presence or exit 0 to verified | Real AuthN8 storage under intended owner and fresh AuthN8 code accepted by the exact source service |
-| Recovery/idempotence | Assignment and sign-in retry/cancel guards; late reload cannot reopen Chrome; polling/Resume cannot resubmit password or OTP | Account-level checkpoint/recovery without duplicate imports or repeated credential rotation |
-| Privacy | No real secrets in source/env/issue artifacts; phone subprocess telemetry opt-out; broker no-store/redacted failures | Review and replace legacy unencrypted seed persistence before live use; verify extension cleanup/session isolation |
+| Recovery/idempotence | Assignment/sign-in retry guards plus persisted per-account plan, revision locks, one-use import permit, cancellation and uncertain-operation reconciliation tests | Connect real service/import adapters to the journal; prove no duplicate import or repeated credential rotation under actual interruption |
+| Privacy | Native onboarding no longer launches the legacy plaintext extractor or parses `.env`/raw extractor logs; checkpoint schema excludes secrets; phone telemetry opt-out and broker no-store/redaction remain | Verify real secret transfer, extension cleanup and session isolation end-to-end |
 | Two independent testers/Macs | Test fixtures exercise run/member isolation; no second-Mac runtime evidence | Execute both real observed test runs, prove visibility isolation and proper cleanup |
 
 The original installed app remains separate from the staged source while the

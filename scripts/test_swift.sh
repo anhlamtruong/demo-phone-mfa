@@ -24,6 +24,11 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/SourceInventoryTests.swift"
 "$TASK_TEST_BUILD/source-inventory-tests"
 swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics \
+    -o "$TASK_TEST_BUILD/checkpoint-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/MigrationCheckpointTests.swift"
+"$TASK_TEST_BUILD/checkpoint-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
     -framework ApplicationServices -framework CoreGraphics -framework Security \
     -o "$TASK_TEST_BUILD/bootstrap-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/AuthN8ProvisioningTests.swift"

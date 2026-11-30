@@ -40,64 +40,9 @@ struct AssignmentCommands: Commands {
 enum AppScreen {
     case setup
     case sources
+    case reviewPlan
     case migrating
     case complete
-}
-
-enum AccountStatus {
-    case pending
-    case running
-    case imported
-    case waiting
-    case done
-    case failed(String)
-
-    var isRunning: Bool {
-        if case .running = self { return true }
-        return false
-    }
-
-    var isDone: Bool {
-        if case .done = self { return true }
-        return false
-    }
-
-    var isFailed: Bool {
-        if case .failed = self { return true }
-        return false
-    }
-
-    var iconName: String {
-        switch self {
-        case .pending: return "circle"
-        case .running: return "circle.dotted"
-        case .imported, .waiting: return "clock"
-        case .done: return "checkmark.circle.fill"
-        case .failed: return "xmark.circle.fill"
-        }
-    }
-
-    var iconColor: Color {
-        switch self {
-        case .pending: return .secondary
-        case .running: return .orange
-        case .imported, .waiting: return .orange
-        case .done: return .green
-        case .failed: return .red
-        }
-    }
-}
-
-struct MigrationAccount: Identifiable {
-    let id = UUID()
-    let name: String
-    var displayName: String {
-        if let range = name.range(of: " :: ") {
-            return String(name[name.startIndex..<range.lowerBound])
-        }
-        return name
-    }
-    var status: AccountStatus = .pending
 }
 
 // MARK: - Permission Checks
@@ -150,7 +95,9 @@ struct PermissionChecker {
 
 class DemoViewModel: ObservableObject {
     @Published var screen: AppScreen = .setup
-    @Published var accounts: [MigrationAccount] = []
+    @Published private(set) var migrationCheckpoint: MigrationCheckpoint?
+    @Published private(set) var checkpointMessage = ""
+    private let checkpointStore: MigrationCheckpointStore
     @Published var currentStep: String = "Preparing..."
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
@@ -246,7 +193,6 @@ class DemoViewModel: ObservableObject {
         }
     }
 
-    private var process: Process?
     private var checkTimer: Timer?
 
     var allChecksPass: Bool {
@@ -273,15 +219,16 @@ class DemoViewModel: ObservableObject {
     }
 
     var successCount: Int {
-        accounts.filter { $0.status.isDone }.count
+        migrationCheckpoint?.records.filter { $0.stage == .verified }.count ?? 0
     }
 
     var failCount: Int {
-        accounts.filter { $0.status.isFailed }.count
+        migrationCheckpoint?.records.filter { $0.stage == .failed }.count ?? 0
     }
 
     var allAccountsVerified: Bool {
-        !accounts.isEmpty && successCount == accounts.count
+        guard let records = migrationCheckpoint?.records else { return false }
+        return !records.isEmpty && successCount == records.count
     }
 
     var isRunning: Bool {
@@ -291,7 +238,8 @@ class DemoViewModel: ObservableObject {
     init(provisioningClient: AuthN8Provisioning? = nil,
          enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init,
          browserEnvironment: AuthN8BrowserEnvironment = .live, chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess(),
-         phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient(), phoneMirroring: PhoneMirroringActions = .live) {
+         phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient(), phoneMirroring: PhoneMirroringActions = .live,
+         checkpointStore: MigrationCheckpointStore = MigrationCheckpointStore()) {
         if let supplied = provisioningClient {
             self.provisioningClient = supplied
         } else if let endpoint = ProvisioningEndpoint.bundled() {
@@ -300,6 +248,7 @@ class DemoViewModel: ObservableObject {
             self.provisioningClient = nil
         }
         self.enrollmentStore = enrollmentStore
+        self.checkpointStore = checkpointStore
         self.browserEnvironment = browserEnvironment
         self.chromeProfileAccess = chromeProfileAccess
         self.phoneBridge = phoneBridge
@@ -387,7 +336,7 @@ class DemoViewModel: ObservableObject {
                 browserRun = nil
                 authn8Observation = .unknown
                 extensionSessionVerified = false
-                accounts = []
+                migrationCheckpoint = nil
                 sourceResults = []
                 if sourceScanRunning { cancelSourceScan() }
                 screen = .setup
@@ -453,7 +402,7 @@ class DemoViewModel: ObservableObject {
         authn8Observation = .unknown
         extensionSessionVerified = false
         testerIdentityVerified = false
-        accounts = []
+        migrationCheckpoint = nil
         sourceResults = []
         if sourceScanRunning { cancelSourceScan() }
         screen = .setup
@@ -502,6 +451,8 @@ class DemoViewModel: ObservableObject {
     }
 
     func cancelProvisioning() {
+        migrationCheckpoint = nil
+        checkpointMessage = ""
         cancelAccountInventory()
         restoreGeneration = nil
         restoringSavedAssignment = false
@@ -656,14 +607,12 @@ class DemoViewModel: ObservableObject {
     }
 
     func startMigration() {
-        guard allChecksPass, !accounts.isEmpty else {
+        guard allChecksPass, migrationCheckpoint != nil else {
             currentStep = "Complete browser setup and select discovered accounts first."
             return
         }
-        screen = .migrating
-        currentStep = "Starting extraction..."
-        stopPollingChecks()
-        runExtraction()
+        checkpointMessage = "Service setup must be verified before this saved plan can run."
+        screen = .reviewPlan
     }
 
     func discoverSources() {
@@ -763,18 +712,82 @@ class DemoViewModel: ObservableObject {
     }
 
     func cancelMigration() {
-        process?.terminate()
-        process = nil
+        suspendMigrationPlan(cancelled: true)
         screen = .setup
         currentStep = ""
         startPollingChecks()
     }
 
     func reset() {
-        accounts = []
+        migrationCheckpoint = nil
         currentStep = ""
         screen = .setup
         startPollingChecks()
+    }
+
+    func reviewSelectedAccounts() {
+        guard !sourceScanRunning, !inventoryRunning, phoneMonitor.isReady,
+              let enrollment = enrollment, credentialsProvisioned,
+              enrollment.expiresAt > clock().timeIntervalSince1970 else {
+            checkpointMessage = "Connect the phone and load your assigned AuthN8 sign-in before saving a plan."
+            return
+        }
+        let selected = inventoryAccounts.filter { selectedSourceAccountIDs.contains($0.id) && $0.canSelect }
+        let context = MigrationContext(enrollment: enrollment)
+        do {
+            let saved = try checkpointStore.load(context: context)
+            var plan: MigrationCheckpoint
+            if let saved = saved {
+                plan = saved
+                let existing = Set(saved.records.map(\.id))
+                for account in selected where !existing.contains(MigrationContext.accountKey(account)) {
+                    plan.records.append(MigrationRecord(id: MigrationContext.accountKey(account), source: account.source, service: account.service))
+                }
+                plan.prepareResume()
+                try checkpointStore.save(plan, expectedRevision: saved.revision)
+            } else {
+                plan = try MigrationCheckpoint(context: context, accounts: selected)
+                try checkpointStore.save(plan, expectedRevision: nil)
+            }
+            migrationCheckpoint = plan
+            checkpointMessage = "Plan saved. Review the next step for each account before continuing."
+            screen = .reviewPlan
+        } catch {
+            checkpointMessage = "The saved plan could not be opened safely. Recheck the assignment and review again; no service step was started."
+        }
+    }
+
+    func labelForRecord(_ record: MigrationRecord) -> String {
+        if let account = inventoryAccounts.first(where: { MigrationContext.accountKey($0) == record.id }) {
+            return account.issuer + " · " + account.account + (account.occurrence > 1 ? " · Copy \(account.occurrence)" : "")
+        }
+        return record.service.rawValue.capitalized + " · Re-scan to identify the source account"
+    }
+
+    func suspendMigrationPlan(cancelled: Bool = false) {
+        guard var plan = migrationCheckpoint else { return }
+        let revision = plan.revision
+        plan.suspend(cancelled: cancelled)
+        do {
+            try checkpointStore.save(plan, expectedRevision: revision)
+            migrationCheckpoint = plan
+            checkpointMessage = cancelled ? "Plan cancelled. Saved progress is available for review." : "Plan paused. Saved progress is available for review."
+        } catch {
+            checkpointMessage = "Progress could not be saved. Review the existing plan before any further service step."
+        }
+    }
+
+    func reopenMigrationPlan() {
+        guard var plan = migrationCheckpoint else { return }
+        let revision = plan.revision
+        plan.prepareResume()
+        do {
+            try checkpointStore.save(plan, expectedRevision: revision)
+            migrationCheckpoint = plan
+            checkpointMessage = "Saved progress reopened. Pending operations need to be checked before another attempt."
+        } catch {
+            checkpointMessage = "Saved progress changed in another window. Open the plan again before continuing."
+        }
     }
 
     func openDashboard() {
@@ -915,171 +928,7 @@ class DemoViewModel: ObservableObject {
         catch { browserSetupMessage = "Could not open extension settings." }
     }
 
-    private func runExtraction() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let base = appSupport.appendingPathComponent("MFADemo")
-        let venvPython = base.appendingPathComponent("venv/bin/python").path
-        let script = base.appendingPathComponent("extract_secrets.py").path
-        let envFile = base.appendingPathComponent(".env").path
 
-        guard FileManager.default.fileExists(atPath: venvPython) else {
-            DispatchQueue.main.async {
-                self.currentStep = "Error: Python venv not found. Run install.sh first."
-                self.screen = .complete
-            }
-            return
-        }
-        guard FileManager.default.fileExists(atPath: script) else {
-            DispatchQueue.main.async {
-                self.currentStep = "Error: extract_secrets.py not found."
-                self.screen = .complete
-            }
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.executeProcess(python: venvPython, script: script, envFile: envFile)
-        }
-    }
-
-    private func executeProcess(python: String, script: String, envFile: String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: python)
-        proc.arguments = [script, "--accounts", accounts.map(\.name).joined(separator: ",")]
-
-        var env = ProcessInfo.processInfo.environment
-        if FileManager.default.fileExists(atPath: envFile),
-           let contents = try? String(contentsOfFile: envFile, encoding: .utf8) {
-            for line in contents.split(separator: "\n") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-                if let eq = trimmed.firstIndex(of: "=") {
-                    let key = String(trimmed[trimmed.startIndex..<eq])
-                    var val = String(trimmed[trimmed.index(after: eq)...])
-                    if val.hasPrefix("\"") && val.hasSuffix("\"") && val.count >= 2 {
-                        val = String(val.dropFirst().dropLast())
-                    }
-                    env[key] = val
-                }
-            }
-        }
-        env["DO_NOT_TRACK"] = "1"
-        env["PHONE_HARNESS_TELEMETRY"] = "0"
-        env["HOMEBREW_NO_ANALYTICS"] = "1"
-        proc.environment = env
-
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-
-        let handle = pipe.fileHandleForReading
-        handle.readabilityHandler = { [weak self] fh in
-            let data = fh.availableData
-            if data.isEmpty { return }
-            if let text = String(data: data, encoding: .utf8) {
-                for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                    let s = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty {
-                        DispatchQueue.main.async { self?.parseLine(s) }
-                    }
-                }
-            }
-        }
-
-        do {
-            try proc.run()
-            self.process = proc
-            proc.waitUntilExit()
-        } catch {
-            DispatchQueue.main.async { [weak self] in
-                self?.currentStep = "Failed to start backend"
-                self?.screen = .complete
-            }
-            return
-        }
-
-        handle.readabilityHandler = nil
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            for i in self.accounts.indices {
-                if self.accounts[i].status.isRunning {
-                    self.accounts[i].status = proc.terminationStatus == 0 ? .waiting : .failed("Process ended")
-                }
-            }
-            if !self.allAccountsVerified {
-                self.currentStep = "Migration is not verified. Review each account before continuing."
-            }
-            self.screen = .complete
-        }
-    }
-
-    func parseLine(_ line: String) {
-        // Match lines like "[1/2] 🔑 Facebook"
-        if let range = line.range(of: #"\[(\d+)/(\d+)\]\s+.+\s+(.+)"#, options: .regularExpression) {
-            let matched = String(line[range])
-            let components = matched.components(separatedBy: "] ")
-            let name: String
-            if components.count >= 2 {
-                // Strip leading emoji/whitespace from the account name part
-                var raw = components.dropFirst().joined(separator: "] ")
-                // Remove leading emoji characters and spaces
-                while let first = raw.unicodeScalars.first,
-                      !first.properties.isAlphabetic && first != "_" {
-                    raw = String(raw.dropFirst())
-                }
-                name = raw.trimmingCharacters(in: .whitespaces)
-            } else {
-                return
-            }
-            for i in accounts.indices {
-                if accounts[i].status.isRunning && accounts[i].name != name {
-                    accounts[i].status = .waiting
-                }
-            }
-            if let idx = accounts.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                accounts[idx].status = .running
-                currentStep = "Processing \(accounts[idx].displayName)..."
-            }
-            return
-        }
-
-        if line.contains("Secret extracted") || line.contains("secret extracted") {
-            if let idx = accounts.firstIndex(where: { $0.status.isRunning }) {
-                accounts[idx].status = .imported
-                currentStep = "\(accounts[idx].displayName): local extraction only, not migrated"
-            }
-            return
-        }
-
-        if line.contains("QR code displayed") {
-            currentStep = "QR code ready for AuthN8 scan..."
-            return
-        }
-
-        if line.contains("Confirmed in AuthN8") {
-            currentStep = "Found in AuthN8; service verification still required"
-            return
-        }
-
-        if line.contains("Could not extract") || line.contains("Error:") {
-            if let idx = accounts.firstIndex(where: { $0.status.isRunning }) {
-                accounts[idx].status = .failed("Extraction failed")
-                currentStep = "\(accounts[idx].displayName) failed"
-            }
-            return
-        }
-
-        if line.contains("Navigating") || line.contains("navigate") {
-            currentStep = "Navigating to 2FA settings..."
-        } else if line.contains("Verifying") || line.contains("verification") {
-            currentStep = "Verifying secret..."
-        } else if line.contains("login") || line.contains("Login") || line.contains("Log in") {
-            currentStep = "Logging in..."
-        } else if line.contains("Duo") || line.contains("duo") {
-            currentStep = "Reading code from Duo..."
-        }
-    }
 }
 
 // MARK: - Views
@@ -1094,10 +943,8 @@ struct ContentView: View {
                 SetupView(vm: vm)
             case .sources:
                 SourcesView(vm: vm)
-            case .migrating:
-                MigrationView(vm: vm)
-            case .complete:
-                CompleteView(vm: vm)
+            case .reviewPlan, .migrating, .complete:
+                MigrationPlanView(vm: vm)
             }
         }
         .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
@@ -1347,154 +1194,5 @@ struct ChecklistRow: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
-    }
-}
-
-struct MigrationView: View {
-    @ObservedObject var vm: DemoViewModel
-
-    var body: some View {
-        VStack(spacing: 20) {
-            Spacer()
-
-            Text("Migrating...")
-                .font(.system(size: 24, weight: .bold))
-
-            VStack(spacing: 12) {
-                ForEach(vm.accounts) { account in
-                    HStack(spacing: 12) {
-                        if account.status.isRunning {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(width: 20, height: 20)
-                        } else {
-                            Image(systemName: account.status.iconName)
-                                .foregroundStyle(account.status.iconColor)
-                                .font(.system(size: 18))
-                                .frame(width: 20, height: 20)
-                        }
-
-                        Text(account.displayName)
-                            .font(.system(size: 16))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        statusLabel(for: account.status)
-                    }
-                    .padding(.horizontal, 40)
-                }
-            }
-
-            Spacer()
-
-            ProgressView()
-                .progressViewStyle(.linear)
-                .padding(.horizontal, 60)
-
-            Text(vm.currentStep)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 40)
-
-            Spacer()
-
-            Button("Cancel") {
-                vm.cancelMigration()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .padding(.bottom, 24)
-        }
-    }
-
-    @ViewBuilder
-    private func statusLabel(for status: AccountStatus) -> some View {
-        switch status {
-        case .pending:
-            Text("Waiting")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-        case .running:
-            Text("In Progress")
-                .font(.system(size: 12))
-                .foregroundStyle(.orange)
-        case .imported:
-            Text("Not verified")
-                .font(.system(size: 12))
-                .foregroundStyle(.orange)
-        case .waiting:
-            Text("Needs review")
-                .font(.system(size: 12))
-                .foregroundStyle(.orange)
-        case .done:
-            Text("Done")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.green)
-        case .failed(let reason):
-            Text(reason)
-                .font(.system(size: 12))
-                .foregroundStyle(.red)
-                .lineLimit(1)
-        }
-    }
-}
-
-struct CompleteView: View {
-    @ObservedObject var vm: DemoViewModel
-
-    var body: some View {
-        VStack(spacing: 20) {
-            Spacer()
-
-            Image(systemName: vm.allAccountsVerified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                .font(.system(size: 48))
-                .foregroundStyle(vm.allAccountsVerified ? .green : .orange)
-
-            Text(vm.allAccountsVerified ? "Migration Complete" : "Migration Needs Review")
-                .font(.system(size: 24, weight: .bold))
-
-            Text("\(vm.successCount)/\(vm.accounts.count) accounts verified")
-                .font(.system(size: 15))
-                .foregroundStyle(.secondary)
-
-            VStack(spacing: 8) {
-                ForEach(vm.accounts) { account in
-                    HStack(spacing: 10) {
-                        Image(systemName: account.status.iconName)
-                            .foregroundStyle(account.status.iconColor)
-                            .font(.system(size: 16))
-                        Text(account.displayName)
-                            .font(.system(size: 15))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 60)
-                }
-            }
-
-            Spacer()
-
-            VStack(spacing: 10) {
-                Button(action: { vm.openDashboard() }) {
-                    HStack {
-                        Text("Open AuthN8 Dashboard")
-                            .fontWeight(.semibold)
-                        Image(systemName: "arrow.up.right")
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-
-                Button("Start Over") {
-                    vm.reset()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-            }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 24)
-        }
     }
 }

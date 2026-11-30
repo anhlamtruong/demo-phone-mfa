@@ -126,6 +126,9 @@ struct SourcesView: View {
             if !vm.inventoryAccounts.isEmpty {
                 Text("\(vm.selectedSourceAccountIDs.count) selected. No accounts have been imported yet.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("Review and Save Plan") { vm.reviewSelectedAccounts() }
+                    .disabled(vm.inventoryRunning || !vm.iphoneConnected)
+                if !vm.checkpointMessage.isEmpty { Text(vm.checkpointMessage).font(.system(size: 12)).foregroundStyle(.secondary) }
             }
             Spacer()
             if vm.inventoryRunning {

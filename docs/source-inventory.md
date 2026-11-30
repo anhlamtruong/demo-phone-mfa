@@ -16,9 +16,10 @@ preparation, not a completed AuthN8 migration.
   QR payloads and raw exceptions are excluded from inventory output.
 - Phone loss, cancellation, a new scan, or assignment cancellation clears the
   selection. Late subprocess callbacks cannot restore an obsolete selection.
-- Selected records are kept separate from the legacy plaintext extraction path.
-  The per-service re-enrollment, AuthN8 write, ownership and fresh-code acceptance
-  steps are still required before these selections can become verified results.
+- Selected records can be saved in a [per-account plan](migration-recovery.md).
+  The native plaintext-extractor launch path has been removed. Per-service
+  re-enrollment, AuthN8 write, ownership and fresh-code acceptance are still
+  required before these selections can become verified results.
 
 Microsoft and Google Authenticator account-list adapters are not implemented by
 this increment. Their app discovery/missing-app checks remain separate.

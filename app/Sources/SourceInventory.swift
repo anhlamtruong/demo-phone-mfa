@@ -1,7 +1,7 @@
 import Foundation
 
 enum SourceAccountKind: String, Decodable { case thirdPartyOTP = "third_party_otp", unknown }
-enum MigrationService: String, Decodable { case github, facebook, google, unsupported }
+enum MigrationService: String, Codable { case github, facebook, google, unsupported }
 
 struct SourceAccount: Decodable, Identifiable, Equatable {
     let id: String
