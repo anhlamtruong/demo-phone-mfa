@@ -80,6 +80,9 @@ def prepare(destination, *, uv):
                         "--target", str(root / "site-packages"), "--only-binary", ":all:",
                         "--require-hashes", "--no-compile-bytecode", "--link-mode", "copy",
                         "--default-index", "https://pypi.org/simple", "-r", str(lock)], check=True)
+        # Wheel console scripts carry absolute build-time shebangs. The app
+        # uses entry.py + this interpreter and does not ship those wrappers.
+        shutil.rmtree(root / "site-packages/bin", ignore_errors=True)
         shutil.copyfile(repo / "backend/runtime_entry.py", root / "entry.py")
         # Workarounds are applied only to our private runtime, never the global
         # phone-harness install. Their reviewed source is recorded below.

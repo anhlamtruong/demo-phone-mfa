@@ -89,6 +89,9 @@ struct SourcesView: View {
                         Text(vm.sourceScanRunning ? "Checking…" : "Not checked")
                             .foregroundStyle(.secondary)
                     }
+                    if vm.canReadAccounts(from: source) {
+                        Button("Read Accounts") { vm.readSourceAccounts(source) }
+                    }
                 }
                 .padding(12)
                 .background(Color(nsColor: .controlBackgroundColor))
@@ -98,8 +101,36 @@ struct SourcesView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            if vm.inventoryRunning { ProgressView("Reading Duo accounts…") }
+            if !vm.inventoryMessage.isEmpty {
+                Text(vm.inventoryMessage).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                ForEach(vm.inventoryAccounts) { account in
+                    HStack(alignment: .top) {
+                        Toggle("", isOn: Binding(
+                            get: { vm.selectedSourceAccountIDs.contains(account.id) },
+                            set: { _ in vm.toggleSourceAccount(account.id) }))
+                            .labelsHidden()
+                            .disabled(!account.canSelect || !vm.iphoneConnected || vm.inventoryRunning)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(account.issuer).fontWeight(.medium)
+                            Text(account.account + (account.occurrence > 1 ? " · Copy \(account.occurrence)" : ""))
+                            Text(account.guidance).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                }
+            }
+            if !vm.inventoryAccounts.isEmpty {
+                Text("\(vm.selectedSourceAccountIDs.count) selected. No accounts have been imported yet.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             Spacer()
-            if vm.sourceScanRunning {
+            if vm.inventoryRunning {
+                Button("Cancel Account Scan") { vm.cancelAccountInventory() }
+            } else if vm.sourceScanRunning {
                 Button("Cancel Scan") { vm.cancelSourceScan() }
             } else {
                 Button("Check Again") { vm.discoverSources() }

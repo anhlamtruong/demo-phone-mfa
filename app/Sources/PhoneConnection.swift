@@ -53,6 +53,14 @@ protocol PhoneOperationRequest: AnyObject { func cancel() }
 protocol PhoneOnboarding {
     @discardableResult func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
     @discardableResult func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
+    @discardableResult func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
+}
+private final class UnavailablePhoneRequest: PhoneOperationRequest { func cancel() {} }
+extension PhoneOnboarding {
+    @discardableResult func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        completion(.failure(.componentUnavailable))
+        return UnavailablePhoneRequest()
+    }
 }
 
 private final class NativePhoneRequest: PhoneOperationRequest {
@@ -158,8 +166,8 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
         let lines = text.split(separator: "\n").filter { $0.hasPrefix("ONBOARDING_EVENT:") }
         guard lines.count == 1, let event = try? JSONDecoder().decode(Event.self,
             from: Data(lines[0].dropFirst("ONBOARDING_EVENT:".count).utf8)), event.type == "error" else { return .operationFailed }
-        if ["readiness_timeout", "discovery_timeout"].contains(event.code) { return .timedOut }
-        if ["readiness_unavailable", "discovery_unavailable"].contains(event.code) { return .componentUnavailable }
+        if ["readiness_timeout", "discovery_timeout", "inventory_timeout"].contains(event.code) { return .timedOut }
+        if ["readiness_unavailable", "discovery_unavailable", "inventory_unavailable"].contains(event.code) { return .componentUnavailable }
         return .operationFailed
     }
     @discardableResult func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
@@ -167,6 +175,13 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
     }
     @discardableResult func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         run(argument: "--discover-sources", parse: SourceDiscoveryReport.parse, completion: completion)
+    }
+    @discardableResult func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        guard source == .duo else {
+            completion(.failure(.componentUnavailable))
+            return UnavailablePhoneRequest()
+        }
+        return run(argument: "--inventory-duo", parse: SourceInventoryReport.parse, completion: completion)
     }
 }
 
@@ -217,10 +232,13 @@ final class PhoneConnectionMonitor {
     }
     func suspendForDiscovery() { invalidate(.discovering) }
     func recordDiscovery(_ report: SourceDiscoveryReport) {
+        recordPhoneObservation(ready: report.phoneReady)
+    }
+    func recordPhoneObservation(ready: Bool) {
         guard enabled else { return }
         cancelRequest()
         observedAt = clock(); nextCheckAt = clock().addingTimeInterval(5)
-        publish(.observed(report.phoneReady ? .ready : .unavailable))
+        publish(.observed(ready ? .ready : .unavailable))
     }
     func tick(canObserve: Bool, busy: Bool) {
         guard enabled else { return }

@@ -163,6 +163,12 @@ class DemoViewModel: ObservableObject {
     @Published var sourceResults: [SourceAvailability] = []
     @Published var sourceScanRunning = false
     @Published var sourceScanMessage = ""
+    @Published private(set) var inventoryRunning = false
+    @Published private(set) var inventoryAccounts: [SourceAccount] = []
+    @Published private(set) var selectedSourceAccountIDs: Set<String> = []
+    @Published private(set) var inventoryMessage = ""
+    private var inventoryRequest: PhoneOperationRequest?
+    private var inventoryGeneration: UUID?
     @Published private(set) var credentialsProvisioned = false
     @Published private(set) var assignedMemberLabel = ""
     @Published private(set) var provisioningInProgress = false
@@ -249,7 +255,11 @@ class DemoViewModel: ObservableObject {
     }
 
     var canDiscoverSources: Bool {
-        accessibilityOK && screenRecordingOK && mirroringOpen && !sourceScanRunning
+        accessibilityOK && screenRecordingOK && mirroringOpen && !sourceScanRunning && !inventoryRunning
+    }
+
+    func canReadAccounts(from source: AuthenticatorSource) -> Bool {
+        source == .duo && canDiscoverSources && sourceResults.contains { $0.id == source && $0.status == .detected }
     }
 
     var phoneSetupStatus: String {
@@ -302,6 +312,8 @@ class DemoViewModel: ObservableObject {
             self.phoneConnectionMessage = self.phoneMonitor.state.message
             self.phoneCheckRunning = self.phoneMonitor.isChecking
             if !self.iphoneConnected {
+                self.inventoryAccounts = []
+                self.selectedSourceAccountIDs = []
                 self.sourceResults = self.sourceResults.map { source in
                     SourceAvailability(id: source.id, status: .unavailable, reason: "phone_not_ready")
                 }
@@ -313,6 +325,7 @@ class DemoViewModel: ObservableObject {
     deinit {
         checkTimer?.invalidate()
         sourceRequest?.cancel()
+        inventoryRequest?.cancel()
     }
 
     func restoreAssignedProvisioning() {
@@ -489,6 +502,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func cancelProvisioning() {
+        cancelAccountInventory()
         restoreGeneration = nil
         restoringSavedAssignment = false
         cancelAuthN8SignIn()
@@ -545,7 +559,7 @@ class DemoViewModel: ObservableObject {
         mirroringOpen = phoneMirroring.isRunning()
         if mirroringOpen { phoneLaunchMessage = "" }
         phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
-            busy: sourceScanRunning || isRunning)
+            busy: sourceScanRunning || inventoryRunning || isRunning)
         chromeRunning = PermissionChecker.isChromeRunning()
         chromeInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") != nil
         do {
@@ -625,7 +639,7 @@ class DemoViewModel: ObservableObject {
     func checkPhoneConnection() {
         phoneMonitor.start()
         phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
-            busy: sourceScanRunning || isRunning)
+            busy: sourceScanRunning || inventoryRunning || isRunning)
     }
 
     func stopPollingChecks() {
@@ -637,6 +651,7 @@ class DemoViewModel: ObservableObject {
     func suspendVisibleWork() {
         stopPollingChecks()
         if sourceScanRunning { cancelSourceScan() }
+        cancelAccountInventory()
         pauseAuthN8SignIn()
     }
 
@@ -653,6 +668,7 @@ class DemoViewModel: ObservableObject {
 
     func discoverSources() {
         guard canDiscoverSources else { return }
+        cancelAccountInventory()
         let generation = UUID()
         phoneMonitor.start()
         phoneMonitor.suspendForDiscovery()
@@ -672,7 +688,7 @@ class DemoViewModel: ObservableObject {
                     self.phoneMonitor.recordDiscovery(report)
                     self.sourceResults = report.sources
                     self.sourceScanMessage = report.phoneReady
-                        ? "App discovery finished. Account inventory is the next step; no accounts have been migrated."
+                        ? "App discovery finished. Read accounts from a detected app below. No accounts have been migrated."
                         : "Phone is not ready. Complete the prompt in Mirroring before checking again."
                 case .failure(let error):
                     self.phoneMonitor.invalidate(.observed(.unavailable))
@@ -691,6 +707,59 @@ class DemoViewModel: ObservableObject {
         sourceScanRunning = false
         phoneMonitor.invalidate()
         sourceScanMessage = "Scan cancelled. Your phone and authenticator accounts were not changed."
+    }
+
+    func readSourceAccounts(_ source: AuthenticatorSource) {
+        guard canReadAccounts(from: source) else { return }
+        cancelAccountInventory()
+        let generation = UUID()
+        inventoryGeneration = generation
+        inventoryRunning = true
+        inventoryMessage = "Reading the complete Duo account list. Watch the phone while it scrolls."
+        phoneMonitor.start()
+        phoneMonitor.suspendForDiscovery()
+        inventoryRequest = phoneBridge.inventory(source: source) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.inventoryGeneration == generation else { return }
+                self.inventoryRequest = nil
+                self.inventoryGeneration = nil
+                self.inventoryRunning = false
+                switch result {
+                case .success(let report):
+                    self.phoneMonitor.recordPhoneObservation(ready: report.phoneReady)
+                    self.inventoryAccounts = report.phoneReady ? report.accounts : []
+                    self.inventoryMessage = report.message
+                    if report.phoneReady && report.status == .ready {
+                        self.sourceResults = self.sourceResults.map {
+                            $0.id == source ? SourceAvailability(id: source, status: .detected, reason: "app_identity_verified") : $0
+                        }
+                    }
+                case .failure:
+                    self.phoneMonitor.invalidate(.observed(.unavailable))
+                    self.inventoryMessage = "Could not verify the complete account list. Check the phone and scan again."
+                }
+            }
+        }
+    }
+
+    func toggleSourceAccount(_ id: String) {
+        guard !inventoryRunning, phoneMonitor.isReady,
+              inventoryAccounts.contains(where: { $0.id == id && $0.canSelect }) else { return }
+        if !selectedSourceAccountIDs.insert(id).inserted { selectedSourceAccountIDs.remove(id) }
+    }
+
+    func cancelAccountInventory() {
+        let wasRunning = inventoryRunning
+        inventoryGeneration = nil
+        inventoryRequest?.cancel()
+        inventoryRequest = nil
+        inventoryRunning = false
+        inventoryAccounts = []
+        selectedSourceAccountIDs = []
+        if wasRunning {
+            phoneMonitor.invalidate()
+            inventoryMessage = "Account scan cancelled. No authentication settings were changed."
+        }
     }
 
     func cancelMigration() {
@@ -1065,6 +1134,13 @@ struct SetupView: View {
             .padding(.horizontal, 24)
             .padding(.top, 16)
             .padding(.bottom, 16)
+
+            if Bundle.main.object(forInfoDictionaryKey: "MFASetupPreview") as? Bool == true {
+                Text("Setup Preview — no tester assignment loaded")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .padding(.bottom, 8)
+            }
 
             Picker("Tester Chrome profile", selection: $vm.selectedProfileID) {
                 Text("Choose a profile…").tag("")

@@ -159,15 +159,24 @@ def rewind_accounts():
         raise RuntimeError("Could not reach the top of the Duo account list")
 
 
-def scan_cards():
-    ensure_device()
-    open_accounts()
+def scan_cards(*, prepared=False, emit_status=True):
+    if not prepared:
+        ensure_device()
+        open_accounts()
+    else:
+        boxes, _, records = read_view()
+        if not is_accounts_view(boxes, records):
+            raise RuntimeError("Duo Accounts screen is not verified")
     rewind_accounts()
 
     boxes, window, _ = read_view()
     expected = account_count(boxes)
     if expected is None:
         raise RuntimeError("Duo account count is not visible at the top of the list")
+    if expected == 0:
+        if emit_status:
+            print("SCAN_STATUS:" + json.dumps({"expected": 0, "found": 0}), flush=True)
+        return []
     cards, offset, previous, stationary = [], 0.0, None, 0
     for _ in range(40):
         boxes, window, records = read_view()
@@ -186,7 +195,8 @@ def scan_cards():
         settle()
     else:
         raise RuntimeError("Duo scan exceeded its scroll limit")
-    print("SCAN_STATUS:" + json.dumps({"expected": expected, "found": len(cards)}), flush=True)
+    if emit_status:
+        print("SCAN_STATUS:" + json.dumps({"expected": expected, "found": len(cards)}), flush=True)
     if len(cards) != expected:
         raise RuntimeError("Duo scan coverage does not match its Accounts count")
     cards.sort(key=lambda card: card["position"])

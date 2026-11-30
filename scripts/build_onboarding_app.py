@@ -27,6 +27,7 @@ def main():
     parser.add_argument("--phone-runtime", type=Path)
     parser.add_argument("--development-runtime", action="store_true",
                         help="Explicitly allow the legacy host Python/harness dependency")
+    parser.add_argument("--preview", action="store_true", help="Separate unassigned UI preview; no enrollment handler or broker")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     if args.phone_runtime and args.development_runtime:
@@ -41,10 +42,10 @@ def main():
     if command("git", "status", "--porcelain", cwd=root):
         raise SystemExit("Commit/review the working tree before creating a tester build")
     revision = command("git", "rev-parse", "HEAD", cwd=root)
-    destination = args.output_directory or root / "build" / "onboarding" / revision[:12]
+    destination = args.output_directory or root / "build" / "onboarding" / (revision[:12] + ("-preview" if args.preview else ""))
     if destination.exists():
         raise SystemExit("Output exists; choose a new directory. Existing builds are never replaced.")
-    bundle = destination / "MFA Onboarding.app"
+    bundle = destination / ("MFA Onboarding Preview.app" if args.preview else "MFA Onboarding.app")
     executable = bundle / "Contents/MacOS/MFADemo"
     resources = bundle / "Contents/Resources"
     executable.parent.mkdir(parents=True)
@@ -62,8 +63,14 @@ def main():
         CFBundleDisplayName="MFA Onboarding", CFBundleVersion=command("git", "rev-list", "--count", "HEAD", cwd=root),
         MFARevision=revision, MFACodeSigningMode="ad-hoc" if args.sign_identity == "-" else "configured-identity")
     info["CFBundleURLTypes"][0]["CFBundleURLName"] = "com.demo.mfa.onboarding.enrollment"
+    if args.preview:
+        info.update(CFBundleIdentifier="com.demo.mfa.onboarding-preview", CFBundleName="MFA Onboarding Preview",
+                    CFBundleDisplayName="MFA Onboarding Preview", MFASetupPreview=True)
+        info.pop("MFAProvisioningBaseURL", None)
+        info.pop("CFBundleURLTypes", None)
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-    phone_files = [root / "backend" / name for name in ("onboarding.py", "phone_connection.py", "phone_sources.py")]
+    phone_files = [root / "backend" / name for name in ("onboarding.py", "phone_connection.py", "phone_sources.py",
+                                                       "phone_inventory.py", "duo_lister.py")]
     for source in phone_files:
         shutil.copyfile(source, resources / "PhoneBridge" / source.name)
     source_hashes = {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -77,7 +84,7 @@ def main():
     archive = destination / ("MFA-Onboarding-" + revision[:12] + ".zip")
     subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(bundle), str(archive)], check=True)
     report = {"revision": revision, "bundle": str(bundle), "archive": str(archive),
-        "bundle_id": info["CFBundleIdentifier"], "url_scheme": "mfademo",
+        "bundle_id": info["CFBundleIdentifier"], "url_scheme": None if args.preview else "mfademo", "preview": args.preview,
         "code_signing_mode": info["MFACodeSigningMode"], "notarized": False,
         "runtime_bundled": runtime is not None,
         "runtime_manifest_sha256": digest(resources / "PhoneRuntime/RuntimeManifest.json") if runtime is not None else None,

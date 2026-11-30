@@ -16,6 +16,11 @@ builder. `--development-runtime` explicitly produces a legacy host-dependent
 build; it is not a fresh-Mac tester artifact. The app builder requires a clean
 committed revision and never overwrites a prior app.
 
+`--preview` builds a separately identified app without the private enrollment
+handler or broker endpoint. It displays an explicit preview label and is useful
+for public screenshots of the real checklist layout without loading a tester
+assignment. It is not evidence of a configured tester session.
+
 `packaging/phone-runtime.json` pins the Python release archive and its SHA-256,
 verified against the official release metadata. `phone-requirements.txt` pins
 all PyPI wheel hashes. Only binary wheels are installed, into a private build

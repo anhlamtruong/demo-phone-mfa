@@ -27,15 +27,29 @@ def main():
         required = [AppKit, ApplicationServices, Quartz, Vision, run, ios, ocr]
         if any(not Path(module.__file__).resolve().is_relative_to(packages) for module in required):
             raise RuntimeError("External runtime dependency")
+        bridge = root.parent / "PhoneBridge"
+        bridge_checked = bridge.is_dir()
+        if bridge_checked:
+            sys.path.insert(0, str(bridge))
+            import onboarding
+            import phone_inventory
+            import duo_lister
+            if any(not Path(module.__file__).resolve().is_relative_to(bridge) for module in (onboarding, phone_inventory, duo_lister)):
+                raise RuntimeError("External bridge dependency")
+            probe = {"source": "duo", "phone_state": "ready", "status": "ready", "reason": "complete_inventory", "accounts": []}
+            if onboarding.parse_inventory("PHONE_INVENTORY:" + json.dumps(probe))["accounts"] != []:
+                raise RuntimeError("Invalid bridge response")
         print(json.dumps({"runtime": "ready", "python": sys.version.split()[0],
-                          "phone_harness": version("phone-harness"), "bundled_dependencies": True}))
+                          "phone_harness": version("phone-harness"), "bundled_dependencies": True,
+                          "bridge_imports_checked": bridge_checked}))
         return 0
     if sys.argv[1:] == ["--harness"]:
         from phone_harness.run import main as harness_main
         sys.argv = ["phone-harness"]
         return harness_main()
-    if len(sys.argv) == 2 and sys.argv[1] in {"--check-phone", "--discover-sources"}:
+    if len(sys.argv) == 2 and sys.argv[1] in {"--check-phone", "--discover-sources", "--inventory-duo"}:
         script = root.parent / "PhoneBridge" / "onboarding.py"
+        sys.path.insert(0, str(script.parent))
         sys.argv = [str(script), sys.argv[1]]
         runpy.run_path(str(script), run_name="__main__")
         return 0

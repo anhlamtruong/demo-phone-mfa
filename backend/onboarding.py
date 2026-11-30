@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -64,6 +65,64 @@ def parse_connection(stdout):
     return {"state": data["state"]}
 
 
+def parse_inventory(stdout):
+    try:
+        from .phone_inventory import safe_label
+    except ImportError:
+        from phone_inventory import safe_label
+    lines = [line[len("PHONE_INVENTORY:"):] for line in stdout.splitlines() if line.startswith("PHONE_INVENTORY:")]
+    if len(lines) != 1:
+        raise ValueError("invalid_inventory")
+    data = json.loads(lines[0])
+    reasons = {"ready": "complete_inventory", "locked": "tester_unlock_required",
+               "unavailable": "phone_not_ready", "needs_tester": {"source_not_verified", "inventory_incomplete"}}
+    if (not isinstance(data, dict) or data.get("source") != "duo"
+            or not isinstance(data.get("phone_state"), str) or data["phone_state"] not in {"ready", "unavailable"}
+            or not isinstance(data.get("status"), str) or data["status"] not in reasons or not isinstance(data.get("accounts"), list)
+            or not isinstance(data.get("reason"), str) or len(data["accounts"]) > 500):
+        raise ValueError("invalid_inventory")
+    allowed = reasons[data["status"]]
+    if data.get("reason") not in (allowed if isinstance(allowed, set) else {allowed}):
+        raise ValueError("invalid_inventory")
+    if data["phone_state"] != "ready":
+        return {"source": "duo", "phone_state": "unavailable", "status": "unavailable", "reason": "phone_not_ready", "accounts": []}
+    if data["status"] != "ready" and data["accounts"]:
+        raise ValueError("invalid_inventory")
+    clean, seen = [], {}
+    for index, account in enumerate(data["accounts"]):
+        if (not isinstance(account, dict) or account.get("id") != "duo-" + str(index + 1)
+                or account.get("source") != "duo" or type(account.get("occurrence")) is not int
+                or account["occurrence"] < 1 or not isinstance(account.get("kind"), str)
+                or account["kind"] not in {"third_party_otp", "unknown"}
+                or not isinstance(account.get("service"), str)
+                or account["service"] not in {"github", "facebook", "google", "unsupported"}):
+            raise ValueError("invalid_inventory")
+        for field in ("issuer", "account", "selector"):
+            safe_label(account.get(field)) if field != "selector" else None
+        issuer, name = account["issuer"], account["account"]
+        # The exact selector is retained for later card re-identification; it
+        # must reproduce the validated issuer/account and duplicate occurrence.
+        selector = account.get("selector")
+        suffix = " #" + str(account["occurrence"]) if account["occurrence"] > 1 else ""
+        if (not isinstance(selector, str) or len(selector) > 450
+                or not selector.endswith(" :: " + name + suffix)
+                or any(ord(c) < 32 for c in selector)):
+            raise ValueError("invalid_inventory")
+        title = selector[:len(selector) - len(" :: " + name + suffix)]
+        normalized = re.sub(r"(?:\s*[-–—]\s*)?Third-Party$", "", title, flags=re.I).strip()
+        if normalized != issuer or (account["kind"] == "third_party_otp") != bool(re.search(r"Third-Party$", title, re.I)):
+            raise ValueError("invalid_inventory")
+        expected_service = {"github": "github", "facebook": "facebook", "google": "google"}.get(issuer.casefold(), "unsupported")
+        if account["service"] != expected_service:
+            raise ValueError("invalid_inventory")
+        key = (issuer, name)
+        seen[key] = seen.get(key, 0) + 1
+        if account["occurrence"] != seen[key]:
+            raise ValueError("invalid_inventory")
+        clean.append({key: account[key] for key in ("id", "source", "issuer", "account", "selector", "occurrence", "kind", "service")})
+    return {key: data[key] for key in ("source", "phone_state", "status", "reason")} | {"accounts": clean}
+
+
 def harness_command(script_path=None, executable=None):
     runtime = Path(script_path or __file__).resolve().parent.parent / "PhoneRuntime"
     if runtime.exists():
@@ -117,6 +176,19 @@ def discover_sources(timeout=180):
     return parse_discovery(run_phone_script(script, timeout=timeout, operation="discovery"))
 
 
+def inventory_source(timeout=240):
+    root = Path(__file__).parent
+    script = ("# task: Read Duo account labels for tester selection\n"
+              "# step: Verify the app and scan account metadata without revealing passcodes\n"
+              + (root / "phone_sources.py").read_text()
+              + "\n_lister = dict(globals())\nexec(" + repr((root / "duo_lister.py").read_text()) + ", _lister)\n"
+              + (root / "phone_inventory.py").read_text()
+              + '\nimport json\nprint("PHONE_INVENTORY:" + json.dumps(inventory_duo(globals(), '
+                'lambda: PhoneSourceDiscovery(globals()).one(SOURCES[0]), '
+                'lambda: _lister["scan_cards"](prepared=True, emit_status=False))), flush=True)\n')
+    return parse_inventory(run_phone_script(script, timeout=timeout, operation="inventory"))
+
+
 def check_connection(timeout=8):
     library = Path(__file__).with_name("phone_connection.py").read_text()
     script = ("# task: Observe the existing iPhone connection\n"
@@ -130,15 +202,17 @@ def main():
     operations = parser.add_mutually_exclusive_group(required=True)
     operations.add_argument("--discover-sources", action="store_true")
     operations.add_argument("--check-phone", action="store_true")
+    operations.add_argument("--inventory-duo", action="store_true")
     args = parser.parse_args()
     try:
-        result = discover_sources() if args.discover_sources else check_connection()
-        kind = "sources" if args.discover_sources else "phone_state"
+        result = inventory_source() if args.inventory_duo else discover_sources() if args.discover_sources else check_connection()
+        kind = "inventory" if args.inventory_duo else "sources" if args.discover_sources else "phone_state"
         print("ONBOARDING_EVENT:" + json.dumps({"type": kind, **result}), flush=True)
     except (OSError, ValueError) as error:
         code = str(error) if isinstance(error, ValueError) and str(error) in {
             "discovery_failed", "discovery_timeout", "invalid_discovery", "readiness_failed", "readiness_timeout",
-            "invalid_readiness"} else ("discovery_unavailable" if args.discover_sources else "readiness_unavailable")
+            "invalid_readiness", "inventory_failed", "inventory_timeout", "invalid_inventory"} else (
+            "inventory_unavailable" if args.inventory_duo else "discovery_unavailable" if args.discover_sources else "readiness_unavailable")
         print("ONBOARDING_EVENT:" + json.dumps({"type": "error", "code": code}), flush=True)
         return 1
     return 0
