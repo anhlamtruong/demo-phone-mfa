@@ -83,6 +83,7 @@ enum AuthN8SignInURLPolicy {
 }
 
 protocol AuthN8SignInDriving: AnyObject {
+    func prepareLaunch(run: AuthN8BrowserRun, allowed: () -> Bool)
     func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage
     func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun,
@@ -93,6 +94,7 @@ protocol AuthN8SignInDriving: AnyObject {
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool
 }
 extension AuthN8SignInDriving {
+    func prepareLaunch(run: AuthN8BrowserRun, allowed: () -> Bool) {}
     func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool { allowed() }
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool { false }
 }
@@ -234,7 +236,10 @@ final class AuthN8SignInController {
         guard clock().timeIntervalSince1970 < expiresAt else { stop(.expired); return }
         let stamp = generation
         inFlight = true
-        worker.async { [weak self, driver, run] in
+        worker.async { [weak self, driver, run, gate] in
+            guard gate.allowed else { return }
+            driver.prepareLaunch(run: run, allowed: { gate.allowed })
+            guard gate.allowed else { return }
             let page = driver.observe(run: run)
             DispatchQueue.main.async {
                 guard let self = self else { return }

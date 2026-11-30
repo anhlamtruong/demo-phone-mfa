@@ -73,6 +73,9 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     private var writtenPasswordField: AXUIElement?
     private var expectedIdentityEmail: String?
     private var context = UUID()
+    private let bootstrapStarted = Date()
+    private var menuFocusAttempts = 0
+    private var launchNavigationPending = false
     private func dashboard(_ url: URL, run: AuthN8BrowserRun) -> Bool {
         AuthN8SignInURLPolicy.trustedOrigin(url) && ["/dashboard", "/dashboard/"].contains(url.path) && window != nil
     }
@@ -264,13 +267,16 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
         }
         return false
     }
-    private func bindLaunchWindow(run: AuthN8BrowserRun) -> Bool {
-        guard window == nil, AXIsProcessTrusted() else { return false }
+    private func bindLaunchWindow(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), window == nil, AXIsProcessTrusted() else { return false }
         if let current = ChromeProcessLocator.application(), current.processIdentifier != pid {
             pid = current.processIdentifier; application = ChromeProcessLocator.accessibilityRoot(pid: pid)
             FlowLog.shared.record(.browserDriver, run: run.id, counts: ["process_id": Int(pid)])
         }
-        let windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        var windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let candidate = element(application, key), !windows.contains(where: { same($0, candidate) }) { windows.append(candidate) }
+        }
         FlowLog.shared.record(.browserObservation, run: run.id, reason: "bootstrap", counts: ["windows": windows.count])
         for candidate in windows {
             let native = nodes(candidate, webContent: false)
@@ -293,16 +299,41 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             guard selected.count == 1 else { continue }
             FlowLog.shared.record(.browserObservation, run: run.id, reason: "bootstrap", counts: ["matches": 1])
             window = candidate; tab = selected[0]; context = UUID()
-            guard focus(run: run, allowed: { true }) else { window = nil; tab = nil; return false }
-            func sameWindow() -> Bool { same(element(application, kAXFocusedWindowAttribute), candidate) }
+            guard allowed(), focus(run: run, allowed: allowed) else { window = nil; tab = nil; return false }
+            func sameWindow() -> Bool { allowed() && same(element(application, kAXFocusedWindowAttribute), candidate) }
             guard setAddress(fields[0], url: run.signInURL, allowed: sameWindow), sameWindow(), press(36) else { return false }
+            launchNavigationPending = true
             return true
+        }
+        if allowed(), menuFocusAttempts < 3, Date().timeIntervalSince(bootstrapStarted) > 2 {
+            menuFocusAttempts += 1
+            bringLaunchWindowFromMenu(run: run, allowed: allowed)
         }
         return false
     }
+    private func bringLaunchWindowFromMenu(run: AuthN8BrowserRun, allowed: () -> Bool) {
+        guard allowed(), let running = NSRunningApplication(processIdentifier: pid), let bar = element(application, kAXMenuBarAttribute) else { return }
+        running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        let menuItems = nodes(bar, webContent: false).filter { role($0) == "AXMenuBarItem" && labelled($0, "Window") }
+        guard menuItems.count == 1, allowed(), AXUIElementPerformAction(menuItems[0], kAXPressAction as CFString) == .success else { return }
+        Thread.sleep(forTimeInterval: 0.1)
+        let suffix = String(run.id.uuidString.lowercased().suffix(12))
+        let targets = nodes(menuItems[0], webContent: false).filter { item in
+            role(item) == "AXMenuItem" && labels(item).contains { title in
+                title.contains("authn8.com/robots.txt") && (title.contains(run.marker) || title.lowercased().contains(suffix))
+            }
+        }
+        if targets.count == 1, allowed() { _ = AXUIElementPerformAction(targets[0], kAXPressAction as CFString) }
+        else if allowed(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { _ = press(53) }
+    }
+    func prepareLaunch(run: AuthN8BrowserRun, allowed: () -> Bool) { _ = bindLaunchWindow(run: run, allowed: allowed) }
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage {
-        if bindLaunchWindow(run: run) { return .waiting }
-        return locate(run: run).observation
+        let result = locate(run: run).observation
+        if launchNavigationPending {
+            if result == .unsupported { return .waiting }
+            if result != .waiting && result != .unavailable { launchNavigationPending = false }
+        }
+        return result
     }
 
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool {
