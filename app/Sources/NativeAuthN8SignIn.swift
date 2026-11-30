@@ -27,6 +27,7 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
     private var window: AXUIElement?
     private var tab: AXUIElement?
     private var writtenPasswordField: AXUIElement?
+    private var expectedIdentityEmail: String?
     private var context = UUID()
 
     private struct LocatedPage {
@@ -92,6 +93,14 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
               let b = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return false }
         return a.path == b.path && a.queryItems == b.queryItems && a.fragment == b.fragment
     }
+    private func teamName(_ content: [AXUIElement]) -> String? {
+        let teams = content.filter { role($0) == "AXLink" }.compactMap { link -> String? in
+            let candidates = labels(link).filter { $0.hasPrefix("Authn8 ") }
+            return candidates.first.map { String($0.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+        }
+        guard teams.count == 1, let team = teams.first, !team.isEmpty else { return nil }
+        return team
+    }
 
     private func locate(run: AuthN8BrowserRun, requireFront: Bool = false) -> LocatedPage {
         guard AXIsProcessTrusted() else { return LocatedPage(observation: .unavailable) }
@@ -140,19 +149,28 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
             }
             window = activeWindow; tab = selected[0]; context = UUID()
         }
-        if !isFront && !run.matchesDashboard(url) { return LocatedPage(observation: .waiting) }
+        let isIdentityProfile = expectedIdentityEmail != nil && url.path == "/profile" && url.query == nil && url.fragment == nil
+        if !isFront && !run.matchesDashboard(url) && !isIdentityProfile { return LocatedPage(observation: .waiting) }
         let content = nodes(pages[0], webContent: true)
         guard content.filter({ role($0) == "AXWebArea" }).count == 1 else {
             return LocatedPage(observation: .unsupported)
         }
         if run.matchesDashboard(url) {
             writtenPasswordField = nil
-            let teams = content.filter { role($0) == "AXLink" }.compactMap { link -> String? in
-                let candidates = labels(link).filter { $0.hasPrefix("Authn8 ") }
-                return candidates.first.map { String($0.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
-            }
-            guard teams.count == 1, let team = teams.first, !team.isEmpty else { return LocatedPage(observation: .unavailable) }
+            guard let team = teamName(content) else { return LocatedPage(observation: .unavailable) }
             return LocatedPage(observation: .dashboard(team: team))
+        }
+        if let expected = expectedIdentityEmail, url.path == "/profile" {
+            let staticNodes = content.filter { role($0) == kAXStaticTextRole }
+            let staticLabels = staticNodes.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
+            let profileHeading = content.contains { role($0) == "AXHeading" && (labelled($0, "My Profile") || labelled($0, "Profile")) }
+            let hasRole = staticLabels.contains { ["admin", "member"].contains($0.lowercased().trimmingCharacters(in: .whitespaces)) }
+            guard let team = teamName(content),
+                  let matches = AuthN8ProfileIdentity.matches(url: url, hasProfileHeading: profileHeading,
+                      hasRole: hasRole, staticLabels: staticLabels, expectedEmail: expected) else {
+                return LocatedPage(observation: .unavailable)
+            }
+            return LocatedPage(observation: .identity(team: team, matchesAssignedEmail: matches))
         }
         guard AuthN8SignInURLPolicy.challenge(url) else { return LocatedPage(observation: .unsupported) }
         let fields = content.filter { (role($0) == kAXTextFieldRole || role($0) == "AXSecureTextField") && enabled($0) }
@@ -184,6 +202,22 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
         return LocatedPage(observation: .primary(context: context), fields: [emails[0], passwords[0]], submit: signIn[0])
     }
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { locate(run: run).observation }
+
+    func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool {
+        guard allowed(), locate(run: run, requireFront: true).observation == .dashboard(team: expectedTeam),
+              let boundWindow = window else { return false }
+        let candidates = nodes(boundWindow, webContent: true).filter { node in
+            guard role(node) == "AXLink", labelled(node, "Profile") || labelled(node, "My Profile") else { return false }
+            let raw = pageURL(node) ?? URL(string: text(node, kAXValueAttribute))
+            guard let url = raw, AuthN8SignInURLPolicy.trustedOrigin(url) else { return false }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == "/profile" && url.query == nil && url.fragment == nil
+        }
+        guard candidates.count == 1, allowed(),
+              locate(run: run, requireFront: true).observation == .dashboard(team: expectedTeam) else { return false }
+        expectedIdentityEmail = expectedEmail
+        guard clickCenter(candidates[0]) else { expectedIdentityEmail = nil; return false }
+        return true
+    }
 
     private func press(_ key: CGKeyCode, flags: CGEventFlags = []) -> Bool {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),

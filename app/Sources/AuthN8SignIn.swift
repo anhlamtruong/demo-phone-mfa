@@ -2,7 +2,7 @@ import Foundation
 
 enum AuthN8SignInStop: Equatable {
     case userPaused, notVisible, pageUnavailable, contextChanged, unexpectedPage
-    case captcha, credentialsRejected, otpRejected, otpUnavailable, actionUncertain, expired, wrongTeam, profileUnavailable
+    case captcha, credentialsRejected, otpRejected, otpUnavailable, actionUncertain, expired, wrongTeam, wrongIdentity, identityUnavailable, profileUnavailable
 
     var message: String {
         switch self {
@@ -18,6 +18,8 @@ enum AuthN8SignInStop: Equatable {
         case .actionUncertain: return "The sign-in action could not be confirmed. Automatic submission has stopped."
         case .expired: return "This test assignment has expired. Open a renewed onboarding link."
         case .wrongTeam: return "This AuthN8 session belongs to a different team. Use a separate tester profile; other sessions were not signed out."
+        case .wrongIdentity: return "The signed-in AuthN8 user does not match this tester's assignment. Automatic sign-in has stopped."
+        case .identityUnavailable: return "The signed-in AuthN8 identity could not be verified from My Profile. Check the visible page before retrying."
         case .profileUnavailable: return "Restore Chrome profile-settings access and select the tester profile before resuming sign-in."
         }
     }
@@ -26,7 +28,7 @@ enum AuthN8SignInStop: Equatable {
 enum AuthN8SignInState: Equatable {
     case idle, waitingForWindow, waitingForForm, submittingPassword, waitingForPasswordResult
     case requestingOTP, submittingOTP, waitingForOTPResult
-    case webSignedIn(team: String)
+    case openingIdentityProfile, waitingForIdentity, identityVerified(team: String)
     case paused(AuthN8SignInStop), stopped(AuthN8SignInStop), cancelled
 
     var message: String {
@@ -39,7 +41,9 @@ enum AuthN8SignInState: Equatable {
         case .requestingOTP: return "Requesting the current assigned AuthN8 verification code…"
         case .submittingOTP: return "Verifying this AuthN8 sign-in…"
         case .waitingForOTPResult: return "Waiting for AuthN8 to confirm verification."
-        case .webSignedIn: return "Assigned team dashboard observed. Tester identity and extension session still need verification."
+        case .openingIdentityProfile: return "Opening My Profile to verify this tester's signed-in identity…"
+        case .waitingForIdentity: return "Waiting for the assigned email and team to appear in My Profile."
+        case .identityVerified: return "Assigned email and team verified in My Profile. Extension session still needs verification."
         case .paused(let reason), .stopped(let reason): return reason.message
         case .cancelled: return "AuthN8 sign-in cancelled. Existing browser sessions were left open."
         }
@@ -54,6 +58,7 @@ enum AuthN8SignInState: Equatable {
 enum AuthN8SignInPage: Equatable {
     // Context IDs are opaque native window/tab bindings, never URLs or tokens.
     case waiting, unavailable, primary(context: UUID), otp(context: UUID), dashboard(team: String)
+    case identity(team: String, matchesAssignedEmail: Bool)
     case paused(AuthN8SignInStop), rejected(isOTP: Bool), unsupported
 }
 
@@ -84,6 +89,27 @@ protocol AuthN8SignInDriving: AnyObject {
     func submitOTP(_ code: AuthN8OneTimeCode, run: AuthN8BrowserRun,
         context: UUID, allowed: () -> Bool) -> Bool
     func clearTransientPassword(run: AuthN8BrowserRun)
+    func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool
+}
+extension AuthN8SignInDriving {
+    func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool { false }
+}
+
+// Identity comes from non-editable text on the authenticated profile page.
+// Editable fields, pending-email-change sentences and ambiguous email lists
+// cannot establish who is currently signed in. Actual email text stays local.
+enum AuthN8ProfileIdentity {
+    static func matches(url: URL, hasProfileHeading: Bool, hasRole: Bool,
+                        staticLabels: [String], expectedEmail: String) -> Bool? {
+        guard AuthN8SignInURLPolicy.trustedOrigin(url), URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == "/profile", url.query == nil,
+              url.fragment == nil, hasProfileHeading, hasRole else { return nil }
+        let emails = Set(staticLabels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+            $0.range(of: #"^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+$"#,
+                     options: [.regularExpression, .caseInsensitive]) != nil
+        }.map { $0.lowercased() })
+        guard emails.count == 1, let actual = emails.first else { return nil }
+        return actual == expectedEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 }
 
 // Cancellation is visible to the worker between every individual AX mutation.
@@ -102,6 +128,7 @@ final class AuthN8SignInController {
     typealias FetchOTP = (@escaping (Result<AuthN8OneTimeCode, ProvisioningClientError>) -> Void) -> ProvisioningRequest?
     let run: AuthN8BrowserRun
     private let expectedTeam: String
+    private let expectedEmail: String
     private let expiresAt: Double
     private let otpAvailable: Bool
     private var credentials: AuthN8AssignedCredentials?
@@ -118,6 +145,9 @@ final class AuthN8SignInController {
     private var requestingOTP = false
     private var waitingSince: Date?
     private var submittedAt: Date?
+    private var identityRequested = false
+    private var identityNavigationAllowed = false
+    private var identityRequestedAt: Date?
     private(set) var state: AuthN8SignInState = .waitingForWindow
     var onUpdate: ((AuthN8SignInState) -> Void)?
 
@@ -126,6 +156,7 @@ final class AuthN8SignInController {
          worker: DispatchQueue = DispatchQueue(label: "com.demo.mfa.authn8-signin"), fetchOTP: @escaping FetchOTP) {
         self.run = run
         self.expectedTeam = login.expected_team
+        self.expectedEmail = login.authn8.email
         self.expiresAt = login.expires_at
         self.otpAvailable = login.otp_available
         self.credentials = login.authn8
@@ -202,7 +233,26 @@ final class AuthN8SignInController {
             waitingSince = nil
             credentials = nil
             guard team == expectedTeam else { stop(.wrongTeam); return }
-            update(.webSignedIn(team: team))
+            if identityRequested {
+                if let requested = identityRequestedAt, clock().timeIntervalSince(requested) >= 20 { stop(.identityUnavailable) }
+                else { update(.waitingForIdentity) }
+                return
+            }
+            identityRequested = true
+            identityNavigationAllowed = true
+            identityRequestedAt = clock()
+            update(.openingIdentityProfile)
+            perform(expected: .dashboard(team: team), next: .waitingForIdentity) { [driver, run, expectedTeam, expectedEmail, gate] in
+                driver.openIdentityProfile(run: run, expectedTeam: expectedTeam, expectedEmail: expectedEmail, allowed: { gate.allowed })
+            }
+        case .identity(let team, let matchesAssignedEmail):
+            guard identityNavigationAllowed else { stop(.unexpectedPage); return }
+            guard team == expectedTeam else { stop(.wrongTeam); return }
+            guard matchesAssignedEmail else { stop(.wrongIdentity); return }
+            identityRequested = false
+            identityRequestedAt = nil
+            waitingSince = nil
+            update(.identityVerified(team: team))
         case .primary(let context):
             waitingSince = nil
             if primaryAttempted {

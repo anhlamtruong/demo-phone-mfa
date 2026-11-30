@@ -20,7 +20,8 @@ private func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.04)) }
 private final class PublicSignInDriver: AuthN8SignInDriving {
     private let lock = NSLock()
     private var current: AuthN8SignInPage = .primary(context: publicContext)
-    private var passwords = 0, codes = 0, cleanups = 0
+    private var passwords = 0, codes = 0, cleanups = 0, identityOpens = 0
+    var profileMatchesEmail = true
     var primaryResult = true
     var primaryStarted: DispatchSemaphore?
     var primaryContinue: DispatchSemaphore?
@@ -30,6 +31,7 @@ private final class PublicSignInDriver: AuthN8SignInDriving {
     }
     var passwordSubmissions: Int { lock.lock(); defer { lock.unlock() }; return passwords }
     var otpSubmissions: Int { lock.lock(); defer { lock.unlock() }; return codes }
+    var identityNavigations: Int { lock.lock(); defer { lock.unlock() }; return identityOpens }
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { page }
     func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         primaryStarted?.signal()
@@ -44,6 +46,13 @@ private final class PublicSignInDriver: AuthN8SignInDriving {
         return true
     }
     func clearTransientPassword(run: AuthN8BrowserRun) { lock.lock(); cleanups += 1; lock.unlock() }
+    func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool {
+        guard allowed(), page == .dashboard(team: expectedTeam), expectedEmail == "public@example.invalid" else { return false }
+        lock.lock(); identityOpens += 1
+        current = .identity(team: expectedTeam, matchesAssignedEmail: profileMatchesEmail)
+        lock.unlock()
+        return true
+    }
 }
 private final class PublicOTPRequest: ProvisioningRequest {
     var cancelled = false
@@ -67,6 +76,7 @@ struct AuthN8SignInTests {
         changedContextBeforeOTP()
         failuresAndExpiry()
         cancelDuringAction()
+        profileIdentityTests()
         print("PASS: sign-in origin/run binding, one-attempt limits, OTP scope, late-response/cancel/pause guards and honest dashboard state")
     }
     private static func controller(_ driver: PublicSignInDriver, _ source: PublicOTPSource,
@@ -121,8 +131,10 @@ struct AuthN8SignInTests {
         precondition(driver.otpSubmissions == 1 && otp.requests.count == 2)
         driver.page = .dashboard(team: "Public fixture team")
         flow.tick()
-        eventually { flow.state == .webSignedIn(team: "Public fixture team") }
-        precondition(flow.state.message.contains("still need verification"), "Dashboard/team alone is not tester or extension proof")
+        eventually { flow.state == .waitingForIdentity }
+        flow.tick()
+        eventually { flow.state == .identityVerified(team: "Public fixture team") }
+        precondition(driver.identityNavigations == 1 && flow.state.message.contains("Extension session still needs verification"), "Profile identity is distinct from extension authentication")
         precondition(!String(reflecting: flow.state).contains("PUBLIC-FAKE-PASSWORD"))
         driver.page = .paused(.contextChanged)
         flow.tick()
@@ -152,7 +164,8 @@ struct AuthN8SignInTests {
         precondition(cancelled.state == .cancelled && cancelledDriver.otpSubmissions == 0)
     }
     static func failuresAndExpiry() {
-        for page in [AuthN8SignInPage.unsupported, .rejected(isOTP: false), .dashboard(team: "Another team"), .otp(context: publicContext)] {
+        for page in [AuthN8SignInPage.unsupported, .rejected(isOTP: false), .dashboard(team: "Another team"), .otp(context: publicContext),
+                     .identity(team: "Public fixture team", matchesAssignedEmail: true)] {
             let driver = PublicSignInDriver(), otp = PublicOTPSource()
             driver.page = page
             let flow = controller(driver, otp)
@@ -226,5 +239,31 @@ struct AuthN8SignInTests {
         proceed.signal()
         pump()
         precondition(flow.state == .cancelled && driver.passwordSubmissions == 0)
+    }
+    static func profileIdentityTests() {
+        let url = URL(string: "https://authn8.com/profile")!
+        func match(_ labels: [String], at page: URL = url, heading: Bool = true, role: Bool = true) -> Bool? {
+            AuthN8ProfileIdentity.matches(url: page, hasProfileHeading: heading, hasRole: role,
+                staticLabels: labels, expectedEmail: "public@example.invalid")
+        }
+        precondition(match(["public@example.invalid", "public@example.invalid"]) == true)
+        precondition(match(["other@example.invalid"]) == false)
+        precondition(match(["public@example.invalid", "other@example.invalid"]) == nil)
+        precondition(match(["Changing to public@example.invalid: waiting for verification"]) == nil)
+        precondition(match(["public@example.invalid"], heading: false) == nil)
+        precondition(match(["public@example.invalid"], role: false) == nil)
+        for page in ["https://authn8.com/profile/update-email", "https://authn8.com/%70rofile",
+                     "https://authn8.com/profile?next=other", "https://authn8.com.evil.invalid/profile"] {
+            precondition(match(["public@example.invalid"], at: URL(string: page)!) == nil)
+        }
+        let driver = PublicSignInDriver(), source = PublicOTPSource()
+        driver.page = .dashboard(team: "Public fixture team")
+        driver.profileMatchesEmail = false
+        let flow = controller(driver, source)
+        flow.tick(); eventually { flow.state == .waitingForIdentity }
+        flow.tick(); eventually { flow.state == .stopped(.wrongIdentity) }
+        precondition(driver.passwordSubmissions == 0 && driver.identityNavigations == 1,
+                     "Wrong cached identity must not trigger a login or account change")
+        flow.cancel()
     }
 }

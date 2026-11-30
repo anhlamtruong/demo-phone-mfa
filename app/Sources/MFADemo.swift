@@ -853,7 +853,10 @@ class DemoViewModel: ObservableObject {
                   self.signInController === controller, self.browserRun == run else { return }
             self.signInState = state
             self.testerIdentityVerified = false
-            if case .webSignedIn(let team) = state { self.authn8Observation = .signedIn(team: team) }
+            if case .identityVerified(let team) = state {
+                self.authn8Observation = .signedIn(team: team)
+                self.testerIdentityVerified = true
+            }
             else { self.authn8Observation = .unknown; self.extensionSessionVerified = false }
         }
         signInState = controller.state
