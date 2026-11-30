@@ -23,9 +23,12 @@ private final class RecordAPI: AuthN8RecordCodeReading {
     var values = ["123456", "654321", "654321"]
     let id = UUID()
     var calls = 0
+    var denied = false
+    var changesRecord = false
     func recordCode(name: String, enrollment: StoredEnrollment, completion: @escaping (Result<AuthN8RecordCode, ProvisioningClientError>) -> Void) -> ProvisioningRequest? {
         calls += 1
-        completion(.success(AuthN8RecordCode(recordID: id, name: name, value: values.removeFirst())))
+        if denied { completion(.failure(.unauthorized)); return nil }
+        completion(.success(AuthN8RecordCode(recordID: changesRecord && calls > 1 ? UUID() : id, name: name, value: values.removeFirst())))
         return nil
     }
 }
@@ -102,5 +105,17 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         while result == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         guard case .success(let code) = result else { preconditionFailure("API code did not arrive") }
         precondition(code.value == "654321" && api.calls == 3 && driver.recordOpens == 0 && driver.identityReads == 2)
+        for changedRecord in [false, true] {
+            let fallbackDriver = ImportedCodeDriver(), unavailableAPI = RecordAPI()
+            unavailableAPI.denied = !changedRecord; unavailableAPI.changesRecord = changedRecord
+            let fallback = ImportedAuthenticatorCodeRequest(driver: fallbackDriver)
+            var fallbackResult: Result<SourcePhoneCode, PhoneBridgeFailure>?
+            fallback.start(run: run, receipt: receipt, enrollment: enrollment, api: unavailableAPI) { fallbackResult = $0 }
+            let deadline = Date().addingTimeInterval(4)
+            while fallbackResult == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            guard case .success(let code) = fallbackResult else { preconditionFailure("Verified web fallback failed") }
+            precondition(code.value == "654321" && fallbackDriver.recordOpens == 1 && fallbackDriver.imports == 0)
+            precondition(unavailableAPI.calls == (changedRecord ? 2 : 1))
+        }
     }
 }
