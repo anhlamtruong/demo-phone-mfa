@@ -30,3 +30,9 @@ changes starting in 27.3 beta; those are not assumed to apply to this Mac.
 The implementation compiles and its existing permission/readiness tests pass.
 Actual grants through these new request buttons still need live verification;
 this code change is not evidence that either permission has been granted.
+
+Automatic saved-assignment restore is deferred until the visible checklist has
+effective app-control and screen permissions plus Chrome-folder access. Merely
+constructing a view model cannot open a Keychain prompt. Explicit assigned-link
+intake remains available independently. This ordering avoids making a first-run
+tester handle a cached Keychain prompt before reaching the permission steps.

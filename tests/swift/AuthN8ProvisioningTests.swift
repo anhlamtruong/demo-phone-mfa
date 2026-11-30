@@ -121,6 +121,7 @@ struct AuthN8ProvisioningTests {
         browserCredentialCancellationTests()
         profileAccessEvidenceTests()
         nonBlockingRestoreTests()
+        restoreAfterSetupTests()
         print("PASS: enrollment links, issuer/run/member pins, cookie-free broker transport, persistence and stale/cancelled response guards")
     }
     static func profileAccessEvidenceTests() {
@@ -362,5 +363,24 @@ struct AuthN8ProvisioningTests {
         pump()
         precondition(client.logins.isEmpty && !vm.restoringSavedAssignment && !vm.credentialsProvisioned,
                      "A late Keychain response must not revive a cancelled assignment")
+    }
+    static func restoreAfterSetupTests() {
+        let client = FixtureProvisioning(), store = FixtureEnrollmentStore(), profiles = FixtureChromeProfileReader()
+        profiles.readable = true
+        store.items[client.issuer] = StoredEnrollment(invitation: invite(), login: login())
+        let vm = DemoViewModel(provisioningClient: client, enrollmentStore: store, clock: { now }, chromeProfileAccess: profiles)
+        vm.accessibilityOK = false; vm.screenRecordingOK = false
+        vm.restoreAssignmentAfterSetupIfReady()
+        pump()
+        precondition(client.logins.isEmpty && !vm.restoringSavedAssignment, "Do not open Keychain before setup grants")
+        vm.accessibilityOK = true
+        vm.restoreAssignmentAfterSetupIfReady(); pump()
+        precondition(client.logins.isEmpty, "Both device permissions are needed before automatic restore")
+        vm.screenRecordingOK = true
+        vm.restoreAssignmentAfterSetupIfReady()
+        eventually { client.logins.count == 1 }
+        vm.restoreAssignmentAfterSetupIfReady(); pump()
+        precondition(client.logins.count == 1, "Polling must not repeat an automatic restore")
+        vm.cancelProvisioning()
     }
 }

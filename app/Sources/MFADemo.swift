@@ -334,6 +334,11 @@ class DemoViewModel: ObservableObject {
         }
     }
 
+    func restoreAssignmentAfterSetupIfReady() {
+        guard !triedRestoringEnrollment, accessibilityOK, screenRecordingOK, chromeProfileAccessOK else { return }
+        restoreAssignedProvisioning()
+    }
+
     func acceptOnboardingURL(_ url: URL) {
         do {
             let invitation = try OnboardingInvitation.parse(url)
@@ -557,6 +562,9 @@ class DemoViewModel: ObservableObject {
         } else {
             authn8Observation = .unknown
         }
+        // Construction and background probes must not trigger Keychain UI.
+        // Automatic restore starts only while the visible checklist is polling.
+        if checkTimer != nil { restoreAssignmentAfterSetupIfReady() }
     }
 
     func chooseChromeFolder() {
@@ -973,7 +981,7 @@ struct ContentView: View {
         }
         .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
         .focusedSceneValue(\.openAssignedLink, { vm.showAssignedLinkPrompt() })
-        .onAppear { vm.restoreAssignedProvisioning(); vm.startPollingChecks() }
+        .onAppear { vm.startPollingChecks() }
         .onDisappear { vm.suspendVisibleWork() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             vm.refreshChecks()
