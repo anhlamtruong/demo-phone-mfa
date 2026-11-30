@@ -162,7 +162,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
         let rawAddress = text(addressFields[0], kAXValueAttribute)
         let absoluteAddress = rawAddress.contains("://") ? rawAddress : "https://" + rawAddress
         guard let address = URL(string: absoluteAddress), locationMatches(address, url) else {
-            return LocatedPage(observation: .paused(.contextChanged))
+            return LocatedPage(observation: .waiting)
         }
         if window == nil {
             guard AuthN8SignInURLPolicy.initialForm(url, run: run) || run.matchesDashboard(url) else {
@@ -269,7 +269,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             window = candidate; tab = selected[0]; context = UUID()
             guard focus(run: run, allowed: { true }) else { window = nil; tab = nil; return false }
             func sameWindow() -> Bool { same(element(application, kAXFocusedWindowAttribute), candidate) }
-            guard typeInto(fields[0], string: run.signInURL.absoluteString, unchanged: sameWindow), sameWindow(), press(36) else { return false }
+            guard setAddress(fields[0], url: run.signInURL, allowed: sameWindow), sameWindow(), press(36) else { return false }
             return true
         }
         return false
@@ -335,6 +335,13 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
         }
         return focused()
     }
+    private func setAddress(_ field: AXUIElement, url: URL, allowed: () -> Bool) -> Bool {
+        guard allowed(), transferBound() else { return false }
+        AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard allowed(), same(element(application, kAXFocusedUIElementAttribute), field),
+              AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, url.absoluteString as CFString) == .success else { return false }
+        return allowed() && transferBound() && text(field, kAXValueAttribute) == url.absoluteString
+    }
 
     private func submit(_ values: [String], expected: AuthN8SignInPage, run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool {
         let original = locate(run: run, requireFront: true)
@@ -389,7 +396,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     private func transferNavigate(_ url: URL, run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool {
         guard AuthN8SignInURLPolicy.trustedOrigin(url), allowed(), focus(run: run, allowed: allowed), let window = window else { return false }
         let addresses = nodes(window, webContent: false).filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
-        guard addresses.count == 1, typeInto(addresses[0], string: url.absoluteString, unchanged: { allowed() && self.transferBound() }) else { return false }
+        guard addresses.count == 1, setAddress(addresses[0], url: url, allowed: allowed) else { return false }
         return allowed() && transferBound() && press(36)
     }
     func openImport(run: AuthN8BrowserRun, expectedTeam: String, allowed: () -> Bool) -> Bool {

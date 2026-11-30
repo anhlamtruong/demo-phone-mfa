@@ -268,7 +268,10 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             return false
         }
         let fields = descendants(window, web: false).filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
-        guard fields.count == 1, type(destination.absoluteString, into: fields[0], allowed: { allowed() && self.boundFront() }) else {
+        guard fields.count == 1, allowed(), boundFront(),
+              AXUIElementSetAttributeValue(fields[0], kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
+              AXUIElementSetAttributeValue(fields[0], kAXValueAttribute as CFString, destination.absoluteString as CFString) == .success,
+              text(fields[0], kAXValueAttribute) == destination.absoluteString else {
             FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id, reason: "address", counts: ["fields": fields.count])
             return false
         }

@@ -247,7 +247,7 @@ final class AuthN8SignInController {
     private func handle(_ page: AuthN8SignInPage) {
         if page == .waiting {
             if windowWaitingSince == nil { windowWaitingSince = clock() }
-            if clock().timeIntervalSince(windowWaitingSince!) > 30 { stop(.notVisible); return }
+            if clock().timeIntervalSince(windowWaitingSince!) > 30 { pause(.notVisible); return }
         } else { windowWaitingSince = nil }
         switch page {
         case .waiting:
