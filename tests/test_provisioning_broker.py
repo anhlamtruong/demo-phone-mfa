@@ -189,6 +189,7 @@ class AuthN8APITransportTests(unittest.TestCase):
         response = Mock()
         response.status = 200
         response.read.return_value = body
+        response.geturl.return_value = "https://api.authn8.com/api/v1/otp/fixture-id"
         opener = Mock()
         opener.open.return_value.__enter__ = Mock(return_value=response)
         opener.open.return_value.__exit__ = Mock(return_value=False)

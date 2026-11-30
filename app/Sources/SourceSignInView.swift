@@ -72,6 +72,7 @@ struct SourceSignInView: View {
                 Text(vm.transferMessage).font(.system(size: 12))
                 if vm.transferState == .awaitingConfirmation || vm.transferState == .readyToConfirm {
                     HStack {
+                        Button("Fill AuthN8 code") { vm.fillTransferCode() }
                         Button("Copy fresh AuthN8 code") { vm.copyTransferCode() }
                         Button("Refresh code") { vm.refreshTransferCode() }
                         Button("Check service result") { vm.checkTransferResult() }

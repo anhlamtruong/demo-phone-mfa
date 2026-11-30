@@ -21,7 +21,8 @@ from backend.authn8_read import AuthN8ReadClient, AuthN8ReadError
 
 
 RECORD_OBSERVATION_PATH = "/v1/authn8/record-observation"
-ROUTES = {"/v1/authn8/login-configuration", "/v1/authn8/otp", RECORD_OBSERVATION_PATH}
+RECORD_OTP_PATH = "/v1/authn8/record-otp"
+ROUTES = {"/v1/authn8/login-configuration", "/v1/authn8/otp", RECORD_OBSERVATION_PATH, RECORD_OTP_PATH}
 
 
 class ProvisioningError(Exception):
@@ -140,11 +141,14 @@ class AuthN8ReadAPI:
     def code(self, record):
         if not record.api_token or not record.otp_account_id:
             raise ProvisioningError(503, "otp_not_configured")
-        request = Request("https://api.authn8.com/api/v1/otp/" + record.otp_account_id,
-            headers={"Authorization": "Bearer " + record.api_token, "Accept": "application/json"})
+        return self._code(record.api_token, record.otp_account_id)
+
+    def _code(self, token, account_id, timeout=10):
+        request = Request("https://api.authn8.com/api/v1/otp/" + account_id,
+            headers={"Authorization": "Bearer " + token, "Accept": "application/json", "Cache-Control": "no-store"})
         try:
-            with self.opener.open(request, timeout=10) as response:
-                if response.status != 200:
+            with self.opener.open(request, timeout=timeout) as response:
+                if response.status != 200 or response.geturl() != request.full_url:
                     raise ValueError()
                 data = response.read(16385)
                 if len(data) > 16384:
@@ -158,13 +162,30 @@ class AuthN8ReadAPI:
             code = payload.get("code")
             if not isinstance(code, str) or re.fullmatch(r"[0-9]{6}", code) is None:
                 raise ValueError()
-            if "accountId" in payload and payload["accountId"] != record.otp_account_id:
+            if "accountId" in payload and payload["accountId"] != account_id:
                 raise ValueError()
             if "code" in value and value["code"] != code:
                 raise ValueError()
             return code
         except (HTTPError, URLError, TimeoutError, ValueError, OSError):
             # Never return an upstream body, header, URL, password or API token.
+            raise ProvisioningError(503, "authn8_unavailable") from None
+
+    def imported_code(self, record, name):
+        if not record.read_api_token:
+            raise ProvisioningError(503, "record_read_not_configured")
+        try:
+            client = AuthN8ReadClient(record.read_api_token, record.expected_team, opener=self.opener, request_timeout=3)
+            before = client.token_context()
+            matches = [account for account in client.accounts() if account.name == name]
+            if len(matches) != 1:
+                raise ProvisioningError(409 if matches else 403, "record_not_accessible")
+            target = matches[0]
+            code = self._code(record.read_api_token, target.id, timeout=3)
+            if client.token_context() != before:
+                raise ProvisioningError(409, "record_context_changed")
+            return {"record_id": target.id, "code": code}
+        except AuthN8ReadError:
             raise ProvisioningError(503, "authn8_unavailable") from None
 
     def observe_record(self, record, target):
@@ -219,10 +240,14 @@ class Broker:
             body = json.loads(raw)
         except ValueError:
             raise ProvisioningError(400, "invalid_request") from None
-        fields = {"run_id", "record_id", "name", "issuer_domain"} if path == RECORD_OBSERVATION_PATH else {"run_id"}
+        fields = ({"run_id", "record_id", "name", "issuer_domain"} if path == RECORD_OBSERVATION_PATH
+                  else {"run_id", "name"} if path == RECORD_OTP_PATH else {"run_id"})
         if not isinstance(body, dict) or set(body) != fields:
             raise ProvisioningError(400, "invalid_request")
         run_id = canonical_id(body["run_id"])
+        if path == RECORD_OTP_PATH and (not isinstance(body["name"], str) or
+                re.fullmatch(r"(?:GitHub|Facebook|Google) · MFA transfer [0-9a-f]{8}", body["name"]) is None):
+            raise ProvisioningError(400, "invalid_request")
         if path == RECORD_OBSERVATION_PATH:
             canonical_id(body["record_id"])
             name, domain = body["name"], body["issuer_domain"]
@@ -250,6 +275,13 @@ class Broker:
             return {**common, "expected_team": record.expected_team, "record_id": body["record_id"],
                     "name": body["name"], "issuer_domain": body["issuer_domain"],
                     "present": present, "observed_at": int(self.clock())}
+        if path == RECORD_OTP_PATH:
+            value = self.authn8.imported_code(record, body["name"])
+            canonical_id(value.get("record_id"))
+            if re.fullmatch(r"[0-9]{6}", value.get("code", "")) is None:
+                raise ProvisioningError(503, "authn8_unavailable")
+            return {**common, **value, "expected_team": record.expected_team,
+                    "name": body["name"], "observed_at": int(self.clock())}
         return {**common, "code": self.authn8.code(record)}
 
 

@@ -23,7 +23,7 @@ class ProvisioningTemplateTest(unittest.TestCase):
 
     def test_all_routes_require_the_authorizer_and_no_anonymous_default_exists(self):
         routes = [r["Properties"] for r in self.resources.values() if r["Type"] == "AWS::ApiGatewayV2::Route"]
-        self.assertEqual({r["RouteKey"] for r in routes}, {"POST /v1/authn8/login-configuration", "POST /v1/authn8/otp", "POST /v1/authn8/record-observation"})
+        self.assertEqual({r["RouteKey"] for r in routes}, {"POST /v1/authn8/login-configuration", "POST /v1/authn8/otp", "POST /v1/authn8/record-observation", "POST /v1/authn8/record-otp"})
         self.assertTrue(all(r["AuthorizationType"] == "CUSTOM" and r["AuthorizerId"] == {"Ref": "RunAuthorizer"} for r in routes))
         authorizer = self.resources["RunAuthorizer"]["Properties"]
         self.assertEqual(authorizer["IdentitySource"], ["$request.header.Authorization", "$request.header.X-Onboarding-Run"])

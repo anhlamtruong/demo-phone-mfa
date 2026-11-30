@@ -19,6 +19,16 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
         allowed() && !values.isEmpty ? values.removeFirst() : nil
     }
 }
+private final class RecordAPI: AuthN8RecordCodeReading {
+    var values = ["123456", "654321", "654321"]
+    let id = UUID()
+    var calls = 0
+    func recordCode(name: String, enrollment: StoredEnrollment, completion: @escaping (Result<AuthN8RecordCode, ProvisioningClientError>) -> Void) -> ProvisioningRequest? {
+        calls += 1
+        completion(.success(AuthN8RecordCode(recordID: id, name: name, value: values.removeFirst())))
+        return nil
+    }
+}
 
 @main struct AuthenticatorTransferTests {
     static func main() throws {
@@ -59,6 +69,15 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
         let receipt = TransferReceipt(assignment: assignment, service: .github, identityDigest: TransferReceiptStore.digest("fixture"),
             operation: operation, name: TransferReceiptStore.name(service: .github, operation: operation), stage: "imported")
         let run = try AuthN8BrowserRun(profileDirectory: "Default")
+        var response: [String: Any] = ["version": 1, "run_id": assignment.uuidString, "tester_id": login.tester_id.uuidString,
+            "expires_at": enrollment.expiresAt, "expected_team": enrollment.expectedTeam, "record_id": UUID().uuidString,
+            "name": receipt.name, "code": "123456", "observed_at": Date().timeIntervalSince1970]
+        let apiCode = try AuthN8ProvisioningClient.decodeRecordCode(JSONSerialization.data(withJSONObject: response),
+            name: receipt.name, enrollment: enrollment, now: Date())
+        precondition(apiCode.value == "123456" && !apiCode.description.contains("123456"))
+        response["expected_team"] = "Other team"
+        precondition((try? AuthN8ProvisioningClient.decodeRecordCode(JSONSerialization.data(withJSONObject: response),
+            name: receipt.name, enrollment: enrollment, now: Date())) == nil)
         for matches in [true, false] {
             let driver = ImportedCodeDriver(); driver.identityMatches = matches
             let request = ImportedAuthenticatorCodeRequest(driver: driver)
@@ -75,5 +94,13 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
                 precondition(driver.recordOpens == 0)
             }
         }
+        let driver = ImportedCodeDriver(), api = RecordAPI()
+        let request = ImportedAuthenticatorCodeRequest(driver: driver)
+        var result: Result<SourcePhoneCode, PhoneBridgeFailure>?
+        request.start(run: run, receipt: receipt, enrollment: enrollment, api: api) { result = $0 }
+        let deadline = Date().addingTimeInterval(3)
+        while result == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        guard case .success(let code) = result else { preconditionFailure("API code did not arrive") }
+        precondition(code.value == "654321" && api.calls == 3 && driver.recordOpens == 0 && driver.identityReads == 2)
     }
 }

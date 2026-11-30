@@ -33,10 +33,10 @@ final class FlowLog {
             "checkingIdentity", "readyForMFA", "cancelled", "notVisible", "contextChanged", "humanCheck", "unsupportedStep",
             "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused",
             "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed",
-            "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation",
+            "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation", "record-otp",
             "idle", "preparing", "capturing", "importing", "waitingForCode", "awaitingConfirmation", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap",
             "start", "observe", "focus", "clear", "open_import", "observe_import", "import", "open_record", "read_code", "sourceNotVisible",
-            "source_open", "source_focus", "source_observe", "source_navigate", "source_submit", "source_clear", "source_authenticator", "source_next", "source_contains", "source_setup"])
+            "source_open", "source_focus", "source_observe", "source_navigate", "source_submit", "source_clear", "source_authenticator", "source_next", "source_contains", "source_setup", "source_fill_confirmation"])
         if let reason = reason, reasons.contains(reason) { item["reason"] = reason }
         let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes", "status", "duration_ms", "network_error", "windows", "matches", "process_id", "a11y_activated", "pages", "markers", "menu_clicks", "stage"]
         item["counts"] = counts.filter { allowedCounts.contains($0.key) }

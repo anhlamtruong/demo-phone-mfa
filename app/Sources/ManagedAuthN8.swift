@@ -183,6 +183,9 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
         return .waiting
     }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { run == self.run && call("contains", ["code": code])?["matches"] as? Bool == true }
+    func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        run == self.run && allowed() && call("fill_confirmation", ["code": code])?["ok"] as? Bool == true
+    }
     func suspendActions() { session.control("pause") }
     func resumeActions() { session.control("resume") }
 }

@@ -767,7 +767,8 @@ class DemoViewModel: ObservableObject {
                               let destination = self.destinationDriverForTransfer, let destinationRun = self.browserRun,
                               let enrollment = self.enrollment else { completion(.failure(.invalidResponse)); return nil }
                         let request = ImportedAuthenticatorCodeRequest(driver: destination)
-                        request.start(run: destinationRun, receipt: verification, enrollment: enrollment, completion: completion)
+                        request.start(run: destinationRun, receipt: verification, enrollment: enrollment,
+                                      api: self.provisioningClient as? AuthN8RecordCodeReading, completion: completion)
                         return request
                     }
                     return self.phoneBridge.sourceCode(service: requestedService, account: account, completion: completion)
@@ -824,7 +825,8 @@ class DemoViewModel: ObservableObject {
         pendingTransfer = false
         signInController?.finishForImport()
         let controller = AuthenticatorTransferController(sourceRun: sourceRun, destinationRun: run,
-            source: source, destination: destination, credentials: credentials, enrollment: enrollment) { [weak self] service, account, completion in
+            source: source, destination: destination, credentials: credentials, enrollment: enrollment,
+            recordAPI: provisioningClient as? AuthN8RecordCodeReading) { [weak self] service, account, completion in
                 guard let self = self, self.accessibilityOK, self.screenRecordingOK else { completion(.failure(.componentUnavailable)); return nil }
                 return self.phoneBridge.sourceCode(service: service, account: account, completion: completion)
             }
@@ -843,6 +845,7 @@ class DemoViewModel: ObservableObject {
     func pauseAuthenticatorTransfer() { transferController?.pause() }
     func resumeAuthenticatorTransfer() { transferController?.resume() }
     func refreshTransferCode() { transferController?.refreshCode() }
+    func fillTransferCode() { transferController?.fillCode() }
     func checkTransferResult() { transferController?.checkServiceResult() }
     func copyTransferCode() {
         guard let code = transferController?.code, code.expiresAt > clock() else {

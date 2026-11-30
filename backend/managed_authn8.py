@@ -380,6 +380,14 @@ class AuthN8Browser:
             if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code): return {"matches": False}
             values = page.locator("input:visible").evaluate_all("els => els.map(el => el.value)")
             return {"matches": sum(v.replace(" ", "") == code for v in values) == 1}
+        if op == "source_fill_confirmation":
+            code = request.get("code", "")
+            if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code) or self.source_form() is not None:
+                raise ValueError("not_an_enrollment_confirmation")
+            field = page.get_by_label(re.compile(r"^(?:Verify the code from the app|Verification code|Authentication code|Code)$", re.I)).filter(visible=True)
+            if field.count() != 1: raise ValueError("confirmation_not_unique")
+            self.source_ensure(request); field.fill(code)
+            return {"ok": field.input_value().replace(" ", "") == code}
         if op == "source_setup":
             body = page.locator("body").inner_text().lower()
             if self.source_setup_seen and ("two-factor authentication updated" in body or ("successfully" in body and ("authenticator" in body or "two-factor" in body))): return {"state": "accepted"}

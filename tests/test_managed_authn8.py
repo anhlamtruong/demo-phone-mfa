@@ -7,6 +7,27 @@ from backend.managed_authn8 import AuthN8Browser, main, source_url_allowed, trus
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_enrollment_fill_never_submits_the_new_factor(self):
+        browser = AuthN8Browser()
+        class Field:
+            value = ""
+            def filter(self, **kw): return self
+            def count(self): return 1
+            def fill(self, value): self.value = value
+            def input_value(self): return self.value
+        field = Field()
+        class Page:
+            url = "https://github.com/settings/two_factor_authentication/configure"
+            def get_by_label(self, *args, **kw): return field
+            def get_by_role(self, *args, **kw): raise AssertionError("Clicked Save")
+        browser.source_page = Page(); browser.source_run = "fixture"; browser.source_service = "github"
+        browser.source_form = lambda: None
+        request = {"op":"source_fill_confirmation", "run":"fixture", "code":"123456"}
+        with self.assertRaises(ValueError): browser.source_call(request)
+        browser.source_setup_seen = True
+        self.assertEqual(browser.source_call(request), {"ok":True})
+        self.assertEqual(field.value,"123456")
+
     def test_otp_auto_submission_does_not_click_a_detached_verify_button(self):
         browser = AuthN8Browser()
         class Page:

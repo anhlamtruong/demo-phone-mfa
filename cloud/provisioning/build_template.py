@@ -126,13 +126,17 @@ def build_template(source, generated):
     resources["BrokerIntegration"] = resource("AWS::ApiGatewayV2::Integration", {
         "ApiId": ref("ProvisioningApi"), "IntegrationType": "AWS_PROXY", "IntegrationMethod": "POST",
         "IntegrationUri": attr("BrokerFunction"), "PayloadFormatVersion": "2.0", "TimeoutInMillis": 25000},
-        "Forward the three authenticated native operations to the broker.", ["Preserve the authorizer run/member context."])
-    for name, path in [("LoginRoute", "login-configuration"), ("OTPRoute", "otp"), ("RecordObservationRoute", "record-observation")]:
+        "Forward authenticated native operations to the broker.", ["Preserve the authorizer run/member context."])
+    for name, path in [("LoginRoute", "login-configuration"), ("OTPRoute", "otp"), ("RecordObservationRoute", "record-observation"), ("RecordOTPRoute", "record-otp")]:
         resources[name] = resource("AWS::ApiGatewayV2::Route", {
             "ApiId": ref("ProvisioningApi"), "RouteKey": "POST /v1/authn8/" + path,
             "AuthorizationType": "CUSTOM", "AuthorizerId": ref("RunAuthorizer"),
             "Target": {"Fn::Join": ["/", ["integrations", ref("BrokerIntegration")]]}},
             "Expose this one assigned-tester operation.", ["Authorization must remain CUSTOM, never NONE."])
+    resources["RecordOTPRoute"]["Metadata"][CONTEXT].update(
+        why="Read a uniquely named imported authenticator through the assigned token's existing scope; keep the token off the desktop.",
+        must=["Authorization must remain CUSTOM, never NONE.", "Require the same live assignment and exact imported record name.",
+              "Do not widen token/group permissions or log OTP responses."])
     resources["AuthorizerInvokePermission"] = resource("AWS::Lambda::Permission", {
         "Action": "lambda:InvokeFunction", "FunctionName": ref("AuthorizerFunction"),
         "Principal": "apigateway.amazonaws.com", "SourceAccount": ref("AWS::AccountId"),
@@ -150,7 +154,7 @@ def build_template(source, generated):
             "Format": '{"requestId":"$context.requestId","routeKey":"$context.routeKey","status":"$context.status"}'}},
         "Bound low-volume tester traffic and record operational status without sensitive data.",
         ["No headers, query values, cookies, IP addresses or bodies in access logs.", "Keep throttling enabled."])
-    resources["DefaultStage"]["DependsOn"] = ["LoginRoute", "OTPRoute", "RecordObservationRoute", "BrokerInvokePermission", "AuthorizerInvokePermission"]
+    resources["DefaultStage"]["DependsOn"] = ["LoginRoute", "OTPRoute", "RecordObservationRoute", "RecordOTPRoute", "BrokerInvokePermission", "AuthorizerInvokePermission"]
     return {
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": "Assigned AuthN8 login, OTP and exact record observations for native testers; protected API reads only its own Secrets Manager namespace.",

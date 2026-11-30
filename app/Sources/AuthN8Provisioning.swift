@@ -192,7 +192,7 @@ final class ProvisioningRedirectBlocker: NSObject, URLSessionTaskDelegate {
     }
 }
 
-final class AuthN8ProvisioningClient: AuthN8Provisioning, AuthN8DestinationObserving {
+final class AuthN8ProvisioningClient: AuthN8Provisioning, AuthN8DestinationObserving, AuthN8RecordCodeReading {
     let endpoint: ProvisioningEndpoint
     private let session: URLSession
     private let clock: () -> Date
@@ -299,6 +299,23 @@ final class AuthN8ProvisioningClient: AuthN8Provisioning, AuthN8DestinationObser
             case .failure(let error): completion(.failure(error))
             case .success(let data):
                 do { completion(.success(try Self.decodeRecordObservation(data, target: target, enrollment: enrollment, now: clock()))) }
+                catch { completion(.failure(.invalidResponse)) }
+            }
+        }
+    }
+
+    @discardableResult func recordCode(name: String, enrollment: StoredEnrollment,
+        completion: @escaping (Result<AuthN8RecordCode, ProvisioningClientError>) -> Void) -> ProvisioningRequest? {
+        do { try enrollment.validate(now: clock()) }
+        catch { completion(.failure(.assignmentExpired)); return nil }
+        guard name.range(of: #"^(GitHub|Facebook|Google) · MFA transfer [0-9a-f]{8}$"#, options: .regularExpression) != nil else {
+            completion(.failure(.invalidResponse)); return nil
+        }
+        return request(path: "record-otp", invitation: enrollment.invitation, fields: ["name": name]) { [clock] result in
+            switch result {
+            case .failure(let error): completion(.failure(error))
+            case .success(let data):
+                do { completion(.success(try Self.decodeRecordCode(data, name: name, enrollment: enrollment, now: clock()))) }
                 catch { completion(.failure(.invalidResponse)) }
             }
         }
