@@ -47,9 +47,11 @@ Primary sources:
    phone bridge with all required dependencies. Do not copy an existing venv
    containing absolute interpreter paths. Prefer bundled components at runtime;
    expose missing/unsupported components as actionable checklist states. The
-   development builder currently sets `runtime_bundled: false` and depends on
-   this Mac's MFADemo Python environment and separately installed phone-harness.
-   A clean build must be tested with those paths absent.
+   earlier development builder set `runtime_bundled: false`. The new default
+   builder packages pinned CPython and phone-harness with verified wheel hashes;
+   isolated imports and relocation checks pass. A clean-Mac live run is still
+   required. See [packaging](packaging.md) and
+   [build evidence](evidence/bundled-runtime-2026-11-30.json).
 2. **Private first-launch assignment.** Keep credentials in the existing server
    broker, with an expiring per-tester assignment and ownership checks. Deliver
    it with the install/open flow. A generic binary with no identity input cannot

@@ -57,15 +57,26 @@
     "owner_reports_incognito_enabled": true,
     "extension_readiness_positively_verified": false,
     "normal_profile_fallback_authorized": true,
-    "normal_profile_fallback_implemented": false
+    "normal_profile_fallback_implemented": true,
+    "normal_profile_fallback_live_verified": false
   },
   "fresh_mac_research": {
     "parallel_tracks": 3,
     "public_mcp_import_tool": false,
     "supported_web_import_without_extension": true,
-    "runtime_bundled": false,
+    "runtime_bundled": true,
     "fresh_mac_run_performed": false,
     "plan": "docs/fresh-mac-onboarding.md"
+  },
+  "destination_team": {
+    "web_and_api_agree": true,
+    "matches_expected_Test": false,
+    "owner_choice_pending": true
+  },
+  "source_test_scope": {
+    "services": ["github", "facebook", "google"],
+    "owner_authorized_logout_before_test": true,
+    "logout_performed": false
   },
   "required_remaining": [
     "native app cold-login proof",

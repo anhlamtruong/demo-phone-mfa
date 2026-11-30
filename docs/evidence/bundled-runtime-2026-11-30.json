@@ -1,0 +1,38 @@
+{
+  "checked_on": "2026-11-30",
+  "build_revision": "a7d8777b8641606ef2a32ce1d28a301a59a0ad53",
+  "platform": "macOS arm64",
+  "runtime_bundled": true,
+  "python_version": "3.12.13",
+  "phone_harness_version": "0.3.3",
+  "pyobjc_version": "13.1",
+  "runtime_manifest_sha256": "26d5f580661964678bc992df493068241c32482afca70c607a94caa680b702c1",
+  "archive_sha256": "10a822dceb70b452b9e9180f0515112d3c2ea7a4742a402afb649e6c0ea87454",
+  "signature": {"mode": "ad-hoc", "verified": true, "notarized": false},
+  "verification": {
+    "isolated_imports": true,
+    "relocated_to_path_with_spaces": true,
+    "host_path_and_python_configuration_unavailable": true,
+    "native_dependencies_checked": 33,
+    "non_system_absolute_dependencies": 0,
+    "private_input_files_in_archive": 0,
+    "python_tests_passed": 133,
+    "swift_suites_passed": 6
+  },
+  "browser_fallback": {
+    "default": "incognito",
+    "explicit_mode_change_implemented": true,
+    "identity_invalidated_on_mode_change": true,
+    "live_fallback_verified": false
+  },
+  "live_ui": {
+    "attempted_revision": "092f411020691008a5417e7f9fd9a8c7955825c8",
+    "process_started": true,
+    "checklist_inspection_completed": false,
+    "system_authentication_process_started": true,
+    "user_authentication_requested": true,
+    "latest_startup_keychain_fix_deployed": false
+  },
+  "fresh_mac_e2e_passed": false,
+  "real_migration_passed": false
+}
