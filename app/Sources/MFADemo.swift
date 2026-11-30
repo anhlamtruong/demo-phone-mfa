@@ -230,6 +230,7 @@ class DemoViewModel: ObservableObject {
     }
 
     var canDiscoverSources: Bool { canCheckPhone && phoneMonitor.isReady }
+    var phoneNeedsDisplay: Bool { phoneMonitor.state == .observed(.notVisible) }
 
     func canReadAccounts(from source: AuthenticatorSource) -> Bool {
         source == .duo && !skippedSources.contains(source) && canDiscoverSources && sourceResults.contains { $0.id == source && $0.status == .detected }
@@ -598,7 +599,7 @@ class DemoViewModel: ObservableObject {
 
     func startPollingChecks() {
         checkTimer?.invalidate()
-        if !didRequestMirroring && !phoneMirroring.isRunning() { openPhoneMirroring() }
+        if !didRequestMirroring { openPhoneMirroring() }
         phoneMonitor.start()
         refreshChecks()
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -621,6 +622,7 @@ class DemoViewModel: ObservableObject {
                 if !requested && !self.mirroringOpen {
                     self.phoneLaunchMessage = "iPhone Mirroring could not be opened on this Mac. Check that it is installed and supported."
                 }
+                self.checkPhoneConnection()
             }
         }
     }
@@ -1108,8 +1110,8 @@ struct SetupView: View {
                 ChecklistRow(
                     title: "Phone Connection Verified",
                     isChecked: vm.iphoneConnected,
-                    actionLabel: "Check Phone",
-                    action: { vm.checkPhoneConnection() },
+                    actionLabel: vm.phoneNeedsDisplay ? "Show Mirroring" : "Check Phone",
+                    action: { vm.phoneNeedsDisplay ? vm.openPhoneMirroring() : vm.checkPhoneConnection() },
                     actionEnabled: vm.canCheckPhone
                 )
                 VStack(alignment: .leading, spacing: 5) {

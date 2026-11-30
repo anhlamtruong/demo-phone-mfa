@@ -86,6 +86,12 @@ def main():
     elif capture_after not in source:
         raise SystemExit("Unsupported phone-harness capture implementation")
     source = source.replace('["screencapture",', '["/usr/sbin/screencapture",')
+    activate_before = "        app.activateWithOptions_(1 << 1)  # NSApplicationActivateIgnoringOtherApps"
+    activate_after = "        app.unhide()\n        app.activateWithOptions_(3)  # ActivateAllWindows | ActivateIgnoringOtherApps"
+    if activate_before in source:
+        source = source.replace(activate_before, activate_after, 1)
+    elif activate_after not in source:
+        raise SystemExit("Unsupported phone-harness foreground activation")
     mirror_path.write_text(source)
     print("Applied bounded system screen capture")
 

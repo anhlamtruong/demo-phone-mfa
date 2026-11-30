@@ -11,7 +11,11 @@ struct PhoneMirroringActions {
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ScreenContinuity") else {
                 completion(false); return
             }
-            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+                app?.unhide()
+                app?.activate(options: [.activateAllWindows])
                 completion(error == nil)
             }
         })

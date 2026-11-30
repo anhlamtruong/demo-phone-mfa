@@ -402,6 +402,10 @@ while time.monotonic() < until:
         self.assertEqual(observe_connection({"connection_state": state, "find_window": lambda: None}), "not-visible")
         for malformed in ({}, {"w": 0, "h": 1}, {"w": float("nan"), "h": 1}, {"w": True, "h": 1}):
             self.assertEqual(observe_connection({"connection_state": state, "find_window": lambda: malformed}), "unavailable")
+        class BridgedFloat(float):
+            pass
+        bridged = {"w": BridgedFloat(321), "h": BridgedFloat(709)}
+        self.assertEqual(observe_connection({"connection_state": state, "find_window": lambda: bridged}), "ready")
 
     def test_only_known_states_escape_the_probe(self):
         for state in ("ready", "blocked", "no-window", "not-running"):

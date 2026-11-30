@@ -27,8 +27,9 @@ def observe_connection(api):
             return "unavailable"
         if window is None:
             return "not-visible"
-        if (not isinstance(window, dict) or any(type(window.get(k)) not in (int, float)
-                or not math.isfinite(window[k]) or window[k] <= 0 for k in ("w", "h"))):
+        if (not isinstance(window, dict) or any(not isinstance(window.get(k), (int, float))
+                or isinstance(window[k], bool) or not math.isfinite(window[k])
+                or window[k] <= 0 for k in ("w", "h"))):
             return "unavailable"
         return "ready"
     if state != "blocked":

@@ -69,6 +69,14 @@ struct PhoneConnectionTests {
         precondition(PhoneConnectionState.iPhoneInUse.message.contains("Lock your iPhone"))
         precondition(PhoneConnectionState.iPhoneInUse.message.contains("Waiting"))
         precondition(PhoneConnectionState.notVisible.message.contains("this desktop"))
+        var existingLaunches = 0
+        let existing = DemoViewModel(phoneBridge: FakePhoneBridge(),
+            phoneMirroring: PhoneMirroringActions(isRunning: { true }, open: { _ in existingLaunches += 1 }))
+        existing.startPollingChecks()
+        existing.stopPollingChecks()
+        existing.startPollingChecks()
+        existing.stopPollingChecks()
+        precondition(existingLaunches == 1, "An existing Mirroring window is brought forward once, not only a newly launched app")
     }
     static func monitorTests() {
         let client = FakePhoneBridge()
@@ -119,7 +127,7 @@ struct PhoneConnectionTests {
         precondition(client.scans.isEmpty && vm.canCheckPhone && !vm.canDiscoverSources)
         vm.checkPhoneConnection()
         client.respond(0, .notVisible); pump()
-        precondition(!vm.canDiscoverSources && vm.phoneSetupStatus.contains("this desktop"))
+        precondition(!vm.canDiscoverSources && vm.phoneNeedsDisplay && vm.phoneSetupStatus.contains("this desktop"))
         vm.checkPhoneConnection()
         client.respond(1, .ready); pump()
         vm.discoverSources()
