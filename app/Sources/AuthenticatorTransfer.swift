@@ -160,10 +160,11 @@ final class AuthenticatorTransferController {
             self.onUpdate?(state)
         }
     }
-    func cancel() { gate.set(false); code = nil; update(.cancelled) }
+    func cancel() { gate.set(false); destination.suspendActions(); code = nil; update(.cancelled) }
     func start() { worker.async { [weak self] in self?.run() } }
     private func run() {
         do {
+            destination.resumeActions()
             if try store.load(assignment: enrollment.invitation.runID, service: sourceRun.service, identity: credentials.identity) != nil {
                 update(.needsReconciliation); return
             }

@@ -83,6 +83,8 @@ enum AuthN8SignInURLPolicy {
 }
 
 protocol AuthN8SignInDriving: AnyObject {
+    func suspendActions()
+    func resumeActions()
     func prepareLaunch(run: AuthN8BrowserRun, allowed: () -> Bool)
     func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage
@@ -94,6 +96,8 @@ protocol AuthN8SignInDriving: AnyObject {
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool
 }
 extension AuthN8SignInDriving {
+    func suspendActions() {}
+    func resumeActions() {}
     func prepareLaunch(run: AuthN8BrowserRun, allowed: () -> Bool) {}
     func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool { allowed() }
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool { false }
@@ -200,6 +204,7 @@ final class AuthN8SignInController {
     }
     private func stop(_ reason: AuthN8SignInStop) {
         gate.set(false)
+        driver.suspendActions()
         generation = UUID()
         otpRequest?.cancel(); otpRequest = nil; requestingOTP = false
         credentials = nil
@@ -209,6 +214,7 @@ final class AuthN8SignInController {
     func pause(_ reason: AuthN8SignInStop = .userPaused) {
         guard state.canPause else { return }
         gate.set(false)
+        driver.suspendActions()
         generation = UUID()
         otpRequest?.cancel(); otpRequest = nil; requestingOTP = false
         update(.paused(reason))
@@ -217,6 +223,7 @@ final class AuthN8SignInController {
         guard state.canResume else { return }
         guard clock().timeIntervalSince1970 < expiresAt else { stop(.expired); return }
         gate.set(true)
+        driver.resumeActions()
         waitingSince = nil
         windowWaitingSince = nil
         update(.waitingForWindow)
@@ -224,6 +231,7 @@ final class AuthN8SignInController {
     }
     func cancel() {
         gate.set(false)
+        driver.suspendActions()
         generation = UUID()
         otpRequest?.cancel(); otpRequest = nil; requestingOTP = false
         credentials = nil

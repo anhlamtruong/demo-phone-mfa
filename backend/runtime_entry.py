@@ -47,6 +47,11 @@ def main():
         from phone_harness.run import main as harness_main
         sys.argv = ["phone-harness"]
         return harness_main()
+    if sys.argv[1:] == ["--managed-authn8"]:
+        script = root.parent / "PhoneBridge" / "managed_authn8.py"
+        sys.path.insert(0, str(script.parent))
+        runpy.run_path(str(script), run_name="__main__")
+        return 0
     if len(sys.argv) >= 2 and sys.argv[1] in {"--check-phone", "--discover-sources", "--inventory-duo", "--read-source-code"}:
         script = root.parent / "PhoneBridge" / "onboarding.py"
         sys.path.insert(0, str(script.parent))

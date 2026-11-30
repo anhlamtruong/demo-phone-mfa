@@ -73,7 +73,7 @@ def main():
         info.pop("CFBundleURLTypes", None)
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     phone_files = [root / "backend" / name for name in ("onboarding.py", "phone_connection.py", "phone_sources.py",
-                                                       "phone_inventory.py", "duo_lister.py", "duo_reader.py", "phone_log.py")]
+                                                       "phone_inventory.py", "duo_lister.py", "duo_reader.py", "phone_log.py", "managed_authn8.py")]
     for source in phone_files:
         shutil.copyfile(source, resources / "PhoneBridge" / source.name)
     if runtime is not None:

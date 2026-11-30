@@ -1,2 +1,3 @@
-# Runtime used only by the packaged iPhone bridge. No model/browser SDK.
+# Packaged phone bridge and app-owned AuthN8 web session. No model SDK.
 phone-harness==0.3.3
+playwright==1.65.2

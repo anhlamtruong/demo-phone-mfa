@@ -8,6 +8,7 @@ enum FlowEvent: String {
     case transferState
     case authSignInState
     case browserDriver
+    case managedBrowser
 }
 
 final class FlowLog {
@@ -33,9 +34,10 @@ final class FlowLog {
             "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused",
             "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed",
             "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation",
-            "idle", "preparing", "capturing", "importing", "waitingForCode", "awaitingConfirmation", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap"])
+            "idle", "preparing", "capturing", "importing", "waitingForCode", "awaitingConfirmation", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap",
+            "start", "observe", "focus", "clear", "open_import", "observe_import", "import", "open_record", "read_code"])
         if let reason = reason, reasons.contains(reason) { item["reason"] = reason }
-        let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes", "status", "duration_ms", "network_error", "windows", "matches", "process_id", "a11y_activated", "pages", "markers", "menu_clicks"]
+        let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes", "status", "duration_ms", "network_error", "windows", "matches", "process_id", "a11y_activated", "pages", "markers", "menu_clicks", "stage"]
         item["counts"] = counts.filter { allowedCounts.contains($0.key) }
         guard var data = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys]) else { return }
         data.append(10)

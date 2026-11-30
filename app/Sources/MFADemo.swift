@@ -214,6 +214,9 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var testerIdentityVerified = false
     private var browserRun: AuthN8BrowserRun?
     private var signInController: AuthN8SignInController?
+    private var managedDriver: ManagedAuthN8Driver?
+    @Published private(set) var useManagedAuthN8 = false
+    var authn8ModeLabel: String { useManagedAuthN8 ? "App-managed Incognito" : browserMode.label }
 
     var selectedProfile: ChromeProfile? { chromeProfiles.first { $0.id == selectedProfileID } }
     var extensionInstalled: Bool { selectedProfile?.extensionInstalled == true }
@@ -239,7 +242,8 @@ class DemoViewModel: ObservableObject {
 
     var allChecksPass: Bool {
         accessibilityOK && screenRecordingOK && iphoneConnected && phoneMonitor.isReady &&
-        chromeRunning && chromeProfileAccessOK && selectedProfile?.extensionReady(in: browserMode) == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
+        chromeRunning && chromeProfileAccessOK && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified &&
+        (useManagedAuthN8 || (selectedProfile?.extensionReady(in: browserMode) == true && extensionSessionVerified))
     }
 
     var canCheckPhone: Bool {
@@ -285,7 +289,7 @@ class DemoViewModel: ObservableObject {
          browserEnvironment: AuthN8BrowserEnvironment = .live, sourceBrowserEnvironment: SourceBrowserEnvironment = .live,
          chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess(),
          phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient(), phoneMirroring: PhoneMirroringActions = .live,
-         checkpointStore: MigrationCheckpointStore = MigrationCheckpointStore()) {
+         checkpointStore: MigrationCheckpointStore = MigrationCheckpointStore(), managedDestination: Bool = false) {
         if let supplied = provisioningClient {
             self.provisioningClient = supplied
         } else if let endpoint = ProvisioningEndpoint.bundled() {
@@ -294,6 +298,7 @@ class DemoViewModel: ObservableObject {
             self.provisioningClient = nil
         }
         self.enrollmentStore = enrollmentStore
+        self.useManagedAuthN8 = managedDestination
         self.checkpointStore = checkpointStore
         self.browserEnvironment = browserEnvironment
         self.sourceBrowserEnvironment = sourceBrowserEnvironment
@@ -1007,9 +1012,12 @@ class DemoViewModel: ObservableObject {
         }
         do {
             let run = try AuthN8BrowserRun(profileDirectory: profile.directory, mode: browserMode)
-            try browserEnvironment.open(run)
+            if useManagedAuthN8 {
+                guard let resources = Bundle.main.resourceURL else { throw ProvisioningClientError.unavailable }
+                managedDriver = try ManagedAuthN8Driver(run: run, resources: resources)
+            } else { try browserEnvironment.open(run) }
             browserRun = run
-            browserSetupMessage = "AuthN8 opened in " + browserMode.label + " for the selected profile."
+            browserSetupMessage = useManagedAuthN8 ? "AuthN8 uses a fresh private browser session managed by the app." : "AuthN8 opened in " + browserMode.label + " for the selected profile."
             signInState = .waitingForWindow
             startAssignedSignInIfReady()
         } catch {
@@ -1048,8 +1056,9 @@ class DemoViewModel: ObservableObject {
 
     private func startAssignedSignInIfReady() {
         guard signInController == nil, accessibilityOK, chromeProfileAccessOK, selectedProfile != nil, credentialsProvisioned,
-              let run = browserRun, run.profileDirectory == selectedProfileID, let login = assignedLogin,
-              let driver = browserEnvironment.signInDriver() else { return }
+              let run = browserRun, run.profileDirectory == selectedProfileID, let login = assignedLogin else { return }
+        let selectedDriver: AuthN8SignInDriving? = useManagedAuthN8 ? managedDriver : browserEnvironment.signInDriver()
+        guard let driver = selectedDriver else { return }
         let controller = AuthN8SignInController(run: run, login: login,
             driver: driver, clock: clock) { [weak self] completion in
                 guard let self = self else { completion(.failure(.unauthorized)); return nil }
@@ -1082,12 +1091,18 @@ class DemoViewModel: ObservableObject {
 
     func pauseAuthN8SignIn() { signInController?.pause() }
     func selectBrowserMode(_ mode: AuthN8BrowserMode) {
-        guard !isRunning, mode != browserMode else { return }
+        guard !isRunning, mode != browserMode || useManagedAuthN8 else { return }
         cancelAuthN8SignIn()
+        useManagedAuthN8 = false
         browserMode = mode
         browserSetupMessage = mode == .incognito
             ? "Incognito selected. Open AuthN8 to start a new verified session."
             : "Regular-profile fallback selected. Existing cookies may be used; the assigned identity must still be verified. Previous windows remain open."
+    }
+    func selectManagedAuthN8() {
+        guard !isRunning else { return }
+        cancelAuthN8SignIn(); useManagedAuthN8 = true; browserMode = .incognito
+        browserSetupMessage = "AuthN8 will open in a fresh private session managed by the app."
     }
     func resumeAuthN8SignIn() {
         guard chromeProfileAccessOK, selectedProfile != nil, accessibilityOK, credentialsProvisioned else {
@@ -1098,6 +1113,7 @@ class DemoViewModel: ObservableObject {
     }
     func cancelAuthN8SignIn() {
         cancelAuthenticatorTransfer()
+        managedDriver?.close(); managedDriver = nil
         destinationDriverForTransfer = nil
         browserCredentialGeneration = nil
         browserCredentialRequest?.cancel()
@@ -1141,7 +1157,7 @@ class DemoViewModel: ObservableObject {
 // MARK: - Views
 
 struct ContentView: View {
-    @StateObject private var vm = DemoViewModel()
+    @StateObject private var vm = DemoViewModel(managedDestination: true)
 
     var body: some View {
         Group {
@@ -1209,12 +1225,15 @@ struct SetupView: View {
             }
             .padding(.horizontal, 24)
             HStack {
-                Text("AuthN8 mode: " + vm.browserMode.label)
+                Text("AuthN8 mode: " + vm.authn8ModeLabel)
                 Spacer()
                 Button(vm.browserMode == .incognito ? "Use Regular Profile Fallback" : "Use Incognito") {
                     vm.selectBrowserMode(vm.browserMode == .incognito ? .regularProfile : .incognito)
                 }
                 .disabled(vm.isRunning)
+                if !vm.useManagedAuthN8 {
+                    Button("Use App-managed AuthN8") { vm.selectManagedAuthN8() }.disabled(vm.isRunning)
+                }
             }
             .font(.system(size: 11))
             .padding(.horizontal, 24)
@@ -1310,8 +1329,8 @@ struct SetupView: View {
                 ChecklistRow(title: "AuthN8 Login Provisioned", isChecked: vm.credentialsProvisioned)
                 ChecklistRow(title: "Tester Identity Verified", isChecked: vm.testerIdentityVerified)
                 ChecklistRow(
-                    title: "Extension Session Verified",
-                    isChecked: vm.extensionSessionVerified
+                    title: vm.useManagedAuthN8 ? "AuthN8 Web Import Ready" : "Extension Session Verified",
+                    isChecked: vm.useManagedAuthN8 ? vm.testerIdentityVerified : vm.extensionSessionVerified
                 )
             }
             }
