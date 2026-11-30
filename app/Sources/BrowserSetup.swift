@@ -17,7 +17,7 @@ struct ChromeProfile: Identifiable, Equatable {
     }
 }
 
-enum ChromeSetupError: Error { case invalidProfile, invalidConfiguration, chromeMissing }
+enum ChromeSetupError: Error { case invalidProfile, invalidConfiguration, chromeMissing, profileAccessRequired }
 
 struct ChromeProfileCatalog {
     static let extensionID = "ipnfemllapobjfgllefbepfiemhoaial"
@@ -31,7 +31,12 @@ struct ChromeProfileCatalog {
     }
 
     private static func object(at url: URL) throws -> [String: Any] {
-        guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
+        let data: Data
+        do { data = try Data(contentsOf: url) }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError {
+            throw ChromeSetupError.profileAccessRequired
+        }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ChromeSetupError.invalidConfiguration
         }
         return object

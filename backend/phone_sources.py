@@ -1,0 +1,183 @@
+"""Visible iPhone authenticator discovery, injected into phone-harness.
+
+No account names, passcodes, QR payloads or raw screen text leave this module.
+App Library is used instead of Spotlight, which can return web/store results.
+An uncertain OCR result is never treated as an uninstalled application.
+"""
+
+import re
+
+
+SOURCES = (
+    {"id": "duo", "name": "Duo Mobile", "query": "Duo Mobile",
+     "aliases": ("Duo Mobile",)},
+    {"id": "microsoft", "name": "Microsoft Authenticator", "query": "Microsoft Authenticator",
+     "aliases": ("Microsoft Authenticator", "Authenticator"), "absence_query": "Authenticator"},
+    {"id": "google", "name": "Google Authenticator", "query": "Google Authenticator",
+     "aliases": ("Google Authenticator", "Authenticator"), "absence_query": "Authenticator"},
+)
+
+
+def normalized(text):
+    return " ".join(text.casefold().split())
+
+
+def in_band(box, window, low, high):
+    y = (box["y"] - window["y"]) / window["h"]
+    return low < y < high and box.get("confidence", 0) >= 0.8
+
+
+def library_header(boxes, window):
+    header = next((b for b in boxes if in_band(b, window, 0.10, 0.35)
+                   and normalized(b["text"]) in {"app library", "thư viện ứng dụng"}), None)
+    if header:
+        return header
+    # On the tested iPhone layout Vision misses the translucent search title,
+    # while both first-row category captions are clear. This paired geometry
+    # identifies the library, and anchors its search bar. The subsequent query
+    # + Cancel checks still have to prove that tapping opened library search.
+    left = next((b for b in boxes if in_band(b, window, 0.32, 0.50)
+                 and normalized(b["text"]) == "suggestions" and b["x"] < window["x"] + 0.45 * window["w"]), None)
+    right = next((b for b in boxes if in_band(b, window, 0.32, 0.50)
+                  and normalized(b["text"]) == "recently added" and b["x"] > window["x"] + 0.55 * window["w"]), None)
+    if left and right and abs(left["y"] - right["y"]) < window["h"] * 0.03 and 1.6 < window["h"] / window["w"] < 2.8:
+        return {"x": window["x"] + window["w"] / 2,
+                "y": (left["y"] + right["y"]) / 2 - window["h"] * 0.24}
+    return None
+
+
+def search_evidence(boxes, window, spec):
+    """Classify a search only after navigating to the verified App Library."""
+    queries = [b for b in boxes if in_band(b, window, 0.10, 0.24) and
+               normalized(b["text"]) == normalized(spec["query"])]
+    query = min(queries, key=lambda b: b["y"]) if queries else None
+    cancel = query and any(in_band(b, window, 0.10, 0.30) and
+                          abs(b["y"] - query["y"]) < window["h"] * 0.03 and
+                          normalized(b["text"]) in {"cancel", "hủy"} for b in boxes)
+    if not query or not cancel:
+        return "uncertain", None
+    results_top = max(0.22, (query["y"] + query.get("h", 20) / 2 + 16 - window["y"]) / window["h"])
+    aliases = {normalized(a) for a in spec["aliases"]}
+    results = [b for b in boxes if in_band(b, window, results_top, 0.90)
+               and normalized(b["text"]) in aliases]
+    # Explicit OS empty state only; a blank, truncated or low-confidence frame
+    # does not prove absence. A result and an empty-state together conflict.
+    empty = any(in_band(b, window, results_top, 0.90) and normalized(b["text"]) in {
+        "no results", "no results found", "không có kết quả"} for b in boxes)
+    if empty and results:
+        return "uncertain", None
+    if len(results) == 1:
+        return "candidate", results[0]
+    if empty and not results:
+        return "not_installed", None
+    return "uncertain", None
+
+
+def app_identity(boxes, window, source_id):
+    top = {normalized(b["text"]) for b in boxes if in_band(b, window, 0.10, 0.40)}
+    if source_id == "duo":
+        return "duo mobile" in top and any(re.fullmatch(r"accounts\s*\(\d+\)", t) for t in top)
+    if source_id == "google":
+        return "google authenticator" in top or ("google" in top and "authenticator" in top)
+    if source_id == "microsoft":
+        return "microsoft authenticator" in top or ("microsoft" in top and "authenticator" in top)
+    return False
+
+
+def locked_view(boxes, window):
+    labels = {normalized(b["text"]) for b in boxes if in_band(b, window, 0.10, 0.90)}
+    return bool(labels & {"unlock", "unlock authenticator", "app lock", "face id", "touch id",
+                          "mở khóa", "enter passcode"})
+
+
+class PhoneSourceDiscovery:
+    def __init__(self, api):
+        self.api = api
+
+    def call(self, name, *args, **kwargs):
+        return self.api[name](*args, **kwargs)
+
+    def view(self):
+        boxes = self.call("screen")
+        window = self.call("find_window")
+        if not window or window.get("h", 0) <= 0:
+            raise RuntimeError("phone_unavailable")
+        return boxes, window
+
+    def settle(self):
+        self.call("wait_stable", timeout=2, interval=0.25)
+
+    def open_library_search(self):
+        self.call("home")
+        self.settle()
+        for _ in range(9):
+            boxes, window = self.view()
+            header = library_header(boxes, window)
+            if header:
+                self.call("tap", header["x"], header["y"])
+                self.settle()
+                return True
+            self.call("swipe", "left", 0.8)
+            self.settle()
+        return False
+
+    def one(self, spec):
+        if not self.open_library_search():
+            return "needs_tester", "app_library_not_verified"
+        # Focus came from the verified library search bar, not a guessed point.
+        self.call("type_text", spec["query"], keystrokes=True)
+        self.settle()
+        boxes, window = self.view()
+        state, candidate = search_evidence(boxes, window, spec)
+        if state == "not_installed" and spec.get("absence_query"):
+            # Both iOS apps can be labelled simply Authenticator. An exact
+            # publisher-name search with no results does not prove absence.
+            if not self.open_library_search():
+                return "needs_tester", "app_library_not_verified"
+            spec = {**spec, "query": spec["absence_query"]}
+            self.call("type_text", spec["query"], keystrokes=True)
+            self.settle()
+            boxes, window = self.view()
+            state, candidate = search_evidence(boxes, window, spec)
+        if state == "not_installed":
+            # Confirm the same explicit empty state in another stable frame.
+            self.settle()
+            boxes, window = self.view()
+            repeated, _ = search_evidence(boxes, window, spec)
+            return ("not_installed", "app_library_no_results") if repeated == state else ("needs_tester", "search_changed")
+        if state != "candidate":
+            return "needs_tester", "search_result_uncertain"
+        self.call("tap", candidate["x"], candidate["y"])
+        self.settle()
+        boxes, window = self.view()
+        if locked_view(boxes, window):
+            return "locked", "tester_unlock_required"
+        if app_identity(boxes, window, spec["id"]):
+            return "detected", "app_identity_verified"
+        return "needs_tester", "app_identity_not_verified"
+
+    def discover(self):
+        ready = self.call("connection_state")
+        if ready != "ready":
+            return {"phone_state": "unavailable", "sources": [
+                {"id": s["id"], "status": "unavailable", "reason": "phone_not_ready"} for s in SOURCES]}
+        # Preserve the existing connection/hold. Never launch, reconnect, or
+        # silently switch to a cloud phone during discovery.
+        self.call("activate")
+        results = []
+        for spec in SOURCES:
+            if self.call("connection_state") != "ready":
+                results.append({"id": spec["id"], "status": "unavailable", "reason": "phone_not_ready"})
+                continue
+            try:
+                state, reason = self.one(spec)
+            except Exception:
+                # Exceptions can include raw screen text. Emit only our fixed
+                # reason vocabulary, not the exception or subprocess stderr.
+                if self.call("connection_state") != "ready":
+                    state, reason = "unavailable", "phone_not_ready"
+                else:
+                    state, reason = "needs_tester", "phone_observation_failed"
+            results.append({"id": spec["id"], "status": state, "reason": reason})
+        return {"phone_state": "ready" if self.call("connection_state") == "ready" else "unavailable",
+                "sources": results}

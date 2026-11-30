@@ -36,6 +36,7 @@ struct OnboardingViewModelTests {
         precondition(!vm.authn8LoggedIn, "Changing tester/profile must discard the prior auth observation")
         precondition(!vm.extensionInstalled, "Another profile cannot inherit installation evidence")
         precondition(!vm.allChecksPass)
+        precondition(!vm.credentialsProvisioned, "Credentials require a verified assigned provisioning session")
         print("PASS: local extraction, account advance, web-only sign-in, action and cross-profile guards")
     }
 }

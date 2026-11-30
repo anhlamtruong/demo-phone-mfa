@@ -1,0 +1,220 @@
+"""Read-only Secrets Manager broker for assigned, expiring tester sessions.
+
+Deploy behind an authenticated/throttled API front door. Each private download
+invitation authenticates exactly one tester run. Invitations are expiring bearer
+credentials, not public installer configuration and not claimed to be single-use.
+No AWS access keys or AuthN8 API tokens are delivered to the desktop client.
+"""
+
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
+
+
+class ProvisioningError(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def canonical_id(value):
+    if not isinstance(value, str):
+        raise ProvisioningError(400, "invalid_request")
+    try:
+        parsed = str(UUID(value))
+    except ValueError:
+        raise ProvisioningError(400, "invalid_request") from None
+    if parsed != value:
+        raise ProvisioningError(400, "invalid_request")
+    return parsed
+
+
+@dataclass(frozen=True, repr=False)
+class TesterRecord:
+    run_id: str
+    tester_id: str
+    token_hash: str
+    issued_at: int
+    expires_at: int
+    expected_team: str
+    email: str
+    password: str
+    api_token: str
+    otp_account_id: str
+
+    @classmethod
+    def decode(cls, secret):
+        try:
+            value = json.loads(secret)
+            auth = value["authn8"]
+            if type(value["version"]) is not int or value["version"] != 1 or not isinstance(auth, dict):
+                raise ValueError()
+            record = cls(canonical_id(value["run_id"]), canonical_id(value["tester_id"]),
+                value["enrollment_token_sha256"], value["issued_at"], value["expires_at"],
+                value["expected_team"], auth["email"], auth["password"],
+                auth.get("api_token", ""), auth.get("otp_account_id", ""))
+            if not isinstance(record.token_hash, str) or re.fullmatch(r"[a-f0-9]{64}", record.token_hash) is None:
+                raise ValueError()
+            if type(record.issued_at) is not int or type(record.expires_at) is not int:
+                raise ValueError()
+            if not 0 < record.expires_at - record.issued_at <= 86400:
+                raise ValueError()
+            if not isinstance(record.expected_team, str) or not 0 < len(record.expected_team) <= 256:
+                raise ValueError()
+            if not record.expected_team.strip() or any(ord(c) < 32 for c in record.expected_team):
+                raise ValueError()
+            if not isinstance(record.email, str) or "@" not in record.email or any(c.isspace() for c in record.email):
+                raise ValueError()
+            if not isinstance(record.password, str) or not 0 < len(record.password) <= 4096:
+                raise ValueError()
+            if not isinstance(record.api_token, str) or not isinstance(record.otp_account_id, str):
+                raise ValueError()
+            if bool(record.api_token) != bool(record.otp_account_id):
+                raise ValueError()
+            if record.api_token and (not isinstance(record.api_token, str) or
+                    not record.api_token.startswith(("ak_", "pat_")) or
+                    not record.api_token.isascii() or any(c.isspace() or ord(c) < 32 for c in record.api_token) or
+                    not isinstance(record.otp_account_id, str) or
+                    re.fullmatch(r"[A-Za-z0-9_-]{1,128}", record.otp_account_id) is None):
+                raise ValueError()
+            return record
+        except (KeyError, TypeError, ValueError, ProvisioningError):
+            raise ProvisioningError(503, "provisioning_unavailable") from None
+
+
+class SecretValueStore:
+    def __init__(self, client, prefix):
+        if not isinstance(prefix, str) or re.fullmatch(r"[A-Za-z0-9/_+=.@-]{1,256}", prefix) is None:
+            raise ValueError("invalid_secret_prefix")
+        self.client = client
+        self.prefix = prefix.rstrip("/")
+
+    def load(self, run_id):
+        run_id = canonical_id(run_id)
+        try:
+            response = self.client.get_secret_value(SecretId=self.prefix + "/" + run_id, VersionStage="AWSCURRENT")
+        except self.client.exceptions.ResourceNotFoundException:
+            raise ProvisioningError(401, "invalid_session") from None
+        secret = response.get("SecretString")
+        if not isinstance(secret, str) or len(secret) > 16384:
+            raise ProvisioningError(503, "provisioning_unavailable")
+        return TesterRecord.decode(secret)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
+
+
+class AuthN8ReadAPI:
+    def __init__(self, opener=None):
+        self.opener = opener or build_opener(NoRedirect())
+
+    def code(self, record):
+        if not record.api_token or not record.otp_account_id:
+            raise ProvisioningError(503, "otp_not_configured")
+        request = Request("https://api.authn8.com/api/v1/otp/" + record.otp_account_id,
+            headers={"Authorization": "Bearer " + record.api_token, "Accept": "application/json"})
+        try:
+            with self.opener.open(request, timeout=10) as response:
+                if response.status != 200:
+                    raise ValueError()
+                data = response.read(16385)
+                if len(data) > 16384:
+                    raise ValueError()
+            value = json.loads(data)
+            if not isinstance(value, dict) or ("success" in value and value["success"] is not True):
+                raise ValueError()
+            payload = value.get("data", value)
+            if not isinstance(payload, dict):
+                raise ValueError()
+            code = payload.get("code")
+            if not isinstance(code, str) or re.fullmatch(r"[0-9]{6}", code) is None:
+                raise ValueError()
+            if "accountId" in payload and payload["accountId"] != record.otp_account_id:
+                raise ValueError()
+            if "code" in value and value["code"] != code:
+                raise ValueError()
+            return code
+        except (HTTPError, URLError, TimeoutError, ValueError, OSError):
+            # Never return an upstream body, header, URL, password or API token.
+            raise ProvisioningError(503, "authn8_unavailable") from None
+
+
+class Broker:
+    def __init__(self, store, authn8, clock=time.time):
+        self.store = store
+        self.authn8 = authn8
+        self.clock = clock
+
+    def handle(self, event):
+        method = event.get("requestContext", {}).get("http", {}).get("method") or event.get("httpMethod")
+        path = event.get("rawPath") or event.get("path")
+        if method != "POST" or path not in {"/v1/authn8/login-configuration", "/v1/authn8/otp"}:
+            raise ProvisioningError(404, "not_found")
+        headers = event.get("headers")
+        if not isinstance(headers, dict):
+            raise ProvisioningError(401, "invalid_session")
+        values = [v for k, v in headers.items() if isinstance(k, str) and k.lower() == "authorization"]
+        if len(values) != 1 or not isinstance(values[0], str):
+            raise ProvisioningError(401, "invalid_session")
+        match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43,128})", values[0], flags=re.I)
+        if not match:
+            raise ProvisioningError(401, "invalid_session")
+        raw = event.get("body", "")
+        if event.get("isBase64Encoded") or not isinstance(raw, str) or len(raw) > 2048:
+            raise ProvisioningError(400, "invalid_request")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise ProvisioningError(400, "invalid_request") from None
+        if not isinstance(body, dict) or set(body) != {"run_id"}:
+            raise ProvisioningError(400, "invalid_request")
+        run_id = canonical_id(body["run_id"])
+        record = self.store.load(run_id)
+        actual_hash = hashlib.sha256(match.group(1).encode("ascii")).hexdigest()
+        if (record.run_id != run_id or not record.issued_at <= self.clock() < record.expires_at or
+                not hmac.compare_digest(record.token_hash, actual_hash)):
+            raise ProvisioningError(401, "invalid_session")
+        common = {"version": 1, "run_id": record.run_id, "tester_id": record.tester_id,
+                  "expires_at": record.expires_at}
+        if path == "/v1/authn8/login-configuration":
+            return {**common, "expected_team": record.expected_team, "otp_available": bool(record.api_token),
+                    "authn8": {"email": record.email, "password": record.password}}
+        return {**common, "code": self.authn8.code(record)}
+
+
+_runtime = None
+
+
+def runtime_broker():
+    global _runtime
+    if _runtime is None:
+        # Runtime IAM role/default credential chain; never desktop AWS keys.
+        import boto3
+        client = boto3.client("secretsmanager")
+        _runtime = Broker(SecretValueStore(client, os.environ["MFA_SECRET_PREFIX"]), AuthN8ReadAPI())
+    return _runtime
+
+
+def response(status, body):
+    return {"statusCode": status, "headers": {"Content-Type": "application/json", "Cache-Control": "no-store",
+            "Pragma": "no-cache"}, "body": json.dumps(body)}
+
+
+def lambda_handler(event, context):
+    try:
+        return response(200, runtime_broker().handle(event))
+    except ProvisioningError as error:
+        return response(error.status, {"error": error.code})
+    except Exception:
+        # Top-level service boundary: sanitized failure, never event/SDK logs.
+        return response(503, {"error": "provisioning_unavailable"})

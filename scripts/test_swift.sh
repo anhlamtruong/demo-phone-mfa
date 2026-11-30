@@ -12,3 +12,13 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
     -o "$TASK_TEST_BUILD/view-model-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/OnboardingViewModelTests.swift"
 "$TASK_TEST_BUILD/view-model-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics \
+    -o "$TASK_TEST_BUILD/source-discovery-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/SourceDiscoveryTests.swift"
+"$TASK_TEST_BUILD/source-discovery-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -o "$TASK_TEST_BUILD/bootstrap-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/AuthN8BootstrapTests.swift"
+"$TASK_TEST_BUILD/bootstrap-tests"

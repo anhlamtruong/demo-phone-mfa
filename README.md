@@ -2,6 +2,24 @@
 
 Mac app that demos AI-driven browser login with real 2FA from an iPhone.
 
+The expanded onboarding/migration flow is in development. AuthN8 must use
+Incognito for every migration. Tester AuthN8 credentials are assigned through
+server-side provisioning; the tester checklist has no AuthN8 password/token form.
+See [credential provisioning](cloud/provisioning/README.md) for the Secrets Manager
+broker contract and the work still required before live use.
+
+Developer checks:
+
+```bash
+python -m unittest discover -s tests
+bash scripts/test_swift.sh
+```
+
+Source discovery is available as a staged native flow and phone-harness bridge.
+Its live App Library navigation and app-identity adapters are still being verified.
+Do not treat a successful compile, local extraction, or green setup rows as proof
+that a real account has been migrated and accepted by its source service.
+
 ## Quick start
 
 ```bash

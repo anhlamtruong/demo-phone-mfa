@@ -20,6 +20,7 @@ struct MFADemoApp: App {
 
 enum AppScreen {
     case setup
+    case sources
     case migrating
     case complete
 }
@@ -131,6 +132,15 @@ class DemoViewModel: ObservableObject {
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
     @Published var iphoneConnected = false
+    @Published var mirroringOpen = false
+    @Published var sourceResults: [SourceAvailability] = []
+    @Published var sourceScanRunning = false
+    @Published var sourceScanMessage = ""
+    @Published private(set) var credentialsProvisioned = false
+    @Published private(set) var provisioningMessage = "AuthN8 sign-in will be provisioned by your assigned onboarding link."
+    private var sourceProcess: Process?
+    private var sourceGeneration: UUID?
+    private var phoneVerifiedAt: Date?
     @Published var chromeRunning = false
     @Published var chromeProfiles: [ChromeProfile] = []
     @Published var selectedProfileID = "" {
@@ -169,7 +179,11 @@ class DemoViewModel: ObservableObject {
 
     var allChecksPass: Bool {
         accessibilityOK && screenRecordingOK && iphoneConnected &&
-        chromeRunning && selectedProfile?.extensionReady == true && authn8LoggedIn && extensionSessionVerified
+        chromeRunning && selectedProfile?.extensionReady == true && credentialsProvisioned && authn8LoggedIn && extensionSessionVerified
+    }
+
+    var canDiscoverSources: Bool {
+        accessibilityOK && screenRecordingOK && mirroringOpen && !sourceScanRunning
     }
 
     var successCount: Int {
@@ -195,11 +209,17 @@ class DemoViewModel: ObservableObject {
     func refreshChecks() {
         accessibilityOK = PermissionChecker.isAccessibilityGranted()
         screenRecordingOK = PermissionChecker.isScreenRecordingGranted()
-        iphoneConnected = PermissionChecker.isIPhoneMirroringRunning()
+        mirroringOpen = PermissionChecker.isIPhoneMirroringRunning()
+        if !mirroringOpen || phoneVerifiedAt == nil || Date().timeIntervalSince(phoneVerifiedAt!) > 30 {
+            iphoneConnected = false
+        }
         chromeRunning = PermissionChecker.isChromeRunning()
         do {
             chromeProfiles = try ChromeProfileCatalog.load()
             browserSetupMessage = "Select the profile containing your AuthN8 extension."
+        } catch ChromeSetupError.profileAccessRequired {
+            chromeProfiles = []
+            browserSetupMessage = "Grant this app access in macOS before reading Chrome profile settings, then refresh."
         } catch {
             chromeProfiles = []
             browserSetupMessage = "Chrome profile settings could not be read. Open Chrome, then refresh."
@@ -252,6 +272,75 @@ class DemoViewModel: ObservableObject {
         currentStep = "Starting extraction..."
         stopPollingChecks()
         runExtraction()
+    }
+
+    func discoverSources() {
+        guard canDiscoverSources else { return }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("MFADemo")
+        let python = base.appendingPathComponent("venv/bin/python")
+        let script = base.appendingPathComponent("onboarding.py")
+        guard FileManager.default.fileExists(atPath: python.path),
+              FileManager.default.fileExists(atPath: script.path) else {
+            sourceScanMessage = "The source-discovery component is not installed. Update the app first."
+            screen = .sources
+            return
+        }
+        let generation = UUID()
+        let scan = Process()
+        let pipe = Pipe()
+        scan.executableURL = python
+        scan.arguments = ["-u", script.path, "--discover-sources"]
+        scan.environment = ProcessInfo.processInfo.environment.merging([
+            "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"
+        ]) { _, new in new }
+        scan.standardOutput = pipe
+        scan.standardError = FileHandle.nullDevice
+        sourceGeneration = generation
+        sourceProcess = scan
+        sourceScanRunning = true
+        sourceResults = []
+        sourceScanMessage = "Checking the existing phone connection and App Library."
+        screen = .sources
+        do { try scan.run() }
+        catch {
+            sourceProcess = nil
+            sourceScanRunning = false
+            sourceScanMessage = "Could not start source discovery. Check the app installation."
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            scan.waitUntilExit()
+            let report = scan.terminationStatus == 0 ? try? SourceDiscoveryReport.parse(data) : nil
+            DispatchQueue.main.async {
+                guard let self = self, self.sourceGeneration == generation else { return }
+                self.sourceProcess = nil
+                self.sourceScanRunning = false
+                if let report = report {
+                    self.sourceResults = report.sources
+                    self.iphoneConnected = report.phoneReady
+                    self.phoneVerifiedAt = report.phoneReady ? Date() : nil
+                    self.sourceScanMessage = report.phoneReady
+                        ? "App discovery finished. Account inventory is the next step; no accounts have been migrated."
+                        : "Phone is not ready. Lock it and restore Mirroring before checking again."
+                } else {
+                    self.iphoneConnected = false
+                    self.phoneVerifiedAt = nil
+                    self.sourceScanMessage = "Could not verify the phone scan. No app was assumed missing."
+                }
+            }
+        }
+    }
+
+    func cancelSourceScan() {
+        sourceGeneration = nil
+        if sourceProcess?.isRunning == true { sourceProcess?.terminate() }
+        sourceProcess = nil
+        sourceScanRunning = false
+        iphoneConnected = false
+        phoneVerifiedAt = nil
+        sourceScanMessage = "Scan cancelled. Your phone and authenticator accounts were not changed."
     }
 
     func cancelMigration() {
@@ -475,6 +564,8 @@ struct ContentView: View {
             switch vm.screen {
             case .setup:
                 SetupView(vm: vm)
+            case .sources:
+                SourcesView(vm: vm)
             case .migrating:
                 MigrationView(vm: vm)
             case .complete:
@@ -486,6 +577,9 @@ struct ContentView: View {
         .onDisappear { vm.stopPollingChecks() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             vm.refreshChecks()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            vm.cancelSourceScan()
         }
     }
 }
@@ -546,10 +640,16 @@ struct SetupView: View {
                 )
                 ChecklistRow(
                     title: "iPhone Mirroring Open",
-                    isChecked: vm.iphoneConnected,
+                    isChecked: vm.mirroringOpen,
                     autoDetected: true,
                     actionLabel: "Open Mirroring",
                     action: PermissionChecker.openIPhoneMirroring
+                )
+                ChecklistRow(
+                    title: "Phone Connection Verified",
+                    isChecked: vm.iphoneConnected,
+                    actionLabel: "Check Phone",
+                    action: { vm.discoverSources() }
                 )
                 ChecklistRow(
                     title: "Chrome Open",
@@ -576,6 +676,7 @@ struct SetupView: View {
                     actionLabel: "Sign In",
                     action: { vm.openDashboard() }
                 )
+                ChecklistRow(title: "AuthN8 Login Provisioned", isChecked: vm.credentialsProvisioned)
                 ChecklistRow(
                     title: "Extension Session Verified",
                     isChecked: vm.extensionSessionVerified
@@ -585,6 +686,7 @@ struct SetupView: View {
 
             VStack(spacing: 6) {
                 Text(vm.authn8Status)
+                Text(vm.provisioningMessage)
                 Text("Extension sign-in must be checked separately from website sign-in.")
                 if !vm.accessibilityOK || !vm.screenRecordingOK {
                     Text("Already granted access? Quit and reopen MFA Demo if a permission stays red.")
@@ -601,9 +703,9 @@ struct SetupView: View {
 
             Spacer()
 
-            Button(action: { vm.startMigration() }) {
+            Button(action: { vm.discoverSources() }) {
                 HStack {
-                    Text("Start Migration")
+                    Text("Discover Authenticators")
                         .fontWeight(.semibold)
                     Image(systemName: "arrow.right")
                 }
@@ -612,7 +714,7 @@ struct SetupView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(!vm.allChecksPass)
+            .disabled(!vm.canDiscoverSources)
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
