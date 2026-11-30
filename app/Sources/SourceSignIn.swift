@@ -121,7 +121,7 @@ enum SourceSignInPage: Equatable {
 }
 
 enum SourceSignInState: Equatable {
-    case opening, waiting, entering(SourceFormKind), waitingForResult, readingPhone, checkingIdentity, readyForMFA
+    case opening, waiting, entering(SourceFormKind), waitingForResult, readingPhone, readingAuthN8, checkingIdentity, readyForMFA
     case paused(SourceSignInIssue), stopped(SourceSignInIssue), cancelled
     var message: String {
         switch self {
@@ -130,6 +130,7 @@ enum SourceSignInState: Equatable {
         case .entering: return "Entering the assigned sign-in details…"
         case .waitingForResult: return "Waiting for the service's response…"
         case .readingPhone: return "Reading a fresh code from the matching phone account…"
+        case .readingAuthN8: return "Reading a fresh code from the imported AuthN8 authenticator…"
         case .checkingIdentity: return "Verifying the signed-in account…"
         case .readyForMFA: return "Signed-in identity verified. Security page opened; authenticator setup is next."
         case .paused(let issue), .stopped(let issue): return issue.message
@@ -169,6 +170,7 @@ final class SourceSignInController {
     private let expiresAt: Date
     private let driver: SourceSignInDriving
     private let readPhone: ReadPhone
+    private let usesImportedAuthenticator: Bool
     private let clock: () -> Date
     private let worker: DispatchQueue
     private let gate = AuthN8SignInGate()
@@ -183,14 +185,17 @@ final class SourceSignInController {
     private var waitingSince: Date?
     private var navigationAt: Date?
     private(set) var state: SourceSignInState = .opening
+    private(set) var submittedTOTP = false
     var onUpdate: ((SourceSignInState) -> Void)?
 
     init(run: SourceBrowserRun, credentials: SourceCredentials, expiresAt: Date, driver: SourceSignInDriving,
-         clock: @escaping () -> Date = Date.init, worker: DispatchQueue = DispatchQueue(label: "com.demo.mfa.source-signin"), readPhone: @escaping ReadPhone) throws {
+         clock: @escaping () -> Date = Date.init, worker: DispatchQueue = DispatchQueue(label: "com.demo.mfa.source-signin"),
+         usesImportedAuthenticator: Bool = false, readPhone: @escaping ReadPhone) throws {
         try credentials.validate()
         self.run = run; self.credentials = credentials; self.expectedIdentity = credentials.identity
         self.totpAccount = credentials.totpAccount ?? credentials.username
         self.expiresAt = expiresAt; self.driver = driver; self.readPhone = readPhone; self.clock = clock; self.worker = worker
+        self.usesImportedAuthenticator = usesImportedAuthenticator
     }
     deinit { gate.set(false); phoneRequest?.cancel() }
     private func update(_ value: SourceSignInState) {
@@ -202,6 +207,7 @@ final class SourceSignInController {
             case .entering(let kind): reason = kind.rawValue
             case .waitingForResult: reason = "waitingForResult"
             case .readingPhone: reason = "readingPhone"
+            case .readingAuthN8: reason = "readingAuthN8"
             case .checkingIdentity: reason = "checkingIdentity"
             case .readyForMFA: reason = "readyForMFA"
             case .paused(let issue), .stopped(let issue): reason = issue.rawValue
@@ -257,7 +263,10 @@ final class SourceSignInController {
                 guard let self = self, self.generation == stamp, self.gate.allowed else { return }
                 self.inFlight = false
                 if !success { self.pause(.actionUncertain) }
-                else { self.update(.waitingForResult) }
+                else {
+                    if case .form(.totp, _) = expected { self.submittedTOTP = true }
+                    self.update(.waitingForResult)
+                }
             }
         }
     }
@@ -279,7 +288,7 @@ final class SourceSignInController {
                 return
             }
             if kind == .totp {
-                update(.readingPhone)
+                update(usesImportedAuthenticator ? .readingAuthN8 : .readingPhone)
                 let stamp = generation
                 phoneRequest = readPhone(run.service, totpAccount) { [weak self] result in
                     DispatchQueue.main.async {

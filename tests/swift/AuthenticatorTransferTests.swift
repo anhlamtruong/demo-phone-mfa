@@ -1,5 +1,25 @@
 import Foundation
 
+private final class ImportedCodeDriver: AuthN8ImportDriving {
+    var identityMatches = true
+    var identityReads = 0, recordOpens = 0, imports = 0
+    var values = ["123456", "654321", "654321"]
+    func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { .waiting }
+    func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
+    func submitOTP(_ code: AuthN8OneTimeCode, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
+    func clearTransientPassword(run: AuthN8BrowserRun) {}
+    func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool {
+        identityReads += 1; return allowed() && identityMatches
+    }
+    func openImport(run: AuthN8BrowserRun, expectedTeam: String, allowed: () -> Bool) -> Bool { imports += 1; return false }
+    func observeImport(run: AuthN8BrowserRun, name: String, expectedTeam: String) -> DestinationTransferObservation { .unavailable }
+    func submitImport(run: AuthN8BrowserRun, name: String, material: AuthenticatorMaterial, expectedTeam: String, allowed: () -> Bool) -> Bool { imports += 1; return false }
+    func openImportedRecord(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> Bool { recordOpens += 1; return allowed() }
+    func readImportedCode(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> String? {
+        allowed() && !values.isEmpty ? values.removeFirst() : nil
+    }
+}
+
 @main struct AuthenticatorTransferTests {
     static func main() throws {
         let publicURI = "otpauth://totp/GitHub:fixture?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub&digits=6&period=30"
@@ -26,6 +46,34 @@ import Foundation
         precondition(!TransferAcceptanceGate.canVerify(observedAt: nil, expiresAt: now.addingTimeInterval(15), acceptedAt: now))
         precondition(!TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(-1), acceptedAt: now))
         precondition(TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(15), acceptedAt: now.addingTimeInterval(2)))
+        try verifyExistingImport()
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
+    }
+
+    static func verifyExistingImport() throws {
+        let assignment = UUID(), operation = UUID()
+        let login = ProvisionedAuthN8Login(version: 1, run_id: assignment, tester_id: UUID(),
+            expires_at: Date().addingTimeInterval(600).timeIntervalSince1970, expected_team: "Fixture team", otp_available: false,
+            authn8: AuthN8AssignedCredentials(email: "fixture@example.invalid", password: "public-password"))
+        let enrollment = StoredEnrollment(invitation: OnboardingInvitation(runID: assignment, token: String(repeating: "a", count: 43)), login: login)
+        let receipt = TransferReceipt(assignment: assignment, service: .github, identityDigest: TransferReceiptStore.digest("fixture"),
+            operation: operation, name: TransferReceiptStore.name(service: .github, operation: operation), stage: "imported")
+        let run = try AuthN8BrowserRun(profileDirectory: "Default")
+        for matches in [true, false] {
+            let driver = ImportedCodeDriver(); driver.identityMatches = matches
+            let request = ImportedAuthenticatorCodeRequest(driver: driver)
+            var result: Result<SourcePhoneCode, PhoneBridgeFailure>?
+            request.start(run: run, receipt: receipt, enrollment: enrollment) { result = $0 }
+            let deadline = Date().addingTimeInterval(3)
+            while result == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            precondition(result != nil && driver.imports == 0)
+            if matches {
+                guard case .success(let code) = result else { preconditionFailure("No fresh AuthN8 code") }
+                precondition(code.value == "654321" && driver.identityReads == 2 && driver.recordOpens == 1)
+            } else {
+                guard case .failure = result else { preconditionFailure("Used another member's record") }
+                precondition(driver.recordOpens == 0)
+            }
+        }
     }
 }

@@ -29,7 +29,7 @@ final class FlowLog {
         if let run = run { item["run_id"] = run.uuidString.lowercased() }
         // Callers supply fixed reason labels only. Never accept free-form errors,
         // URLs, form contents, usernames, passwords or OTPs in this interface.
-        let reasons = Set(["opening", "waiting", "username", "password", "primary", "totp", "waitingForResult", "readingPhone",
+        let reasons = Set(["opening", "waiting", "username", "password", "primary", "totp", "waitingForResult", "readingPhone", "readingAuthN8", "paused",
             "checkingIdentity", "readyForMFA", "cancelled", "notVisible", "contextChanged", "humanCheck", "unsupportedStep",
             "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused",
             "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed",

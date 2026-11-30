@@ -40,6 +40,8 @@ struct SourceSignInTests {
         try credentialIntake()
         viewModelEntry()
         try completeSignIn()
+        try completeSignIn(imported: true)
+        try sessionWithoutCodeDoesNotProveImport()
         try cancellationAndContext()
         try expiryAndWrongIdentity()
         print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
@@ -79,7 +81,7 @@ struct SourceSignInTests {
         precondition(run.startURL.fragment == run.marker && run.mode == .regularProfile)
         do { _ = try SourceBrowserRun(service: .github, profileDirectory: "../private"); preconditionFailure() } catch {}
     }
-    static func completeSignIn() throws {
+    static func completeSignIn(imported: Bool = false) throws {
         let driver = Driver(), context = UUID(), request = Request()
         var phoneCalls = 0
         var reply: ((Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void)?
@@ -87,7 +89,7 @@ struct SourceSignInTests {
         let now = Date()
         let controller = try SourceSignInController(run: run,
             credentials: SourceCredentials(username: "fixture@example.invalid", password: "public-fixture-password", identity: "fixture@example.invalid"),
-            expiresAt: now.addingTimeInterval(600), driver: driver) { service, account, completion in
+            expiresAt: now.addingTimeInterval(600), driver: driver, usesImportedAuthenticator: imported) { service, account, completion in
                 precondition(service == .google && account == "fixture@example.invalid")
                 phoneCalls += 1; reply = completion; return request
             }
@@ -99,6 +101,8 @@ struct SourceSignInTests {
         eventually { driver.submissions.count == 2 }; pump()
         driver.page = .form(.totp, context: context); controller.tick()
         eventually { phoneCalls == 1 }
+        precondition(controller.state == (imported ? .readingAuthN8 : .readingPhone))
+        precondition(!controller.submittedTOTP)
         reply?(.success(SourcePhoneCode(value: "123456", expiresAt: Date().addingTimeInterval(20))))
         eventually { driver.submissions.count == 3 }; pump()
         driver.page = .sessionPresent; controller.tick()
@@ -108,7 +112,7 @@ struct SourceSignInTests {
         precondition(driver.destinations[1] == run.service.mfaURL)
         driver.page = .mfaSettings; controller.tick()
         eventually { controller.state == .readyForMFA }
-        precondition(phoneCalls == 1)
+        precondition(phoneCalls == 1 && controller.submittedTOTP)
     }
     static func cancellationAndContext() throws {
         for cancelled in [true, false] {
@@ -124,9 +128,25 @@ struct SourceSignInTests {
             reply?(.success(SourcePhoneCode(value: "123456", expiresAt: Date().addingTimeInterval(20))))
             pump(); pump()
             precondition(driver.submissions.isEmpty)
+            precondition(!controller.submittedTOTP)
             if cancelled { precondition(controller.state == .cancelled) }
             else { eventually { controller.state == .paused(.actionUncertain) } }
         }
+    }
+    static func sessionWithoutCodeDoesNotProveImport() throws {
+        let driver = Driver()
+        let controller = try SourceSignInController(run: SourceBrowserRun(service: .github, profileDirectory: "Default", mode: .incognito),
+            credentials: SourceCredentials(username: "fixture", password: "public-password", identity: "fixture"),
+            expiresAt: Date().addingTimeInterval(600), driver: driver, usesImportedAuthenticator: true) { _, _, _ in
+                preconditionFailure("A session without a challenge should not read an OTP")
+            }
+        driver.page = .sessionPresent; controller.tick()
+        eventually { driver.destinations.count == 1 }; pump()
+        driver.page = .identity(matches: true); controller.tick()
+        eventually { driver.destinations.count == 2 }; pump()
+        driver.page = .mfaSettings; controller.tick()
+        eventually { controller.state == .readyForMFA }
+        precondition(!controller.submittedTOTP)
     }
     static func expiryAndWrongIdentity() throws {
         let driver = Driver()

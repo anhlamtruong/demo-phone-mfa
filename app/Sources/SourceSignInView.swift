@@ -31,7 +31,15 @@ struct SourceSignInView: View {
                     Spacer()
                     Button("Start \(item.name)") { vm.beginSourceSignIn(item) }
                         .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                    if vm.hasImportedAuthenticator(item) {
+                        Button("Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
+                            .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                    }
                 }.padding(10).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            if SourceService.allCases.contains(where: vm.hasImportedAuthenticator) {
+                Text("After confirming the change at the service, choose Verify imported MFA. The app checks a fresh AuthN8 code in a new private sign-in.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             DisclosureGroup("Enter a service login") {
                 Picker("Service", selection: $entry.service) {

@@ -710,7 +710,27 @@ class DemoViewModel: ObservableObject {
         } catch { sourceLoginMessage = "Enter the service username and password first." }
     }
 
-    func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false) {
+    func hasImportedAuthenticator(_ service: SourceService) -> Bool {
+        guard let enrollment = enrollment, let credentials = sourceLogins[service],
+              let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
+                  service: service, identity: credentials.identity) else { return false }
+        return saved.stage == "imported" || saved.stage == "verified"
+    }
+
+    func verifyImportedAuthenticator(_ service: SourceService) {
+        guard testerIdentityVerified, managedDriver != nil, let enrollment = enrollment,
+              let credentials = sourceLogins[service],
+              let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
+                  service: service, identity: credentials.identity),
+              saved.stage == "imported" || saved.stage == "verified" else {
+            sourceLoginMessage = "Sign in to the assigned AuthN8 account and load this service's login before verifying its existing import."
+            return
+        }
+        beginSourceSignIn(service, managed: true, verification: saved)
+    }
+
+    func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false,
+                           verification: TransferReceipt? = nil) {
         let useManaged = managed || (managedSourceActive && activeSourceService == service)
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
         guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service] else {
@@ -726,11 +746,23 @@ class DemoViewModel: ObservableObject {
                 managedDriver?.resumeActions(); signInController?.finishForImport()
                 sourceLoginMessage = "Using an app-managed " + service.name + " session because the existing window could not be controlled."
             }
+            if verification != nil {
+                sourceLoginMessage = "Verifying the existing AuthN8 authenticator with a fresh private sign-in. No MFA settings will be changed."
+            }
             FlowLog.shared.record(.sourceStart, service: service, run: run.id)
             let controller = try SourceSignInController(run: run, credentials: credentials,
-                expiresAt: Date(timeIntervalSince1970: min(enrollment?.expiresAt ?? .greatestFiniteMagnitude, clock().addingTimeInterval(3600).timeIntervalSince1970)), driver: driver, clock: clock) { [weak self] requestedService, account, completion in
+                expiresAt: Date(timeIntervalSince1970: min(enrollment?.expiresAt ?? .greatestFiniteMagnitude, clock().addingTimeInterval(3600).timeIntervalSince1970)), driver: driver, clock: clock,
+                usesImportedAuthenticator: verification != nil) { [weak self] requestedService, account, completion in
                     guard let self = self, self.accessibilityOK, self.screenRecordingOK else {
                         completion(.failure(.componentUnavailable)); return nil
+                    }
+                    if let verification = verification {
+                        guard verification.service == requestedService, self.testerIdentityVerified,
+                              let destination = self.destinationDriverForTransfer, let destinationRun = self.browserRun,
+                              let enrollment = self.enrollment else { completion(.failure(.invalidResponse)); return nil }
+                        let request = ImportedAuthenticatorCodeRequest(driver: destination)
+                        request.start(run: destinationRun, receipt: verification, enrollment: enrollment, completion: completion)
+                        return request
                     }
                     return self.phoneBridge.sourceCode(service: requestedService, account: account, completion: completion)
                 }
@@ -738,6 +770,23 @@ class DemoViewModel: ObservableObject {
                 guard let self = self, let controller = controller, self.sourceSignInController === controller else { return }
                 self.sourceLoginState = state
                 self.sourceLoginStates[service] = state
+                if state == .readyForMFA, var saved = verification {
+                    guard controller.submittedTOTP else {
+                        self.sourceLoginMessage = "The account signed in without requesting the imported AuthN8 code. Its new authenticator has not been verified."
+                        return
+                    }
+                    do {
+                        saved.stage = "verified"
+                        try TransferReceiptStore().save(saved, identity: credentials.identity)
+                        self.transferState = .verified
+                        self.transferMessage = "A fresh private sign-in accepted the imported AuthN8 code and verified the assigned service account."
+                        self.sourceLoginMessage = self.transferMessage
+                        FlowLog.shared.record(.transferState, service: service, run: controller.run.id, reason: "verified")
+                    } catch {
+                        self.sourceLoginMessage = "The service accepted the AuthN8 code, but the saved receipt could not be updated."
+                    }
+                    return
+                }
                 if state == .readyForMFA && transferAfterSignIn { DispatchQueue.main.async { self.prepareAuthenticatorTransfer() } }
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
