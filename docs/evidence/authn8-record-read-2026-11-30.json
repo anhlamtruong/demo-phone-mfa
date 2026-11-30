@@ -1,0 +1,23 @@
+{
+  "checked_on": "2026-11-30",
+  "source_commit": "10a6724",
+  "python_tests_passed": 166,
+  "native_app_changed": false,
+  "live_metadata_read": {
+    "expected_business_matched": true,
+    "scoped_group_count": 1,
+    "visible_record_count": 0,
+    "otp_requested": false,
+    "mutations": false
+  },
+  "fixed": [
+    "Removed name-substring import success from legacy QR path",
+    "Added fixed-origin, no-redirect, uncached metadata reader",
+    "Require exact destination UUID, label and issuer domain with stable business/scope context"
+  ],
+  "limitations": [
+    "Record accessibility is not individual ownership or creation evidence",
+    "Read component is not yet connected to a protected broker route or native verification workflow",
+    "Real import, fresh-code service acceptance and two-Mac isolation remain unverified"
+  ]
+}
