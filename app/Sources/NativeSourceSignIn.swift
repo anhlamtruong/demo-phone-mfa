@@ -255,11 +255,18 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         return clickCenter(submit)
     }
     private func clickCenter(_ node: AXUIElement) -> Bool {
+        guard boundFront(), let window = boundWindow else { return false }
+        _ = AXUIElementPerformAction(node, kAXScrollToVisibleAction as CFString)
         guard let rp = value(node, kAXPositionAttribute), CFGetTypeID(rp) == AXValueGetTypeID(),
-              let rs = value(node, kAXSizeAttribute), CFGetTypeID(rs) == AXValueGetTypeID() else { return false }
-        var p = CGPoint.zero, s = CGSize.zero
-        guard AXValueGetValue(rp as! AXValue, .cgPoint, &p), AXValueGetValue(rs as! AXValue, .cgSize, &s), s.width > 0, s.height > 0 else { return false }
+              let rs = value(node, kAXSizeAttribute), CFGetTypeID(rs) == AXValueGetTypeID(),
+              let wp = value(window, kAXPositionAttribute), CFGetTypeID(wp) == AXValueGetTypeID(),
+              let ws = value(window, kAXSizeAttribute), CFGetTypeID(ws) == AXValueGetTypeID() else { return false }
+        var p = CGPoint.zero, s = CGSize.zero, origin = CGPoint.zero, size = CGSize.zero
+        guard AXValueGetValue(rp as! AXValue, .cgPoint, &p), AXValueGetValue(rs as! AXValue, .cgSize, &s),
+              AXValueGetValue(wp as! AXValue, .cgPoint, &origin), AXValueGetValue(ws as! AXValue, .cgSize, &size),
+              s.width > 0, s.height > 0 else { return false }
         let point = CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
+        guard CGRect(origin: origin, size: size).contains(point), boundFront() else { return false }
         guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); return true
@@ -333,6 +340,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard materials.count == 1 else { return .waiting }
         capturedSetup = true
         return .material(materials[0])
+    }
+    func confirmationContains(code: String, run: SourceBrowserRun) -> Bool {
+        guard capturedSetup, let content = setupContent(run: run), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil else { return false }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && enabled($0) }
+        let matches = fields.filter { text($0, kAXValueAttribute).filter { !$0.isWhitespace } == code }
+        return matches.count == 1
     }
     private func captureBoundWindow() -> CGImage? {
         guard #available(macOS 14.0, *), let window = boundWindow, boundFront(),

@@ -158,6 +158,7 @@ final class AuthN8SignInController {
     private var identityRequested = false
     private var identityNavigationAllowed = false
     private var identityRequestedAt: Date?
+    private var windowWaitingSince: Date?
     private(set) var state: AuthN8SignInState = .waitingForWindow
     var onUpdate: ((AuthN8SignInState) -> Void)?
 
@@ -178,6 +179,20 @@ final class AuthN8SignInController {
     deinit { gate.set(false); otpRequest?.cancel() }
 
     private func update(_ state: AuthN8SignInState) {
+        if self.state != state {
+            let reason: String
+            switch state {
+            case .idle: reason = "idle"
+            case .waitingForWindow, .waitingForForm, .waitingForPasswordResult, .waitingForOTPResult: reason = "waiting"
+            case .submittingPassword: reason = "primary"
+            case .requestingOTP, .submittingOTP: reason = "totp"
+            case .openingIdentityProfile, .waitingForIdentity: reason = "checkingIdentity"
+            case .identityVerified: reason = "identityVerified"
+            case .paused, .stopped: reason = "failed"
+            case .cancelled: reason = "cancelled"
+            }
+            FlowLog.shared.record(.authSignInState, run: run.id, reason: reason)
+        }
         self.state = state
         onUpdate?(state)
     }
@@ -201,6 +216,7 @@ final class AuthN8SignInController {
         guard clock().timeIntervalSince1970 < expiresAt else { stop(.expired); return }
         gate.set(true)
         waitingSince = nil
+        windowWaitingSince = nil
         update(.waitingForWindow)
         tick()
     }
@@ -229,6 +245,10 @@ final class AuthN8SignInController {
         }
     }
     private func handle(_ page: AuthN8SignInPage) {
+        if page == .waiting {
+            if windowWaitingSince == nil { windowWaitingSince = clock() }
+            if clock().timeIntervalSince(windowWaitingSince!) > 30 { stop(.notVisible); return }
+        } else { windowWaitingSince = nil }
         switch page {
         case .waiting:
             waitingSince = nil

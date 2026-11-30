@@ -22,6 +22,10 @@ import Foundation
         let unrelated = try store.load(assignment: UUID(), service: .github, identity: identity)
         precondition(restored?.stage == "imported")
         precondition(unrelated == nil)
+        let now = Date()
+        precondition(!TransferAcceptanceGate.canVerify(observedAt: nil, expiresAt: now.addingTimeInterval(15), acceptedAt: now))
+        precondition(!TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(-1), acceptedAt: now))
+        precondition(TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(15), acceptedAt: now.addingTimeInterval(2)))
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
     }
 }

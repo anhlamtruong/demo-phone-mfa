@@ -113,7 +113,7 @@ struct BrowserSetupTests {
         let dashboard = URL(string: "https://authn8.com/dashboard#" + run.marker)!
         check(run.launchArguments[0] == "--profile-directory=Profile 22", "Bind requested profile")
         check(run.launchArguments.contains("--incognito"), "Request actual Chrome Incognito")
-        check(run.launchArguments.count == 4 && run.launchArguments.last == "about:blank#" + run.marker,
+        check(run.launchArguments.count == 4 && run.launchArguments.last == "https://authn8.com/robots.txt#" + run.marker,
               "Bind a fresh window before authentication redirects; no debug port or disabled protections")
         let regular = try AuthN8BrowserRun(profileDirectory: "Profile 22", mode: .regularProfile)
         let regularDashboard = URL(string: "https://authn8.com/dashboard#" + regular.marker)!

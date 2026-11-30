@@ -220,16 +220,21 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     private func bindLaunchWindow(run: AuthN8BrowserRun) -> Bool {
         guard window == nil, AXIsProcessTrusted() else { return false }
         let windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        FlowLog.shared.record(.browserObservation, run: run.id, reason: "bootstrap", counts: ["windows": windows.count])
         for candidate in windows {
             let native = nodes(candidate, webContent: false)
             let fields = native.filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
             let pages = native.filter { role($0) == "AXWebArea" }
-            guard fields.count == 1, pages.count == 1,
-                  text(fields[0], kAXValueAttribute) == "about:blank#" + run.marker,
-                  let page = pageURL(pages[0]), page.scheme == "about", page.path == "blank" else { continue }
+            guard fields.count == 1, pages.count == 1, let page = pageURL(pages[0]),
+                  AuthN8SignInURLPolicy.trustedOrigin(page), page.path == "/robots.txt" else { continue }
+            let rawAddress = text(fields[0], kAXValueAttribute)
+            guard let address = URL(string: rawAddress.contains("://") ? rawAddress : "https://" + rawAddress),
+                  AuthN8SignInURLPolicy.trustedOrigin(address), address.path == "/robots.txt",
+                  address.fragment == run.marker, page.fragment == nil || page.fragment == run.marker else { continue }
             let selected = native.filter { [kAXRadioButtonRole, "AXTab"].contains(role($0)) &&
                 ((value($0, kAXValueAttribute) as? Bool) == true || (value($0, kAXSelectedAttribute) as? Bool) == true) }
             guard selected.count == 1 else { continue }
+            FlowLog.shared.record(.browserObservation, run: run.id, reason: "bootstrap", counts: ["matches": 1])
             window = candidate; tab = selected[0]; context = UUID()
             guard focus(run: run, allowed: { true }) else { window = nil; tab = nil; return false }
             func sameWindow() -> Bool { same(element(application, kAXFocusedWindowAttribute), candidate) }
@@ -267,12 +272,20 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
         return true
     }
     private func clickCenter(_ node: AXUIElement) -> Bool {
+        guard let window = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              same(element(application, kAXFocusedWindowAttribute), window) else { return false }
+        _ = AXUIElementPerformAction(node, kAXScrollToVisibleAction as CFString)
         guard let rawPoint = value(node, kAXPositionAttribute), CFGetTypeID(rawPoint) == AXValueGetTypeID(),
-              let rawSize = value(node, kAXSizeAttribute), CFGetTypeID(rawSize) == AXValueGetTypeID() else { return false }
-        var point = CGPoint.zero, size = CGSize.zero
+              let rawSize = value(node, kAXSizeAttribute), CFGetTypeID(rawSize) == AXValueGetTypeID(),
+              let wp = value(window, kAXPositionAttribute), CFGetTypeID(wp) == AXValueGetTypeID(),
+              let ws = value(window, kAXSizeAttribute), CFGetTypeID(ws) == AXValueGetTypeID() else { return false }
+        var point = CGPoint.zero, size = CGSize.zero, origin = CGPoint.zero, windowSize = CGSize.zero
         guard AXValueGetValue(rawPoint as! AXValue, .cgPoint, &point),
-              AXValueGetValue(rawSize as! AXValue, .cgSize, &size), size.width > 0, size.height > 0 else { return false }
+              AXValueGetValue(rawSize as! AXValue, .cgSize, &size),
+              AXValueGetValue(wp as! AXValue, .cgPoint, &origin), AXValueGetValue(ws as! AXValue, .cgSize, &windowSize),
+              size.width > 0, size.height > 0 else { return false }
         let center = CGPoint(x: point.x + size.width / 2, y: point.y + size.height / 2)
+        guard CGRect(origin: origin, size: windowSize).contains(center) else { return false }
         guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) else { return false }
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
@@ -431,7 +444,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
                 if reveal.count == 1, allowed() { _ = clickCenter(reveal[0]); Thread.sleep(forTimeInterval: 0.1) }
                 guard allowed(), transferContent(expectedTeam: expectedTeam) != nil else { return nil }
                 let values = Set(nodes(candidate, webContent: true, limit: 250).filter { role($0) == kAXStaticTextRole }.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
-                    .map { $0.replacingOccurrences(of: " ", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .map { String($0.filter { !$0.isWhitespace }) }
                     .filter { $0.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil })
                 return values.count == 1 ? values.first : nil
             }
