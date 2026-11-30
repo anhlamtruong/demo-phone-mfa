@@ -136,7 +136,7 @@ class DemoViewModel: ObservableObject {
     private var pendingTransfer = false
     @Published var transferState: TransferState = .idle
     @Published var transferMessage = ""
-    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .waitingForCode, .needsTester].contains(transferState) }
+    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .waitingForCode, .fillingConfirmation, .needsTester].contains(transferState) }
     private let sourceBrowserEnvironment: SourceBrowserEnvironment
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false

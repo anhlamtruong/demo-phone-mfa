@@ -13,7 +13,7 @@ struct SourceSignInView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Sign in to your services").font(.system(size: 25, weight: .bold))
-            Text("The app uses your supplied login, reads a phone code only when requested, and verifies the signed-in account before opening security settings.")
+            Text("Start a service transfer. The app signs in, prepares the authenticator in AuthN8, and fills the verification code. Confirm the final change at the service.")
                 .foregroundStyle(.secondary)
             Button("Use supplied service logins") { vm.loadSourceLogins() }
                 .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
@@ -29,7 +29,7 @@ struct SourceSignInView: View {
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Start \(item.name)") { vm.beginSourceSignIn(item) }
+                    Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true) }
                         .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
                     if vm.hasImportedAuthenticator(item) {
                         Button("Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
@@ -75,7 +75,7 @@ struct SourceSignInView: View {
                 }
                 if vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .readyToConfirm {
                     HStack {
-                        if vm.transferState != .awaitingOriginalWindow { Button("Fill AuthN8 code") { vm.fillTransferCode() } }
+                        if vm.transferState == .awaitingConfirmation { Button("Retry automatic fill") { vm.fillTransferCode() } }
                         Button("Copy fresh AuthN8 code") { vm.copyTransferCode() }
                         Button("Refresh code") { vm.refreshTransferCode() }
                         if vm.transferState != .awaitingOriginalWindow { Button("Check service result") { vm.checkTransferResult() } }

@@ -3,6 +3,7 @@ import Foundation
 private final class ImportedCodeDriver: AuthN8ImportDriving {
     var identityMatches = true
     var identityReads = 0, recordOpens = 0, imports = 0
+    var allowsImport = false, created = false
     var values = ["123456", "654321", "654321"]
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { .waiting }
     func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
@@ -11,12 +12,29 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool {
         identityReads += 1; return allowed() && identityMatches
     }
-    func openImport(run: AuthN8BrowserRun, expectedTeam: String, allowed: () -> Bool) -> Bool { imports += 1; return false }
-    func observeImport(run: AuthN8BrowserRun, name: String, expectedTeam: String) -> DestinationTransferObservation { .unavailable }
-    func submitImport(run: AuthN8BrowserRun, name: String, material: AuthenticatorMaterial, expectedTeam: String, allowed: () -> Bool) -> Bool { imports += 1; return false }
+    func openImport(run: AuthN8BrowserRun, expectedTeam: String, allowed: () -> Bool) -> Bool { imports += 1; return allowsImport && allowed() }
+    func observeImport(run: AuthN8BrowserRun, name: String, expectedTeam: String) -> DestinationTransferObservation { allowsImport ? (created ? .created : .form) : .unavailable }
+    func submitImport(run: AuthN8BrowserRun, name: String, material: AuthenticatorMaterial, expectedTeam: String, allowed: () -> Bool) -> Bool { imports += 1; created = allowsImport && allowed(); return created }
     func openImportedRecord(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> Bool { recordOpens += 1; return allowed() }
     func readImportedCode(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> String? {
         allowed() && !values.isEmpty ? values.removeFirst() : nil
+    }
+}
+private final class AutoFillSource: SourceEnrollmentDriving {
+    let material: AuthenticatorMaterial
+    var fills = 0, accepted = false
+    var filledCode: String?
+    init(material: AuthenticatorMaterial) { self.material = material }
+    func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { .mfaSettings }
+    func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool { preconditionFailure("Unexpected sign-in submission") }
+    func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
+    func clearTransientPassword(run: SourceBrowserRun) {}
+    func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
+    func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation { accepted ? .accepted : .material(material) }
+    func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
+    func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { filledCode == code }
+    func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }; fills += 1; filledCode = code; return true
     }
 }
 private final class RecordAPI: AuthN8RecordCodeReading {
@@ -66,7 +84,39 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         precondition(!TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(-1), acceptedAt: now))
         precondition(TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(15), acceptedAt: now.addingTimeInterval(2)))
         try verifyExistingImport()
+        try automaticFill(material)
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
+    }
+    static func automaticFill(_ material: AuthenticatorMaterial) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assignment = UUID()
+        let login = ProvisionedAuthN8Login(version: 1, run_id: assignment, tester_id: UUID(),
+            expires_at: Date().addingTimeInterval(600).timeIntervalSince1970, expected_team: "Fixture team", otp_available: false,
+            authn8: AuthN8AssignedCredentials(email: "fixture@example.invalid", password: "public-password"))
+        let enrollment = StoredEnrollment(invitation: OnboardingInvitation(runID: assignment, token: String(repeating: "a", count: 43)), login: login)
+        let source = AutoFillSource(material: material), destination = ImportedCodeDriver()
+        destination.allowsImport = true
+        let store = TransferReceiptStore(root: root)
+        let controller = AuthenticatorTransferController(sourceRun: try SourceBrowserRun(service: .github, profileDirectory: "Default"),
+            destinationRun: try AuthN8BrowserRun(profileDirectory: "Default"), source: source, destination: destination,
+            credentials: SourceCredentials(username: "fixture", password: "public-password", identity: "fixture"),
+            enrollment: enrollment, recordAPI: RecordAPI(), store: store) { _, _, _ in
+                preconditionFailure("No phone challenge was requested")
+            }
+        defer { controller.cancel() }
+        controller.start()
+        let deadline = Date().addingTimeInterval(4)
+        while controller.state != .readyToConfirm && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(controller.state == .readyToConfirm && source.fills == 1 && source.filledCode == "654321")
+        let pending = try store.load(assignment: assignment, service: .github, identity: "fixture")
+        precondition(pending?.stage == "imported")
+        precondition(pending?.materialDigest == TransferConfirmationBinding.digest(material))
+        source.accepted = true
+        controller.checkServiceResult()
+        let confirmed = Date().addingTimeInterval(2)
+        while controller.state != .verified && Date() < confirmed { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(controller.state == .verified)
     }
 
     static func verifyExistingImport() throws {
