@@ -58,6 +58,27 @@ def main():
         print("phone-harness mirror implementation differs; leaving it unchanged")
 
     source = mirror_path.read_text()
+    # Title and description may both contain the same label. Test each native
+    # attribute independently instead of comparing their concatenated text.
+    robust_filter = (
+        "    walk(target)\n"
+        "    # MFADemo: ignore only identified native window/toolbar controls.\n"
+        "    def window_control(role, node):\n"
+        "        if role != 'AXButton':\n"
+        "            return False\n"
+        "        if _AS.AXUIElementCopyAttributeValue(node, 'AXSubrole', None)[1] in {'AXCloseButton', 'AXMinimizeButton', 'AXZoomButton'}:\n"
+        "            return True\n"
+        "        for attr in ('AXTitle', 'AXDescription'):\n"
+        "            err, label = _AS.AXUIElementCopyAttributeValue(node, attr, None)\n"
+        "            if not err and isinstance(label, str) and label.strip().casefold() in {'home screen', 'app switcher'}:\n"
+        "                return True\n"
+        "        return False\n"
+        "    return [(role, text, node) for role, text, node in out if not window_control(role, node)]"
+    )
+    if after in source:
+        source = source.replace(after, robust_filter, 1)
+    elif robust_filter not in source:
+        raise SystemExit("Unsupported phone-harness native control filter")
     capture_before = "r = subprocess.run(args, capture_output=True)"
     capture_after = "r = subprocess.run(args, capture_output=True, timeout=8)"
     if capture_before in source:

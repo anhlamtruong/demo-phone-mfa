@@ -36,3 +36,10 @@ caused that result. A named launch is tried before the more fragile App Library
 navigation, but never accepted as installation evidence by itself. The bundled
 capture command is pinned to the macOS system binary and has an eight-second
 timeout. These changes still require a new live scan.
+
+Further diagnostics retain only filtered source statuses, the last operation
+name, and a fixed connection-state category in the app's OnboardingDiagnostics
+folder. No raw accessibility labels, screenshot data, OTP or account metadata is
+written there. The native toolbar filter compares individual AX title and
+description values, so duplicated joined labels do not turn Home Screen or
+App Switcher controls into a false connection interstitial; real prompts remain.

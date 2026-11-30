@@ -26,6 +26,13 @@ def search(spec, *results):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def test_connection_diagnostic_excludes_private_labels(self):
+        scanner = PhoneSourceDiscovery({"connection_state": lambda: "blocked",
+            "connection_detail": lambda: "Home Screen Home Screen private@example.invalid 123456"})
+        value = scanner.diagnostic()
+        self.assertEqual(value, {"last_step": "start", "connection_kind": "toolbar-controls"})
+        self.assertNotIn("private", json.dumps(value))
+
     def test_named_launch_requires_visible_identity(self):
         launches = []
         api = {"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready"}
@@ -161,6 +168,15 @@ def wire(data):
 
 
 class DiscoveryBridgeTest(unittest.TestCase):
+    def test_only_fixed_diagnostic_fields_leave_the_bridge(self):
+        data = payload()
+        data["diagnostic"] = {"last_step": "open_app", "connection_kind": "toolbar-controls", "raw": "private 123456"}
+        report = onboarding.parse_discovery(wire(data))
+        self.assertEqual(report["diagnostic"], {"last_step": "open_app", "connection_kind": "toolbar-controls"})
+        self.assertNotIn("private", json.dumps(report))
+        data["diagnostic"]["last_step"] = []
+        self.assertNotIn("diagnostic", onboarding.parse_discovery(wire(data)))
+
     def test_strips_unexpected_fields_and_other_stdout(self):
         data = payload()
         data["unexpected_secret"] = "private"
@@ -216,7 +232,7 @@ class DiscoveryBridgeTest(unittest.TestCase):
 
 
 class ConnectionProbeTest(unittest.TestCase):
-    def run_stub(self, directory, child_code):
+    def run_stub(self, directory, child_code, operation="--check-phone", diagnostic_path=None):
         root = Path(directory)
         child = root / "stub.py"
         child.write_text(child_code)
@@ -224,9 +240,26 @@ class ConnectionProbeTest(unittest.TestCase):
         wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -u " + shlex.quote(str(child)) + "\n")
         wrapper.chmod(0o755)
         bridge = Path(onboarding.__file__).resolve()
-        return subprocess.Popen([sys.executable, str(bridge), "--check-phone"],
+        env = {**os.environ, "PATH": str(root) + os.pathsep + os.environ.get("PATH", "")}
+        if diagnostic_path is not None:
+            env["MFA_ONBOARDING_DIAGNOSTIC_FILE"] = str(diagnostic_path)
+        return subprocess.Popen([sys.executable, str(bridge), operation],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env={**os.environ, "PATH": str(root) + os.pathsep + os.environ.get("PATH", "")})
+            env=env)
+
+    def test_source_diagnostic_file_contains_only_filtered_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "diagnostics/result.json"
+            data = payload()
+            data["diagnostic"] = {"last_step": "screen", "connection_kind": "ready", "private": "123456"}
+            child = "import sys\nsys.stdin.read()\nprint(" + repr(wire(data)) + ")\n"
+            process = self.run_stub(directory, child, "--discover-sources", target)
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            saved = json.loads(target.read_text())
+            self.assertEqual(saved["diagnostic"], {"last_step": "screen", "connection_kind": "ready"})
+            self.assertNotIn("123456", target.read_text() + stdout + stderr)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_cli_filters_real_subprocess_output_without_using_a_phone(self):
         with tempfile.TemporaryDirectory() as directory:

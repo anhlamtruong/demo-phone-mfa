@@ -9,6 +9,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import time
 
 SOURCE_IDS = ("duo", "microsoft", "google")
 SOURCE_STATES = {"detected", "not_installed", "needs_tester", "locked", "unavailable"}
@@ -51,7 +53,14 @@ def parse_discovery(stdout):
             cleaned.append({"id": expected, "status": "unavailable", "reason": "phone_not_ready"})
         else:
             cleaned.append({k: source[k] for k in ("id", "status", "reason")})
-    return {"phone_state": data["phone_state"], "sources": cleaned}
+    result = {"phone_state": data["phone_state"], "sources": cleaned}
+    diagnostic = data.get("diagnostic")
+    if isinstance(diagnostic, dict) and isinstance(diagnostic.get("last_step"), str) \
+            and isinstance(diagnostic.get("connection_kind"), str) and diagnostic.get("last_step") in {
+            "start", "activate", "open_app", "wait_stable", "screen", "find_window", "home", "tap", "swipe", "type_text"} \
+            and diagnostic.get("connection_kind") in {"ready", "not-running", "no-window", "blocked-other", "iphone-in-use", "connecting", "authentication-required", "toolbar-controls"}:
+        result["diagnostic"] = {k: diagnostic[k] for k in ("last_step", "connection_kind")}
+    return result
 
 
 def parse_connection(stdout):
@@ -207,6 +216,22 @@ def main():
     try:
         result = inventory_source() if args.inventory_duo else discover_sources() if args.discover_sources else check_connection()
         kind = "inventory" if args.inventory_duo else "sources" if args.discover_sources else "phone_state"
+        diagnostic_path = os.environ.get("MFA_ONBOARDING_DIAGNOSTIC_FILE") if args.discover_sources else None
+        if diagnostic_path:
+            # Only the already filtered source report is retained. Never write
+            # raw harness stdout, images, account labels or exception text.
+            target = Path(diagnostic_path)
+            temporary = None
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                fd, temporary = tempfile.mkstemp(prefix=".source-", dir=target.parent)
+                with os.fdopen(fd, "w") as stream:
+                    json.dump({"completed_at": int(time.time()), "app_pid": os.getppid(), **result}, stream)
+                os.replace(temporary, target)
+            except OSError:
+                pass
+            finally:
+                if temporary and os.path.exists(temporary): os.unlink(temporary)
         print("ONBOARDING_EVENT:" + json.dumps({"type": kind, **result}), flush=True)
     except (OSError, ValueError) as error:
         code = str(error) if isinstance(error, ValueError) and str(error) in {

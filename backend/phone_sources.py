@@ -94,9 +94,27 @@ def locked_view(boxes, window):
 class PhoneSourceDiscovery:
     def __init__(self, api):
         self.api = api
+        self.last_step = "start"
 
     def call(self, name, *args, **kwargs):
+        if name not in {"connection_state", "connection_detail"}:
+            self.last_step = name
         return self.api[name](*args, **kwargs)
+
+    def diagnostic(self):
+        state = self.call("connection_state")
+        kind = state if state in {"ready", "not-running", "no-window"} else "blocked-other"
+        if state == "blocked":
+            try:
+                detail = self.api.get("connection_detail", lambda: "")()
+                detail = detail.casefold() if isinstance(detail, str) else ""
+                if "iphone in use" in detail or "lock your iphone" in detail: kind = "iphone-in-use"
+                elif "connecting" in detail: kind = "connecting"
+                elif "touch id" in detail or "enter your password" in detail: kind = "authentication-required"
+                elif "home screen" in detail or "app switcher" in detail: kind = "toolbar-controls"
+            except Exception:
+                pass
+        return {"last_step": self.last_step, "connection_kind": kind}
 
     def view(self):
         boxes = self.call("screen")
@@ -195,4 +213,4 @@ class PhoneSourceDiscovery:
                     state, reason = "needs_tester", "phone_observation_failed"
             results.append({"id": spec["id"], "status": state, "reason": reason})
         return {"phone_state": "ready" if self.call("connection_state") == "ready" else "unavailable",
-                "sources": results}
+                "sources": results, "diagnostic": self.diagnostic()}

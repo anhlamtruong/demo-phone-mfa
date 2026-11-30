@@ -127,6 +127,10 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
                     "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
                     "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"
                 ]) { _, new in new }
+                if argument == "--discover-sources" {
+                    process.environment?["MFA_ONBOARDING_DIAGNOSTIC_FILE"] = base
+                        .appendingPathComponent("OnboardingDiagnostics/last-source.json").path
+                }
                 process.standardOutput = pipe
                 process.standardError = FileHandle.nullDevice
                 do {
