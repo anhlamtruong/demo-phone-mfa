@@ -1,4 +1,4 @@
-"""QR code bridge: generate otpauth QR codes and verify AuthN8 imports.
+"""QR code rendering for an explicitly prepared AuthN8 import.
 
 Uses segno (pure-Python, zero-dependency QR encoder) if available,
 otherwise falls back to the qrcode library. Both produce a PNG via PIL.
@@ -8,10 +8,7 @@ raises at call time, so tests that don't render QR images still pass.
 
 import base64
 import io
-import json
-import time
-from urllib.parse import quote, urlencode, urljoin
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode
 
 
 def generate_otpauth_uri(issuer: str, account: str, secret: str,
@@ -106,31 +103,3 @@ def show_qr_in_browser(page, issuer: str, account: str, secret: str,
     page.set_content(html)
     page.wait_for_load_state("domcontentloaded")
     return uri
-
-
-def verify_authn8_import(api_key: str, account_name: str,
-                         timeout: int = 60, poll_interval: int = 5,
-                         base_url: str = "https://api.authn8.com/api/v1") -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            req = Request(
-                urljoin(base_url + "/", "accounts"),
-                headers={"Authorization": f"Bearer {api_key}",
-                         "Accept": "application/json"},
-            )
-            with urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read())
-            accounts = (data if isinstance(data, list)
-                        else data.get("accounts", data.get("data", [])))
-            for acct in accounts:
-                name = acct.get("name", "")
-                if (account_name.casefold() in name.casefold()
-                        or name.casefold() in account_name.casefold()):
-                    return True
-        except Exception:
-            pass
-        if time.monotonic() + poll_interval > deadline:
-            break
-        time.sleep(poll_interval)
-    return False

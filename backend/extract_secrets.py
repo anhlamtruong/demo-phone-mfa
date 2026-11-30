@@ -673,20 +673,16 @@ def extract_secrets(accounts: list[str], vault_path=None, show_qr: bool = True) 
                         issuer = account.split(" :: ")[0].strip() if " :: " in account else account.strip()
                         account_email = account.split(" :: ")[1].strip() if " :: " in account else email
                         try:
-                            from qr_bridge import show_qr_in_browser, verify_authn8_import
+                            from qr_bridge import show_qr_in_browser
                             show_qr_in_browser(page, issuer, account_email, secret)
                             log(f"  📱 QR code displayed — scan with AuthN8 Extension or mobile app")
 
-                            authn8_api_key = os.environ.get("AUTHN8_API_KEY")
-                            if authn8_api_key:
-                                if verify_authn8_import(authn8_api_key, account, timeout=120):
-                                    log(f"  ✅ Confirmed in AuthN8 dashboard!")
-                                    results[account] = {"status": "extracted", "authn8_imported": True}
-                                else:
-                                    log(f"  ⚠️  Not yet confirmed in AuthN8 — QR still visible for manual scan")
-                                    results[account] = {"status": "extracted", "authn8_imported": False}
-                            else:
-                                log(f"  ℹ️  Set AUTHN8_API_KEY to auto-verify AuthN8 import")
+                            # A name match in the accessible-account list is
+                            # not an import receipt, ownership, or service
+                            # acceptance. This legacy path has no bound record
+                            # ID, so it must not promote a manual QR to success.
+                            log("  AuthN8 import remains unverified; exact record and service acceptance are required.")
+                            results[account] = {"status": "extracted", "authn8_imported": False}
                         except ImportError:
                             log(f"  ℹ️  qr_bridge not available — skip QR display")
                         except Exception as qr_err:

@@ -1,15 +1,11 @@
-"""Tests for QR bridge: URI generation, HTML output, and AuthN8 verification."""
+"""Public-fixture QR URI generation and HTML rendering tests."""
 
-import json
 import unittest
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from threading import Thread
 from urllib.parse import urlsplit, parse_qs, unquote
 
 from backend.qr_bridge import (
     generate_otpauth_uri,
     generate_qr_html,
-    verify_authn8_import,
 )
 
 SEED = "JBSWY3DPEHPK3PXP"
@@ -68,63 +64,3 @@ class QrHtmlTest(unittest.TestCase):
         self.assertIn("Google", html)
         self.assertIn("admin@corp.com", html)
         self.assertIn("Scan with AuthN8", html)
-
-
-class VerifyAuthn8Test(unittest.TestCase):
-    def setUp(self):
-        self.handler_response = {"accounts": []}
-
-        parent = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                auth = self.headers.get("Authorization", "")
-                if not auth.startswith("Bearer "):
-                    self.send_response(401)
-                    self.end_headers()
-                    return
-                body = json.dumps(parent.handler_response).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *a):
-                pass
-
-        self.server = HTTPServer(("127.0.0.1", 0), Handler)
-        self.port = self.server.server_address[1]
-        self.thread = Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
-    def tearDown(self):
-        self.server.shutdown()
-
-    @property
-    def base(self):
-        return f"http://127.0.0.1:{self.port}/api/v1"
-
-    def test_found_account(self):
-        self.handler_response = {"accounts": [
-            {"name": "Facebook :: user@example.com", "id": "123"},
-        ]}
-        self.assertTrue(verify_authn8_import(
-            "test_key", "Facebook :: user@example.com",
-            timeout=3, poll_interval=1, base_url=self.base))
-
-    def test_missing_account(self):
-        self.handler_response = {"accounts": [
-            {"name": "Google :: other@example.com", "id": "456"},
-        ]}
-        self.assertFalse(verify_authn8_import(
-            "test_key", "Facebook :: user@example.com",
-            timeout=2, poll_interval=1, base_url=self.base))
-
-    def test_partial_name_match(self):
-        self.handler_response = {"accounts": [
-            {"name": "Facebook", "id": "789"},
-        ]}
-        self.assertTrue(verify_authn8_import(
-            "test_key", "Facebook :: user@example.com",
-            timeout=2, poll_interval=1, base_url=self.base))
