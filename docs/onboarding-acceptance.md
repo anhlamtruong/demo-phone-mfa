@@ -8,7 +8,7 @@ Secrets Manager and a private assignment link.
 
 | Requirement | Current evidence | Missing acceptance |
 | --- | --- | --- |
-| Native checklist and grant actions | Earlier installed UI/permission repair observed; new arm64 Preview inspected with all 11 checks visible; safe screenshot captured | Final integrated grants on both Macs; explicit grant action for Chrome profile-settings access |
+| Native checklist and grant actions | Earlier installed UI/permission repair observed; new arm64 Preview inspected with all 12 checks visible; Chrome-folder picker/Cancel observed; safe screenshot captured | Actual grant/read success in native app and final integrated grants on both Macs |
 | Assigned credentials without tester entry | Native link/client, encrypted enrollment cache, expiry/retry/cancel tests; tester form removed; native client retrieved a public fixture through the deployed gateway | Real private assignment delivery and observed Keychain restore on both Macs |
 | AWS backend | Owner-approved stack reached CREATE_COMPLETE, all 15 resources stable; 10 live fixture HTTP checks and native Swift retrieval pass; lint/Guard/pre-deploy pass | Real private assignment delivery and production lifecycle controls |
 | Cloud data ownership | Deployed IAM/invoke/route policies read back; run/member binding and no-cache revocation verified with a public fixture; private delivery outside runtime scope | Real separately assigned Member identities and end-to-end ownership/isolation |
@@ -27,6 +27,30 @@ Secrets Manager and a private assignment link.
 The original installed app remains separate from the staged source while the
 integrated flow is incomplete. Do not use the old one-click Facebook login result
 as evidence of AuthN8 migration or of this expanded onboarding goal.
+
+## Owner preparation before real operations
+
+Explain the needed preparation before asking the owner/tester to perform a real
+step. Wait for readiness on the dependent live operations; independent code and
+public-fixture tests can continue. Required preparation has been communicated:
+
+- AuthN8 REST API entitlement (Premium or an eligible existing plan), capacity
+  for the owner and two separate Member identities, and separate Member logins.
+- Each Member's own sign-in TOTP bootstrap record, exact account ID and narrowly
+  scoped API token, entered privately through administrator tooling into Secrets
+  Manager. No credential, token, seed or OTP is sent through chat or this issue.
+- Two Macs/testers with Chrome and working phone/Mirroring connections. Required
+  app/browser permissions are granted through the visible setup checklist.
+- Selected source test accounts for each tester, available service credentials
+  and recovery methods, and tester availability for credential-change entry,
+  confirmation and submission. Missing authenticator apps are skipped.
+
+The unsandboxed pilot's Chrome metadata access uses a standard macOS folder
+picker for the expected Chrome folder. It is checked by reading the actual
+catalog on each refresh and is not claimed to persist after the process exits.
+Cancelling the picker was observed to return to the checklist without granting
+access. The successful native-grant path still needs owner/tester confirmation
+and live verification; unit fixtures are not OS permission evidence.
 
 ![Native Setup Checklist Preview](screenshots/setup-checklist-onboarding-preview.png)
 

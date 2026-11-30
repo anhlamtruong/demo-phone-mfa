@@ -5,7 +5,8 @@ TASK_TEST_BUILD="$(mktemp -d "${TMPDIR:-/tmp}/mfa-swift-tests.XXXXXX")"
 trap 'rm -rf "$TASK_TEST_BUILD"' EXIT
 swiftc -parse-as-library -framework AppKit -framework ApplicationServices \
     -o "$TASK_TEST_BUILD/browser-tests" \
-    "$TASK_ROOT/app/Sources/BrowserSetup.swift" "$TASK_ROOT/tests/swift/BrowserSetupTests.swift"
+    "$TASK_ROOT/app/Sources/BrowserSetup.swift" "$TASK_ROOT/app/Sources/ChromeProfileAccess.swift" \
+    "$TASK_ROOT/tests/swift/BrowserSetupTests.swift"
 "$TASK_TEST_BUILD/browser-tests"
 swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
     -framework ApplicationServices -framework CoreGraphics \

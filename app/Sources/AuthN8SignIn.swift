@@ -2,7 +2,7 @@ import Foundation
 
 enum AuthN8SignInStop: Equatable {
     case userPaused, notVisible, pageUnavailable, contextChanged, unexpectedPage
-    case captcha, credentialsRejected, otpRejected, otpUnavailable, actionUncertain, expired, wrongTeam
+    case captcha, credentialsRejected, otpRejected, otpUnavailable, actionUncertain, expired, wrongTeam, profileUnavailable
 
     var message: String {
         switch self {
@@ -18,6 +18,7 @@ enum AuthN8SignInStop: Equatable {
         case .actionUncertain: return "The sign-in action could not be confirmed. Automatic submission has stopped."
         case .expired: return "This test assignment has expired. Open a renewed onboarding link."
         case .wrongTeam: return "This Incognito session belongs to a different team. Use a separate tester profile; other sessions were not signed out."
+        case .profileUnavailable: return "Restore Chrome profile-settings access and select the tester profile before resuming sign-in."
         }
     }
 }

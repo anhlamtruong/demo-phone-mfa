@@ -224,6 +224,16 @@ drivers. They do **not** prove live AX field compatibility, actual login, profil
 provenance, authenticated email, extension sign-in/import or service acceptance.
 Those remain in the acceptance matrix.
 
+The setup checklist includes Chrome Profile Settings Access. Before reading
+Chrome metadata the app asks the tester to select the expected Chrome folder
+through `NSOpenPanel`; wrong roots are rejected. A picker callback alone cannot
+make readiness pass: the app reads the actual catalog again and invalidates
+readiness if that read fails. This unsandboxed pilot retains the selected URL
+only for its current process and does not claim a persistent bookmark grant.
+This follows Apple's [other-app data permission and file-picker guidance](https://developer.apple.com/videos/play/wwdc2023/10053/?time=1088).
+Grant/read success still requires a live native test; only picker presentation,
+Chrome selection and cancellation have been observed so far.
+
 References:
 [AWS Secrets Manager SDK retrieval](https://docs.aws.amazon.com/secretsmanager/latest/userguide/retrieving-secrets-python-sdk.html),
 [AuthN8 API tokens and OTP routes](https://authn8.com/knowledge-base/how-to-create-an-api-token).

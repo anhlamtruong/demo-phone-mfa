@@ -114,7 +114,11 @@ struct PermissionChecker {
     }
 
     static func openChrome() {
-        NSWorkspace.shared.open(URL(string: "https://authn8.com")!)
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
+            NSWorkspace.shared.open(URL(string: "https://www.google.com/chrome/")!)
+            return
+        }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
 
     static func openIPhoneMirroring() {
@@ -144,6 +148,7 @@ class DemoViewModel: ObservableObject {
     private let provisioningClient: AuthN8Provisioning?
     private let enrollmentStore: EnrollmentPersistence
     private let browserEnvironment: AuthN8BrowserEnvironment
+    private let chromeProfileAccess: ChromeProfileReading
     private let clock: () -> Date
     private var enrollment: StoredEnrollment?
     private var assignedLogin: ProvisionedAuthN8Login?
@@ -160,7 +165,10 @@ class DemoViewModel: ObservableObject {
     private var sourceGeneration: UUID?
     private var phoneVerifiedAt: Date?
     @Published var chromeRunning = false
+    @Published private(set) var chromeInstalled = false
     @Published var chromeProfiles: [ChromeProfile] = []
+    @Published private(set) var chromeProfileAccessOK = false
+    @Published private(set) var choosingChromeFolder = false
     @Published var selectedProfileID = "" {
         didSet {
             if oldValue != selectedProfileID {
@@ -206,7 +214,7 @@ class DemoViewModel: ObservableObject {
 
     var allChecksPass: Bool {
         accessibilityOK && screenRecordingOK && iphoneConnected &&
-        chromeRunning && selectedProfile?.extensionReady == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
+        chromeRunning && chromeProfileAccessOK && selectedProfile?.extensionReady == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
     }
 
     var canDiscoverSources: Bool {
@@ -231,7 +239,7 @@ class DemoViewModel: ObservableObject {
 
     init(provisioningClient: AuthN8Provisioning? = nil,
          enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init,
-         browserEnvironment: AuthN8BrowserEnvironment = .live) {
+         browserEnvironment: AuthN8BrowserEnvironment = .live, chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess()) {
         if let supplied = provisioningClient {
             self.provisioningClient = supplied
         } else if let endpoint = ProvisioningEndpoint.bundled() {
@@ -241,6 +249,7 @@ class DemoViewModel: ObservableObject {
         }
         self.enrollmentStore = enrollmentStore
         self.browserEnvironment = browserEnvironment
+        self.chromeProfileAccess = chromeProfileAccess
         self.clock = clock
         refreshChecks()
     }
@@ -419,21 +428,49 @@ class DemoViewModel: ObservableObject {
             iphoneConnected = false
         }
         chromeRunning = PermissionChecker.isChromeRunning()
+        chromeInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") != nil
         do {
-            chromeProfiles = try ChromeProfileCatalog.load()
+            chromeProfiles = try chromeProfileAccess.load()
+            chromeProfileAccessOK = true
             browserSetupMessage = "Select the profile containing your AuthN8 extension."
-        } catch ChromeSetupError.profileAccessRequired {
+        } catch ChromeProfileAccessError.selectionRequired {
+            chromeProfileAccessOK = false
             chromeProfiles = []
-            browserSetupMessage = "Grant this app access in macOS before reading Chrome profile settings, then refresh."
+            browserSetupMessage = "Choose the Chrome folder below to allow profile and extension checks."
         } catch {
+            chromeProfileAccessOK = false
             chromeProfiles = []
-            browserSetupMessage = "Chrome profile settings could not be read. Open Chrome, then refresh."
+            browserSetupMessage = "Chrome settings could not be read. Open Chrome, then choose its folder again."
         }
         if browserRun != nil {
+            if !chromeProfileAccessOK || selectedProfile == nil { signInController?.pause(.profileUnavailable) }
             startAssignedSignInIfReady()
             signInController?.tick()
         } else {
             authn8Observation = .unknown
+        }
+    }
+
+    func chooseChromeFolder() {
+        guard !choosingChromeFolder, !isRunning else { return }
+        choosingChromeFolder = true
+        chromeProfileAccess.requestSelection { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.choosingChromeFolder = false
+                switch result {
+                case .success:
+                    // Read again rather than trusting the picker callback or a
+                    // selected-folder flag as current readiness evidence.
+                    self.refreshChecks()
+                case .failure(.cancelled):
+                    self.browserSetupMessage = "Folder selection cancelled. Choose the Chrome folder when ready."
+                case .failure(.unexpectedFolder):
+                    self.browserSetupMessage = "Choose the Chrome folder opened by the picker for this Mac."
+                case .failure:
+                    self.browserSetupMessage = "The selected Chrome settings could not be read. Check macOS access, then try again."
+                }
+            }
         }
     }
 
@@ -606,7 +643,7 @@ class DemoViewModel: ObservableObject {
     }
 
     private func startAssignedSignInIfReady() {
-        guard signInController == nil, accessibilityOK, credentialsProvisioned,
+        guard signInController == nil, accessibilityOK, chromeProfileAccessOK, selectedProfile != nil, credentialsProvisioned,
               let run = browserRun, run.profileDirectory == selectedProfileID, let login = assignedLogin,
               let driver = browserEnvironment.signInDriver() else { return }
         let controller = AuthN8SignInController(run: run, login: login,
@@ -631,7 +668,13 @@ class DemoViewModel: ObservableObject {
     }
 
     func pauseAuthN8SignIn() { signInController?.pause() }
-    func resumeAuthN8SignIn() { signInController?.resume() }
+    func resumeAuthN8SignIn() {
+        guard chromeProfileAccessOK, selectedProfile != nil, accessibilityOK, credentialsProvisioned else {
+            browserSetupMessage = "Restore the required access and tester assignment before resuming sign-in."
+            return
+        }
+        signInController?.resume()
+    }
     func cancelAuthN8SignIn() {
         browserCredentialGeneration = nil
         browserCredentialRequest?.cancel()
@@ -648,12 +691,20 @@ class DemoViewModel: ObservableObject {
     }
 
     func openExtensionSetup() {
-        guard let profile = selectedProfile,
-              let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else { return }
+        guard let profile = selectedProfile else {
+            browserSetupMessage = "Choose the Chrome folder and tester profile before setting up the extension."
+            return
+        }
+        guard let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
+            browserSetupMessage = "Install Chrome before setting up its AuthN8 extension."
+            return
+        }
+        let destination = profile.extensionInstalled
+            ? "chrome://extensions/?id=" + ChromeProfileCatalog.extensionID
+            : "https://chromewebstore.google.com/detail/authn8-team-authenticator/" + ChromeProfileCatalog.extensionID
         let process = Process()
         process.executableURL = chromeURL.appendingPathComponent("Contents/MacOS/Google Chrome")
-        process.arguments = ["--profile-directory=" + profile.directory,
-            "chrome://extensions/?id=" + ChromeProfileCatalog.extensionID]
+        process.arguments = ["--profile-directory=" + profile.directory, destination]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do { try process.run() }
@@ -845,7 +896,7 @@ struct ContentView: View {
                 CompleteView(vm: vm)
             }
         }
-        .frame(width: 560, height: 760)
+        .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
         .onAppear { vm.restoreAssignedProvisioning(); vm.startPollingChecks() }
         .onDisappear { vm.stopPollingChecks() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -928,32 +979,43 @@ struct SetupView: View {
                     title: "Phone Connection Verified",
                     isChecked: vm.iphoneConnected,
                     actionLabel: "Check Phone",
-                    action: { vm.discoverSources() }
+                    action: { vm.discoverSources() },
+                    actionEnabled: vm.canDiscoverSources
                 )
                 ChecklistRow(
                     title: "Chrome Open",
                     isChecked: vm.chromeRunning,
                     autoDetected: true,
-                    actionLabel: "Open Chrome",
-                    action: { vm.openDashboard() }
+                    actionLabel: vm.chromeInstalled ? "Open Chrome" : "Get Chrome",
+                    action: PermissionChecker.openChrome
+                )
+                ChecklistRow(
+                    title: "Chrome Profile Settings Access",
+                    isChecked: vm.chromeProfileAccessOK,
+                    actionLabel: vm.choosingChromeFolder ? "Choosing…" : "Choose Folder",
+                    action: { vm.chooseChromeFolder() },
+                    actionEnabled: !vm.choosingChromeFolder
                 )
                 ChecklistRow(
                     title: "AuthN8 Extension Enabled",
                     isChecked: vm.extensionInstalled && vm.selectedProfile?.extensionEnabled == true,
-                    actionLabel: "Extension Settings",
-                    action: { vm.openExtensionSetup() }
+                    actionLabel: vm.selectedProfile == nil ? "Select Profile" : (vm.extensionInstalled ? "Extension Settings" : "Install Extension"),
+                    action: { vm.openExtensionSetup() },
+                    actionEnabled: vm.selectedProfile != nil
                 )
                 ChecklistRow(
                     title: "Extension Allowed in Incognito",
                     isChecked: vm.selectedProfile?.extensionReady == true,
                     actionLabel: "Grant Access",
-                    action: { vm.openExtensionSetup() }
+                    action: { vm.openExtensionSetup() },
+                    actionEnabled: vm.selectedProfile != nil
                 )
                 ChecklistRow(
                     title: "AuthN8 Signed In (Incognito)",
                     isChecked: vm.authn8LoggedIn,
                     actionLabel: "Sign In",
-                    action: { vm.openDashboard() }
+                    action: { vm.openDashboard() },
+                    actionEnabled: vm.selectedProfile != nil && vm.credentialsProvisioned && !vm.preparingBrowserSignIn
                 )
                 ChecklistRow(title: "AuthN8 Login Provisioned", isChecked: vm.credentialsProvisioned)
                 ChecklistRow(title: "Tester Identity Verified", isChecked: vm.testerIdentityVerified)
@@ -1027,6 +1089,7 @@ struct ChecklistRow: View {
     var autoDetected: Bool = true
     var actionLabel: String = ""
     var action: (() -> Void)? = nil
+    var actionEnabled = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1043,6 +1106,7 @@ struct ChecklistRow: View {
                     Button(actionLabel, action: action)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(!actionEnabled)
                 }
             }
         }

@@ -73,6 +73,26 @@ final class FixtureProvisioning: AuthN8Provisioning {
     }
 }
 
+final class FixtureChromeProfileReader: ChromeProfileReading {
+    var readable = false
+    var reads = 0
+    var selection: ((Result<[ChromeProfile], ChromeProfileAccessError>) -> Void)?
+    func load() throws -> [ChromeProfile] {
+        reads += 1
+        guard readable else { throw ChromeProfileAccessError.selectionRequired }
+        return [ChromeProfile(directory: "Profile 7", name: "Public Fixture", extensionInstalled: false,
+            extensionEnabled: nil, incognitoAllowed: nil, supportsIncognito: false)]
+    }
+    func requestSelection(completion: @escaping (Result<[ChromeProfile], ChromeProfileAccessError>) -> Void) { selection = completion }
+}
+
+final class WaitingSignInDriver: AuthN8SignInDriving {
+    func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { .waiting }
+    func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
+    func submitOTP(_ code: AuthN8OneTimeCode, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
+    func clearTransientPassword(run: AuthN8BrowserRun) {}
+}
+
 @main
 struct AuthN8ProvisioningTests {
     static func main() throws {
@@ -80,7 +100,48 @@ struct AuthN8ProvisioningTests {
         try transportTests()
         try lifecycleTests()
         browserCredentialCancellationTests()
+        profileAccessEvidenceTests()
         print("PASS: enrollment links, issuer/run/member pins, cookie-free broker transport, persistence and stale/cancelled response guards")
+    }
+    static func profileAccessEvidenceTests() {
+        let reader = FixtureChromeProfileReader()
+        let vm = DemoViewModel(provisioningClient: FixtureProvisioning(), enrollmentStore: FixtureEnrollmentStore(),
+            clock: { now }, chromeProfileAccess: reader)
+        precondition(!vm.chromeProfileAccessOK && vm.chromeProfiles.isEmpty)
+        vm.chooseChromeFolder()
+        precondition(vm.choosingChromeFolder)
+        reader.selection?(.success([])); pump()
+        precondition(!vm.chromeProfileAccessOK, "A successful picker callback must not replace an actual metadata read")
+        precondition(!vm.choosingChromeFolder)
+        reader.readable = true
+        vm.chooseChromeFolder()
+        reader.selection?(.success([])); pump()
+        precondition(vm.chromeProfileAccessOK && vm.chromeProfiles.first?.directory == "Profile 7")
+        reader.readable = false
+        vm.refreshChecks()
+        precondition(!vm.chromeProfileAccessOK && vm.chromeProfiles.isEmpty, "Read failure revokes cached readiness")
+        vm.chooseChromeFolder()
+        reader.selection?(.failure(.cancelled)); pump()
+        precondition(!vm.chromeProfileAccessOK && vm.browserSetupMessage.contains("cancelled"))
+
+        let activeReader = FixtureChromeProfileReader()
+        activeReader.readable = true
+        let client = FixtureProvisioning()
+        let environment = AuthN8BrowserEnvironment(open: { _ in }, signInDriver: { WaitingSignInDriver() })
+        let active = DemoViewModel(provisioningClient: client, enrollmentStore: FixtureEnrollmentStore(), clock: { now },
+            browserEnvironment: environment, chromeProfileAccess: activeReader)
+        active.acceptOnboardingURL(link())
+        client.logins[0].2(.success(login())); pump()
+        active.selectedProfileID = "Profile 7"
+        active.accessibilityOK = true
+        active.openDashboard()
+        client.logins[1].2(.success(login())); pump()
+        activeReader.readable = false
+        active.refreshChecks()
+        precondition(active.signInState == .paused(.profileUnavailable))
+        active.resumeAuthN8SignIn()
+        precondition(active.signInState == .paused(.profileUnavailable), "Resume must enforce current profile-access evidence")
+        active.cancelAuthN8SignIn()
     }
     static func browserCredentialCancellationTests() {
         let client = FixtureProvisioning(), store = FixtureEnrollmentStore()
