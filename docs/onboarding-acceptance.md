@@ -54,7 +54,8 @@ part of onboarding.
 ## Owner preparation before real operations
 
 Current owner-directed first phase: use this Mac and the existing AuthN8 account
-with team label `Test`; do not require new Members or new sign-in 2FA/bootstrap
+with team label `Alan's Team` (owner approved the observed existing team after
+the initial `Test` mismatch); do not require new Members or new sign-in 2FA/bootstrap
 setup for this phase. The owner supplied credentials privately and approved the
 onboarding app's OS/profile grants. Existing factors must remain in place, and
 Duo may supply ordinary sign-in codes when the phone is available. New-factor

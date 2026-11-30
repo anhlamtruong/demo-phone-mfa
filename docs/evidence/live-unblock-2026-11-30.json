@@ -1,0 +1,28 @@
+{
+  "checked_on": "2026-11-30",
+  "owner_authorized_terminal_reset": true,
+  "scoped_reset_executed": true,
+  "owner_selected_team": "Alan's Team",
+  "new_assignment_run": "f1f3df74-1bf9-4f20-9775-20bff7c9af20",
+  "authn8_member_created": false,
+  "live_548e68d": {
+    "accessibility_probe": true,
+    "screen_recording_probe": true,
+    "phone_ready_observed": true,
+    "chrome_profile": "Profile 17",
+    "extension_configured_enabled": true,
+    "incognito_allowed": true,
+    "assigned_team_observed": "Alan's Team",
+    "native_signin_reached_profile": true,
+    "identity_verifier_passed": false,
+    "identity_shape_observed": "Email label and address in one static text node"
+  },
+  "fix_build": "2c7d6809d2d8ea7b34de272cba9d95bc904e0549",
+  "fix_build_archive_sha256": "c755b912f77875d3338a9e8aba90f76ca085dd42c62759494f8917ed63c3ba2f",
+  "python_tests_passed": 145,
+  "swift_suites_passed": 8,
+  "fix_build_started": true,
+  "fix_build_device_grants_verified": true,
+  "fix_build_assignment_restore": "awaiting_keychain",
+  "real_migration_verified": false
+}
