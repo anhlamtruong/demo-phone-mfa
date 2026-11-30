@@ -203,7 +203,9 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let window = boundWindow, let tab = boundTab,
               let app = NSRunningApplication(processIdentifier: pid) else { return false }
-        app.unhide(); app.activate(options: [.activateAllWindows])
+        app.unhide(); app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         guard allowed() else { return false }
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         AXUIElementPerformAction(tab, kAXPressAction as CFString)

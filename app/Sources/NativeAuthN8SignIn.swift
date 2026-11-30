@@ -223,13 +223,15 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     }
     func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let window = window, let tab = tab, let running = NSRunningApplication(processIdentifier: pid) else { return false }
-        running.unhide(); running.activate(options: [.activateAllWindows])
+        running.unhide(); running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         AXUIElementPerformAction(tab, kAXPressAction as CFString)
         let end = Date().addingTimeInterval(2)
         while allowed() && Date() < end {
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-               same(element(application, kAXFocusedWindowAttribute), window) { return true }
+               same(element(application, kAXFocusedWindowAttribute), window), transferBound() { return true }
             Thread.sleep(forTimeInterval: 0.05)
         }
         return false
@@ -247,12 +249,18 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             let native = nodes(candidate, webContent: false)
             let fields = native.filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
             let pages = native.filter { role($0) == "AXWebArea" }
-            guard fields.count == 1, pages.count == 1, let page = pageURL(pages[0]) ?? pageURL(candidate),
-                  AuthN8SignInURLPolicy.trustedOrigin(page), page.path == "/robots.txt" else { continue }
+            guard fields.count == 1, pages.count == 1 else { continue }
             let rawAddress = text(fields[0], kAXValueAttribute)
             guard let address = URL(string: rawAddress.contains("://") ? rawAddress : "https://" + rawAddress),
                   AuthN8SignInURLPolicy.trustedOrigin(address), address.path == "/robots.txt",
-                  address.fragment == run.marker, page.fragment == nil || page.fragment == run.marker else { continue }
+                  address.fragment == run.marker else { continue }
+            // Plain-text documents can omit AXURL. This nonce binds only the
+            // public bootstrap navigation. Credential entry still requires
+            // matching actual web-area and omnibox HTTPS URLs in locate().
+            if let page = pageURL(pages[0]) ?? pageURL(candidate) {
+                guard AuthN8SignInURLPolicy.trustedOrigin(page), page.path == "/robots.txt",
+                      page.fragment == nil || page.fragment == run.marker else { continue }
+            }
             let selected = native.filter { [kAXRadioButtonRole, "AXTab"].contains(role($0)) &&
                 ((value($0, kAXValueAttribute) as? Bool) == true || (value($0, kAXSelectedAttribute) as? Bool) == true) }
             guard selected.count == 1 else { continue }
