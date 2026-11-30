@@ -731,6 +731,12 @@ class DemoViewModel: ObservableObject {
 
     func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false,
                            verification: TransferReceipt? = nil) {
+        if verification == nil, let enrollment = enrollment, let credentials = sourceLogins[service],
+           let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
+               service: service, identity: credentials.identity), saved.stage == "verified" {
+            verifyImportedAuthenticator(service)
+            return
+        }
         let useManaged = managed || (managedSourceActive && activeSourceService == service)
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
         guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service] else {
