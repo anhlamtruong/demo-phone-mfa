@@ -240,6 +240,21 @@ References:
 
 ## Administrator-only issuance
 
+For a token already scoped in the AuthN8 UI to a group containing only one
+bootstrap record, an owner can find that record's ID without reading an OTP:
+
+```sh
+python3 -m cloud.provisioning.inspect_bootstrap
+```
+
+The token is entered using non-echo input. The helper uses GET on the fixed
+AuthN8 accounts endpoint and prints only one record ID and fixed metadata. It
+rejects zero/multiple records, conflicting identifiers and unsupported responses.
+An account count of one does not prove future token scope: verify Scoped Groups
+in AuthN8 before issuance. This helper has fixture tests, not a live API contract
+test yet. If it returns an unsupported-response error, stop and report that fixed
+error; do not paste the API response or token into chat.
+
 `admin.py` is not included in either Lambda's packaged source and has separate
 write privileges. In an owner-authenticated environment such as AWS CloudShell:
 
