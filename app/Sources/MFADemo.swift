@@ -48,6 +48,8 @@ enum AppScreen {
 // MARK: - Permission Checks
 
 struct PermissionChecker {
+    private static let screenRequestLock = NSLock()
+    private static var screenRequestInFlight = false
     static func isAccessibilityGranted() -> Bool {
         AXIsProcessTrusted()
     }
@@ -73,8 +75,28 @@ struct PermissionChecker {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
+    static func requestAccessibilityPermission() {
+        // Let macOS identify the requesting executable. Opening Settings alone
+        // can leave a stale registration for an earlier ad-hoc build selected.
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        if !AXIsProcessTrustedWithOptions(options) { openAccessibilitySettings() }
+    }
+
     static func openScreenRecordingSettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    }
+
+    static func requestScreenRecordingPermission() {
+        screenRequestLock.lock()
+        guard !screenRequestInFlight else { screenRequestLock.unlock(); return }
+        screenRequestInFlight = true
+        screenRequestLock.unlock()
+        // This call can wait for a system response. Keep the checklist live.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let granted = CGRequestScreenCaptureAccess()
+            screenRequestLock.lock(); screenRequestInFlight = false; screenRequestLock.unlock()
+            if !granted { DispatchQueue.main.async { openScreenRecordingSettings() } }
+        }
     }
 
     static func openChrome() {
@@ -1031,14 +1053,14 @@ struct SetupView: View {
                     isChecked: vm.accessibilityOK,
                     autoDetected: true,
                     actionLabel: "Grant Access",
-                    action: PermissionChecker.openAccessibilitySettings
+                    action: PermissionChecker.requestAccessibilityPermission
                 )
                 ChecklistRow(
                     title: "Screen Recording Permission",
                     isChecked: vm.screenRecordingOK,
                     autoDetected: true,
                     actionLabel: "Grant Access",
-                    action: PermissionChecker.openScreenRecordingSettings
+                    action: PermissionChecker.requestScreenRecordingPermission
                 )
                 ChecklistRow(
                     title: "iPhone Mirroring Open",

@@ -12,7 +12,7 @@ Secrets Manager and a private assignment link.
 
 | Requirement | Current evidence | Missing acceptance |
 | --- | --- | --- |
-| Native checklist and grant actions | Updated 3c7b0d6 native Preview rendered on Mac; explicit preview label, lock/wait instructions and regular-profile mode switch observed; safe screenshot captured; earlier Chrome-folder picker/Cancel observed | Actual grant/read success in latest tester app and final integrated grants on both Macs |
+| Native checklist and grant actions | Preview rendered; d735bfb live assignment restored and Chrome folder/profile selected; extension/Incognito checks green; stale older app revealed by System Settings while current native probes remain false; new direct OS request buttons implemented | Verify native grants through new request APIs, actual phone readiness and final integrated grants on both Macs |
 | Live phone readiness | Read-only structural-state probe; five-second checks, twenty-second freshness bound; one-time automatic Mirroring launch and inline lock/wait instructions implemented; fixed reason codes and cancellation tests pass | Render latest phone setup card; observe granted app detecting actual ready/blocked/disconnect/reconnect on each Mac |
 | Assigned credentials without tester entry | Native link/client, encrypted enrollment cache, expiry/retry/cancel tests; real owner-provided config stored privately in AWS, delivered to current Mac and restored from Keychain | Repeat private assignment/restore verification on second Mac |
 | AWS backend | Owner-approved stack reached CREATE_COMPLETE, all 15 resources stable; 10 live fixture HTTP checks and native Swift retrieval pass; lint/Guard/pre-deploy pass | Real private assignment delivery and production lifecycle controls |
