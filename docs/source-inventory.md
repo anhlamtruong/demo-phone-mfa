@@ -53,3 +53,18 @@ folder. No raw accessibility labels, screenshot data, OTP or account metadata is
 written there. The native toolbar filter compares individual AX title and
 description values, so duplicated joined labels do not turn Home Screen or
 App Switcher controls into a false connection interstitial; real prompts remain.
+
+Live follow-up on 2026-11-30: the tester opened Duo and a private, label-only
+observation found `Accounts (25)`. The current Duo layout has an image logo and
+an Accounts heading around 42% of the window height. The detector now accepts
+that layout only with the paired Add control, bottom Search control, and at
+least two third-party card labels. A verified open Duo list is inspected before
+attempting any app launch or App Library navigation.
+
+The next native scan still failed to observe the phone reliably. A separate
+bounded harness check classified its failure as focus-related; a read-only
+probe then found Chrome in front and no Mirroring window on the active desktop.
+The owner was asked to place Mirroring on that desktop with Duo open before the
+next live attempt. The existing call/browser session was not changed. Reading
+the entire 25-account list and migrating the three supported services remain
+unverified. See [run evidence](evidence/duo-only-run-2026-11-30.json).

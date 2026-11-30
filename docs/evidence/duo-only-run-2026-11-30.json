@@ -74,5 +74,34 @@
     "source_service_login_acceptance_verified": false,
     "two_mac_isolation_verified": false
   },
-  "user_action_requested": "Open Duo on the iPhone, then lock it near the Mac so the current app screen can be inspected."
+  "user_action_requested": "Bring Mirroring onto the current desktop with Duo open and leave it foreground for the scan.",
+  "duo_layout_fix": {
+    "build": {
+      "revision": "54f28a9a26d211482ba737b5745e822e7bde3ac4",
+      "bundle": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/54f28a9a26d2/MFA Onboarding.app",
+      "archive": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/54f28a9a26d2/MFA-Onboarding-54f28a9a26d2.zip",
+      "bundle_id": "com.demo.mfa.onboarding",
+      "url_scheme": "mfademo",
+      "preview": false,
+      "code_signing_mode": "ad-hoc",
+      "notarized": false,
+      "runtime_bundled": true,
+      "runtime_manifest_sha256": "7f64b7634ecda52228317eb9d15cf87fc469e63bd834e57aa133dcc086c59665",
+      "binary_sha256": "13f2672b1d1bfaee60059fbc90d034c5294bb7ed26df52a21203bd419a099586",
+      "archive_sha256": "1ae1d349f85ca619a631b3d8718609c7418d31a64d08437ce6a218687c88d243"
+    },
+    "python_tests": 158,
+    "device_permissions": "both native probes green",
+    "tester_opened_duo": true,
+    "observed_accounts_heading_count": 25,
+    "image_logo_layout_without_text_brand": true,
+    "live_discovery": "needs_tester / phone_observation_failed",
+    "last_operation": "wait_stable",
+    "focus_diagnostic": {
+      "frontmost_owner": "Google Chrome",
+      "mirror_frontmost": false,
+      "mirror_on_current_desktop": false
+    },
+    "awaiting": "Tester brings Mirroring onto the current desktop, opens Duo and leaves it foreground for the scan."
+  }
 }
