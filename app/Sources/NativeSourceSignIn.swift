@@ -105,7 +105,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
                 [kAXButtonRole, kAXPopUpButtonRole, "AXMenuButton"].contains(role(node)) && labels(node).contains { $0 == "Incognito" || $0.hasPrefix("Incognito (") }
             }
         }
-        guard incognito == (run.mode == .incognito) else { diagnostic = "mode"; return Page(state: .needsAttention(.contextChanged)) }
+        guard incognito == (run.mode == .incognito) else { diagnostic = "mode"; return Page(state: boundWindow == nil ? .waiting : .needsAttention(.contextChanged)) }
         let webAreas = native.filter { role($0) == "AXWebArea" }
         let omniboxes = native.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
         guard webAreas.count == 1, omniboxes.count == 1, let pageURL = url(webAreas[0]), run.service.permits(pageURL) else { return Page(state: .waiting) }
@@ -137,7 +137,8 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let loginPath: Bool
         switch run.service {
         case .facebook: loginPath = path == "/" || ["/login", "/checkpoint", "/two_step_verification", "/auth_platform"].contains { path.hasPrefix($0) }
-        case .github: loginPath = path == "/login" || path == "/session" || path.hasPrefix("/sessions/two-factor")
+        case .github: loginPath = path == "/login" || path == "/session" || path.hasPrefix("/sessions/two-factor") ||
+            (path == "/settings/security" && content.contains { role($0) == "AXHeading" && labelled($0, ["confirm access"]) })
         case .google: loginPath = pageURL.host == "accounts.google.com" && (["/v3/signin", "/signin", "/servicelogin"].contains { path.hasPrefix($0) })
         }
         if loginPath {
@@ -146,7 +147,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             }
             let usernames = fields.filter { !secure($0) && labelled($0, ["email address or phone number", "email or phone", "email address", "username or email address", "email"]) }
             let passwords = fields.filter { secure($0) && labelled($0, ["password", "enter your password"]) }
-            let codes = fields.filter { !secure($0) && labelled($0, ["authentication code", "verification code", "enter code", "enter the code", "code", "login code"]) }
+            let codes = fields.filter { !secure($0) && labelled($0, ["authentication code", "verification code", "enter the verification code", "enter code", "enter the code", "code", "login code"]) }
             let submits = buttons.filter { labelled($0, ["sign in", "log in", "login", "next", "continue", "verify", "confirm"]) }
             diagnosticCounts.merge(["usernames": usernames.count, "passwords": passwords.count, "codes": codes.count]) { _, value in value }
             if submits.count == 1 {
@@ -224,7 +225,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard allowed() else { return false }
         AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         if !same(element(application, kAXFocusedUIElementAttribute), field) {
-            guard clickCenter(field) else { return false }
+            guard clickCenter(field, allowed: allowed) else { return false }
             Thread.sleep(forTimeInterval: 0.05)
         }
         guard same(element(application, kAXFocusedUIElementAttribute), field), press(0, flags: .maskCommand), press(51) else { return false }
@@ -254,28 +255,11 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         }
         for (field, string) in zip(page.fields, values) { guard type(string, into: field, allowed: unchanged) else { return false } }
         guard unchanged() else { return false }
-        return clickCenter(submit)
+        return clickCenter(submit, allowed: unchanged)
     }
-    private func clickCenter(_ node: AXUIElement) -> Bool {
-        guard boundFront(), let window = boundWindow else { return false }
-        var supportedActions: CFArray?
-        if AXUIElementCopyActionNames(node, &supportedActions) == .success,
-           (supportedActions as? [String])?.contains("AXScrollToVisible") == true {
-            _ = AXUIElementPerformAction(node, "AXScrollToVisible" as CFString)
-        }
-        guard let rp = value(node, kAXPositionAttribute), CFGetTypeID(rp) == AXValueGetTypeID(),
-              let rs = value(node, kAXSizeAttribute), CFGetTypeID(rs) == AXValueGetTypeID(),
-              let wp = value(window, kAXPositionAttribute), CFGetTypeID(wp) == AXValueGetTypeID(),
-              let ws = value(window, kAXSizeAttribute), CFGetTypeID(ws) == AXValueGetTypeID() else { return false }
-        var p = CGPoint.zero, s = CGSize.zero, origin = CGPoint.zero, size = CGSize.zero
-        guard AXValueGetValue(rp as! AXValue, .cgPoint, &p), AXValueGetValue(rs as! AXValue, .cgSize, &s),
-              AXValueGetValue(wp as! AXValue, .cgPoint, &origin), AXValueGetValue(ws as! AXValue, .cgSize, &size),
-              s.width > 0, s.height > 0 else { return false }
-        let point = CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
-        guard CGRect(origin: origin, size: size).contains(point), boundFront() else { return false }
-        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
-        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); return true
+    private func clickCenter(_ node: AXUIElement, allowed: () -> Bool = { true }) -> Bool {
+        guard let window = boundWindow else { return false }
+        return NativeWebInput.click(node, window: window, allowed: { allowed() && self.boundFront() })
     }
     func navigate(to destination: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id)
@@ -319,16 +303,19 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         }
         let actions = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) && labelled($0, labels) && enabled($0) }
         guard actions.count == 1, allowed() else { return false }
-        return clickCenter(actions[0])
+        return clickCenter(actions[0], allowed: allowed)
     }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let content = setupContent(run: run) else { return false }
-        let safeLabels: Set<String> = ["set up authenticator", "set up authenticator app", "add authenticator app", "change authenticator app"]
+        var safeLabels: Set<String> = ["set up authenticator", "set up authenticator app", "add authenticator app", "change authenticator app"]
+        if run.service == .github && content.contains(where: { role($0) == "AXHeading" && labelled($0, ["confirm access"]) }) {
+            safeLabels.insert("use your authenticator app")
+        }
         let actions = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) && labelled($0, safeLabels) && enabled($0) }
         guard actions.count == 1, let label = labels(actions[0]).first(where: { safeLabels.contains(normalized($0)) }),
               !advancedSetup.contains(label), allowed() else { return false }
         advancedSetup.insert(label)
-        return clickCenter(actions[0])
+        return clickCenter(actions[0], allowed: allowed)
     }
     func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation {
         let page = locate(run: run, expectedIdentity: "")
