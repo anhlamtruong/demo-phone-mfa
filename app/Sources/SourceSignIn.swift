@@ -19,6 +19,9 @@ enum SourceService: String, Codable, CaseIterable, Identifiable {
         case .google: return URL(string: "https://myaccount.google.com/")!
         }
     }
+    func identityURL(for identity: String) -> URL {
+        self == .github && identity.contains("@") ? URL(string: "https://github.com/settings/emails")! : identityURL
+    }
     var mfaURL: URL {
         switch self {
         case .facebook: return URL(string: "https://accountscenter.facebook.com/password_and_security/two_factor")!
@@ -295,7 +298,8 @@ final class SourceSignInController {
             }
             identityRequested = true; update(.checkingIdentity)
             waitingSince = nil; navigationAt = clock()
-            action { driver, run, allowed in driver.navigate(to: run.service.identityURL, run: run, allowed: allowed) }
+            let destination = run.service.identityURL(for: expectedIdentity)
+            action { driver, run, allowed in driver.navigate(to: destination, run: run, allowed: allowed) }
         case .identity(let matches):
             guard matches else { stop(.identityMismatch); return }
             identityVerified = true

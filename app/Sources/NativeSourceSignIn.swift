@@ -105,7 +105,9 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
         let address = text(omniboxes[0], kAXValueAttribute)
         guard let addressURL = URL(string: address.contains("://") ? address : "https://" + address), sameLocation(addressURL, pageURL, service: run.service) else {
             diagnostic = "address"
-            return Page(state: .needsAttention(.contextChanged))
+            // Chrome updates its address bar before replacing the old web area.
+            // Wait for both surfaces to agree; never submit into this interim state.
+            return Page(state: .waiting)
         }
         if boundWindow == nil {
             guard pageURL.fragment == run.marker else { diagnostic = "marker"; return Page(state: .waiting) }
@@ -159,16 +161,25 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
             guard content.contains(where: { role($0) == "AXHeading" }) else { return Page(state: .waiting) }
             return Page(state: fields.contains(where: secure) ? .needsAttention(.unsupportedStep) : .mfaSettings)
         }
-        if pageURL.host == run.service.identityURL.host && path == run.service.identityURL.path.lowercased() {
+        let identityURL = run.service.identityURL(for: expectedIdentity)
+        if pageURL.host == identityURL.host && path == identityURL.path.lowercased() {
             diagnostic = "identity"
             let links = content.filter { role($0) == "AXLink" }
             if run.service == .github && !expectedIdentity.contains("@") {
                 let profiles = links.filter { labelled($0, ["go to your personal profile", "your profile"]) }.compactMap(url)
                 if let profile = profiles.first, profile.host == "github.com" { return Page(state: .identity(matches: profile.path.lowercased() == "/" + expectedIdentity.lowercased())) }
+                let headings = content.filter { role($0) == "AXHeading" }.flatMap { descendants($0, web: true) }
+                let headingProfiles = headings.filter { role($0) == "AXLink" }.compactMap(url)
+                if let profile = headingProfiles.first(where: { $0.host == "github.com" && $0.path.split(separator: "/").count == 1 }) {
+                    return Page(state: .identity(matches: profile.path.lowercased() == "/" + expectedIdentity.lowercased()))
+                }
             }
             let possibleLabels = staticLabels + content.filter { [kAXButtonRole, kAXPopUpButtonRole].contains(role($0)) }.flatMap(labels)
             let expression = try! NSRegularExpression(pattern: #"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+"#, options: .caseInsensitive)
             let emails = Set(possibleLabels.flatMap { label in expression.matches(in: label, range: NSRange(label.startIndex..., in: label)).compactMap { match in Range(match.range, in: label).map { String(label[$0]).lowercased() } } })
+            if run.service == .github && expectedIdentity.contains("@"), !emails.isEmpty {
+                return Page(state: .identity(matches: emails.contains(expectedIdentity.lowercased())))
+            }
             if expectedIdentity.contains("@"), emails.count == 1 { return Page(state: .identity(matches: emails.contains(expectedIdentity.lowercased()))) }
             return Page(state: .waiting)
         }
