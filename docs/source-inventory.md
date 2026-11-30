@@ -80,3 +80,20 @@ Each native bridge operation now uses an owner-only temporary directory for
 captures and an empty isolated helper workspace. It does not load per-user
 phone-harness helper code. The directory is removed when the operation exits,
 including failure or cancellation; no host helper configuration is changed.
+
+The live Mac returned `OC_PythonFloat` values for window dimensions. The probe
+now accepts numeric subclasses while still rejecting booleans and nonfinite
+geometry. Bringing all Mirroring windows forward, rather than only activating
+the process, restored the on-screen window. The native app and bundled harness
+use that activation path; the app also offers Show Mirroring for recovery.
+The subsequent native discovery identified Duo successfully.
+
+A bounded diagnostic inventory then read all 25 rows with zero alignment misses.
+Nine rows had a safe account label but only `Third-Party` as the observed title.
+Those cannot establish a service identity. The normalizer now retains them as
+Unknown issuer / unsupported, preserving their selectors while preventing
+selection. It no longer discards every identified account for this case.
+The default selection list contains only the requested GitHub, Google and
+Facebook services; other/unidentified entries are available for inspection in
+a separate disclosure. This does not claim that unidentified rows have been
+migrated or that their services have been inferred.

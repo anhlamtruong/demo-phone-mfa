@@ -42,6 +42,7 @@ struct SourceAvailability: Decodable, Identifiable {
         case "search_changed": return "The phone's search changed during the check. Try again while the phone is idle."
         case "search_result_uncertain": return "The search result could not be identified safely. Open this authenticator and try again."
         case "app_identity_not_verified": return "The opened screen did not confirm this authenticator's identity."
+        case "inventory_incomplete": return "The complete account list could not be verified. Check this app again before reading accounts."
         default: return "The phone screen could not be read. Check Mirroring and try again."
         }
     }
@@ -100,7 +101,9 @@ struct SourcesView: View {
                   HStack {
                     VStack(alignment: .leading, spacing: 3) {
                       Text(source.name).fontWeight(.medium)
-                      if let result = vm.sourceResults.first(where: { $0.id == source }) {
+                      if vm.inventoryRunning && source == .duo {
+                          Text("Reading accounts…").font(.system(size: 12)).foregroundStyle(.secondary)
+                      } else if let result = vm.sourceResults.first(where: { $0.id == source }) {
                           Text(result.status.label)
                               .font(.system(size: 12))
                               .foregroundStyle(result.status == .detected ? Color.green : Color.secondary)
@@ -119,7 +122,7 @@ struct SourcesView: View {
                     .disabled(vm.sourceScanRunning || vm.inventoryRunning)
                     .accessibilityLabel((vm.skippedSources.contains(source) ? "Include " : "Skip ") + source.name)
                   }
-                  if let result = vm.sourceResults.first(where: { $0.id == source }) {
+                  if let result = vm.sourceResults.first(where: { $0.id == source }), !(vm.inventoryRunning && source == .duo) {
                       Text(result.guidance).font(.system(size: 11)).foregroundStyle(.secondary)
                   }
                 }
@@ -136,7 +139,7 @@ struct SourcesView: View {
                 Text(vm.inventoryMessage).font(.system(size: 12)).foregroundStyle(.secondary)
             }
             ScrollView {
-                ForEach(vm.inventoryAccounts) { account in
+                ForEach(vm.inventoryAccounts.filter { $0.service != .unsupported }) { account in
                     HStack(alignment: .top) {
                         Toggle("", isOn: Binding(
                             get: { vm.selectedSourceAccountIDs.contains(account.id) },
@@ -151,6 +154,18 @@ struct SourcesView: View {
                         Spacer()
                     }
                     .padding(10)
+                }
+                let otherEntries = vm.inventoryAccounts.filter { $0.service == .unsupported }
+                if !otherEntries.isEmpty {
+                    DisclosureGroup("\(otherEntries.count) other or unidentified entries — not selected") {
+                        ForEach(otherEntries) { account in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(account.issuer).fontWeight(.medium)
+                                Text(account.account)
+                                Text(account.guidance).font(.system(size: 11)).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                        }
+                    }
                 }
             }
             if !vm.inventoryAccounts.isEmpty {

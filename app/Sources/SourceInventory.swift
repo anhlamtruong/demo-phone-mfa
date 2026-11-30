@@ -14,6 +14,7 @@ struct SourceAccount: Decodable, Identifiable, Equatable {
     let service: MigrationService
     var canSelect: Bool { kind == .thirdPartyOTP && service != .unsupported }
     var guidance: String {
+        if kind == .unknown && issuer == "Unknown issuer" { return "Service name could not be identified. Review this entry on the phone before selecting it." }
         if kind == .unknown { return "Factor type not verified. Duo-managed factors need a separate setup path." }
         if service == .unsupported { return "This service does not have a verified migration adapter yet." }
         return "Requires setup at the service. Reading a Duo code does not export its secret."
@@ -28,7 +29,10 @@ struct SourceInventoryReport {
     let accounts: [SourceAccount]
     var message: String {
         switch status {
-        case .ready: return accounts.isEmpty ? "Duo has no accounts to select." : "Duo account list read. Select accounts for migration; no settings have changed."
+        case .ready:
+            if accounts.isEmpty { return "Duo has no accounts to select." }
+            let supported = accounts.filter { $0.service != .unsupported }.count
+            return "Read \(accounts.count) Duo entries. \(supported) match GitHub, Google or Facebook. Other or unidentified entries are not selected. No settings have changed."
         case .locked: return "Unlock Duo on your phone, then lock the phone for Mirroring and scan again."
         case .needsTester: return "The complete Duo account list could not be verified. Check the phone and scan again."
         case .unavailable: return "Phone connection was lost. Reconnect before scanning accounts again."
@@ -69,7 +73,8 @@ struct SourceInventoryReport {
             let title = String(account.selector.dropLast(suffix.count))
             let isThirdParty = title.range(of: #"Third-Party$"#, options: [.regularExpression, .caseInsensitive]) != nil
             let issuer = title.replacingOccurrences(of: #"(?:\s*[-–—]\s*)?Third-Party$"#, with: "", options: [.regularExpression, .caseInsensitive]).trimmingCharacters(in: .whitespaces)
-            guard issuer == account.issuer, isThirdParty == (account.kind == .thirdPartyOTP),
+            let unidentified = issuer.isEmpty && isThirdParty && account.issuer == "Unknown issuer" && account.kind == .unknown
+            guard (unidentified || (issuer == account.issuer && isThirdParty == (account.kind == .thirdPartyOTP))),
                   account.service == (MigrationService(rawValue: issuer.lowercased()) ?? .unsupported) else { throw PhoneBridgeFailure.invalidResponse }
         }
         return SourceInventoryReport(source: .duo, phoneReady: true, status: event.status, accounts: event.accounts)

@@ -10,8 +10,9 @@ receives assigned links, restores enrollment from Keychain, and requests login
 configuration/OTP. The owner-approved login/OTP stack is deployed. The current
 one-Mac phase has restored a private real assignment and the native app completed
 a signed-out Incognito login with exact identity and Alan's Team checks.
-Extension-session, import and both-Mac acceptance remain incomplete. A third
-record-observation route is staged in source but has not been deployed yet.
+Extension-session, import and both-Mac acceptance remain incomplete. The third
+record-observation route is now deployed and its HTTPS/native-client read path
+has been checked against the real assigned configuration.
 
 ## Assignment flow
 
@@ -78,7 +79,7 @@ Actual values must be provisioned through the owner's authenticated AWS tools,
 not committed files, chat, issue comments or app binaries. Use a group-scoped
 AuthN8 API token for the bootstrap entry, with an appropriate expiry.
 
-### Staged exact-record observation
+### Exact-record observation
 
 `POST /v1/authn8/record-observation` uses the same current-assignment authorizer
 and requires exactly `run_id`, `record_id`, `name`, and nullable `issuer_domain`.
@@ -98,11 +99,14 @@ assignment, or a stale observation. The Python broker and Swift decoder share
 one public JSON fixture. The import controller still needs to supply a real
 receipt and connect these observations to its subsequent verification steps.
 
-The staged template adds one authenticated route (16 resources total) and embeds
+The updated template adds one authenticated route (16 resources total) and embeds
 the reviewed read client into the existing Lambda source. Runtime IAM actions,
 the secret namespace, KMS reference and invoke restrictions are unchanged.
-Account-aware validation and deployment remain pending renewed AWS access and
-explicit approval of the final change set.
+The reviewed change set reached UPDATE_COMPLETE after the owner requested
+continuation. All three routes use the custom authorizer and both functions are
+Active. A real HTTPS/native-client test verified a bound absent-record response,
+401 without authentication, and 400 for invalid/extra request fields. It did not
+generate an OTP or mutate an account. This is not a completed migration.
 
 ## Stack and deployment
 

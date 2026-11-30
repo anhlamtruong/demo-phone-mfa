@@ -35,6 +35,11 @@ struct SourceInventoryTests {
         let report = try SourceInventoryReport.parse(valid)
         precondition(report.accounts.count == 3 && report.accounts[0].canSelect)
         precondition(report.accounts[1].selector.hasSuffix("#2") && !report.accounts[2].canSelect)
+        var unknown = account()
+        unknown["issuer"] = "Unknown issuer"; unknown["kind"] = "unknown"; unknown["service"] = "unsupported"
+        unknown["selector"] = "Third-Party :: fixture@example.invalid"
+        let unidentified = try SourceInventoryReport.parse(event([unknown]))
+        precondition(!unidentified.accounts[0].canSelect && unidentified.accounts[0].guidance.contains("could not be identified"))
         let lost = try SourceInventoryReport.parse(event([account()], phone: "unavailable"))
         precondition(lost.accounts.isEmpty)
         for (key, value) in [("account", "123456"), ("service", "google"), ("selector", "GitHub :: wrong"), ("id", "duo-2")] {

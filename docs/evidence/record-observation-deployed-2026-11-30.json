@@ -1,0 +1,49 @@
+{
+  "checked_on": "2026-11-30",
+  "change_set": "arn:aws:cloudformation:us-east-1:617394174723:changeSet/record-observation-46abeee-20261130165452/dc7fad5d-a1b2-46b2-8006-be7dbe0786bd",
+  "template_sha256": "aad8720fa8f09822d978e00373e8529a67fb77dee4612e608533e11d185efd39",
+  "stack_status": "UPDATE_COMPLETE",
+  "resource_count": 16,
+  "routes": [
+    {
+      "route": "POST /v1/authn8/record-observation",
+      "authorization": "CUSTOM",
+      "authorizer": "v8iap9"
+    },
+    {
+      "route": "POST /v1/authn8/login-configuration",
+      "authorization": "CUSTOM",
+      "authorizer": "v8iap9"
+    },
+    {
+      "route": "POST /v1/authn8/otp",
+      "authorization": "CUSTOM",
+      "authorizer": "v8iap9"
+    }
+  ],
+  "functions": [
+    {
+      "logical_id": "AuthorizerFunction",
+      "name": "demo-phone-mfa-onboarding-AuthorizerFunction-AhwIpjLjuwtk",
+      "code_sha256": "hWluClYGpE6iVmfl74clOnGLRSYsWO7LUtmgKpzTpYU=",
+      "state": "Active",
+      "last_update_status": "Successful"
+    },
+    {
+      "logical_id": "BrokerFunction",
+      "name": "demo-phone-mfa-onboarding-BrokerFunction-DhLwWEJ4mGA0",
+      "code_sha256": "hWluClYGpE6iVmfl74clOnGLRSYsWO7LUtmgKpzTpYU=",
+      "state": "Active",
+      "last_update_status": "Successful"
+    }
+  ],
+  "operation_events": {
+    "event_count": 14,
+    "failures": [],
+    "operation_statuses": [
+      "IN_PROGRESS",
+      "SUCCEEDED"
+    ]
+  },
+  "full_migration_verified": false
+}

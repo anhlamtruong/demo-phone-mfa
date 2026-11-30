@@ -23,9 +23,10 @@ def duo_accounts(cards):
         account = safe_label(card.get("account"))
         third_party = re.search(r"(?:\s*[-–—]\s*)?Third-Party$", label, re.I)
         issuer = label[:third_party.start()].strip() if third_party else label
-        if not issuer:
-            raise ValueError("invalid_account_metadata")
-        kind = "third_party_otp" if third_party else "unknown"
+        unidentified = not issuer
+        if unidentified:
+            issuer = "Unknown issuer"
+        kind = "third_party_otp" if third_party and not unidentified else "unknown"
         service = {"github": "github", "facebook": "facebook", "google": "google"}.get(issuer.casefold(), "unsupported")
         base = label + " :: " + account
         seen[base] = seen.get(base, 0) + 1

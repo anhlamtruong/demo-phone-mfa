@@ -1,0 +1,16 @@
+{
+  "checked_on": "2026-11-30",
+  "uses_real_assignment": true,
+  "https_bound_absence": true,
+  "missing_auth_status": 401,
+  "invalid_target_status": 400,
+  "extra_field_status": 400,
+  "native": {
+    "native_probe_passed": true,
+    "present": false
+  },
+  "otp_requested": false,
+  "account_mutation": false,
+  "passed": true,
+  "scope": "Bound absent-record observation and request rejection, not an account import or service-acceptance test"
+}

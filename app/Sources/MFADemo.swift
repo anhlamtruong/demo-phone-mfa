@@ -288,7 +288,7 @@ class DemoViewModel: ObservableObject {
             self.iphoneConnected = self.phoneMonitor.isReady
             self.phoneConnectionMessage = self.phoneMonitor.state.message
             self.phoneCheckRunning = self.phoneMonitor.isChecking
-            if !self.iphoneConnected {
+            if !self.iphoneConnected && self.phoneMonitor.state != .discovering {
                 self.inventoryAccounts = []
                 self.selectedSourceAccountIDs = []
                 self.sourceResults = self.sourceResults.map { source in
@@ -737,6 +737,13 @@ class DemoViewModel: ObservableObject {
                     if report.phoneReady && report.status == .ready {
                         self.sourceResults = self.sourceResults.map {
                             $0.id == source ? SourceAvailability(id: source, status: .detected, reason: "app_identity_verified") : $0
+                        }
+                    } else if report.phoneReady {
+                        self.sourceResults = self.sourceResults.map {
+                            guard $0.id == source else { return $0 }
+                            return SourceAvailability(id: source,
+                                status: report.status == .locked ? .locked : .needsTester,
+                                reason: report.status == .locked ? "tester_unlock_required" : "inventory_incomplete")
                         }
                     }
                 case .failure:

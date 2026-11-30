@@ -33,6 +33,17 @@ class PhoneInventoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 duo_accounts([card(account=value)])
 
+    def test_missing_issuer_does_not_discard_other_identified_accounts(self):
+        accounts = duo_accounts([card(), card("Third-Party", "unidentified@example.invalid")])
+        parsed = parse_inventory(wire(event(accounts)))
+        self.assertEqual(parsed["accounts"][0]["service"], "github")
+        unknown = parsed["accounts"][1]
+        self.assertEqual((unknown["issuer"], unknown["kind"], unknown["service"]), ("Unknown issuer", "unknown", "unsupported"))
+        self.assertEqual(unknown["selector"], "Third-Party :: unidentified@example.invalid")
+        unknown["service"] = "google"
+        with self.assertRaises(ValueError):
+            parse_inventory(wire(event(parsed["accounts"])))
+
     def test_malformed_metadata_cannot_enable_wrong_service_or_card(self):
         for key, bad in [("service", "google"), ("occurrence", 3), ("id", "duo-2"),
                          ("selector", "GitHub - Third-Party :: other"), ("source", "google")]:

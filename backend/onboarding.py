@@ -125,7 +125,9 @@ def parse_inventory(stdout):
             raise ValueError("invalid_inventory")
         title = selector[:len(selector) - len(" :: " + name + suffix)]
         normalized = re.sub(r"(?:\s*[-–—]\s*)?Third-Party$", "", title, flags=re.I).strip()
-        if normalized != issuer or (account["kind"] == "third_party_otp") != bool(re.search(r"Third-Party$", title, re.I)):
+        third_party = bool(re.search(r"Third-Party$", title, re.I))
+        unidentified = not normalized and third_party and issuer == "Unknown issuer" and account["kind"] == "unknown"
+        if not unidentified and (normalized != issuer or (account["kind"] == "third_party_otp") != third_party):
             raise ValueError("invalid_inventory")
         expected_service = {"github": "github", "facebook": "facebook", "google": "google"}.get(issuer.casefold(), "unsupported")
         if account["service"] != expected_service:
