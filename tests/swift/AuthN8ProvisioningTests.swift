@@ -1,0 +1,234 @@
+import Foundation
+
+private let runOne = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+private let runTwo = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
+private let testerOne = UUID(uuidString: "00000000-0000-4000-8000-000000001001")!
+private let testerTwo = UUID(uuidString: "00000000-0000-4000-8000-000000001002")!
+private let publicToken = String(repeating: "A", count: 43)
+private let now = Date(timeIntervalSince1970: 1500)
+
+private func loginObject(run: UUID = runOne, tester: UUID = testerOne) -> [String: Any] {
+    ["version": 1, "run_id": run.uuidString.lowercased(), "tester_id": tester.uuidString.lowercased(),
+     "expires_at": 2500, "expected_team": "Public Fixture Team", "otp_available": true,
+     "authn8": ["email": tester == testerOne ? "one@example.invalid" : "two@example.invalid", "password": "public-fixture-password"]]
+}
+private func data(_ value: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: value) }
+private func login(run: UUID = runOne, tester: UUID = testerOne) -> ProvisionedAuthN8Login {
+    try! JSONDecoder().decode(ProvisionedAuthN8Login.self, from: data(loginObject(run: run, tester: tester)))
+}
+private func invite(_ run: UUID = runOne) -> OnboardingInvitation { OnboardingInvitation(runID: run, token: publicToken) }
+private func link(_ run: UUID = runOne) -> URL { URL(string: "mfademo://enroll/" + run.uuidString.lowercased() + "#" + publicToken)! }
+private func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+private func rejects(_ operation: () throws -> Void) {
+    do { try operation(); preconditionFailure("Invalid provisioning input accepted") } catch {}
+}
+
+final class ProvisioningAPIFixture: URLProtocol {
+    static var observed: [URLRequest] = []
+    static var status = 200
+    static var body = Data()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.observed.append(request)
+        let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class FixtureEnrollmentStore: EnrollmentPersistence {
+    var items: [String: StoredEnrollment] = [:]
+    var saves = 0
+    var failRemove = false
+    func load(issuer: String) throws -> StoredEnrollment? { items[issuer] }
+    func save(_ enrollment: StoredEnrollment, issuer: String) throws { saves += 1; items[issuer] = enrollment }
+    func remove(issuer: String) throws {
+        if failRemove { throw ProvisioningClientError.keychainUnavailable }
+        items[issuer] = nil
+    }
+}
+final class FixtureProvisioningRequest: ProvisioningRequest {
+    var cancelled = false
+    func cancel() { cancelled = true }
+}
+final class FixtureProvisioning: AuthN8Provisioning {
+    let issuer = "https://broker.example.invalid/test"
+    var logins: [(OnboardingInvitation, StoredEnrollment?, (Result<ProvisionedAuthN8Login, ProvisioningClientError>) -> Void, FixtureProvisioningRequest)] = []
+    var otps: [(StoredEnrollment, (Result<AuthN8OneTimeCode, ProvisioningClientError>) -> Void, FixtureProvisioningRequest)] = []
+    func login(invitation: OnboardingInvitation, pinned: StoredEnrollment?,
+               completion: @escaping (Result<ProvisionedAuthN8Login, ProvisioningClientError>) -> Void) -> ProvisioningRequest? {
+        let request = FixtureProvisioningRequest()
+        logins.append((invitation, pinned, completion, request))
+        return request
+    }
+    func otp(enrollment: StoredEnrollment,
+             completion: @escaping (Result<AuthN8OneTimeCode, ProvisioningClientError>) -> Void) -> ProvisioningRequest? {
+        let request = FixtureProvisioningRequest()
+        otps.append((enrollment, completion, request))
+        return request
+    }
+}
+
+@main
+struct AuthN8ProvisioningTests {
+    static func main() throws {
+        try invitationAndResponseTests()
+        try transportTests()
+        try lifecycleTests()
+        print("PASS: enrollment links, issuer/run/member pins, cookie-free broker transport, persistence and stale/cancelled response guards")
+    }
+    static func invitationAndResponseTests() throws {
+        let invitation = try OnboardingInvitation.parse(link())
+        precondition(invitation == invite())
+        precondition(!String(reflecting: invitation).contains(publicToken))
+        for raw in [
+            "https://enroll/" + runOne.uuidString.lowercased() + "#" + publicToken,
+            "mfademo://elsewhere/" + runOne.uuidString.lowercased() + "#" + publicToken,
+            "mfademo://enroll/../other#" + publicToken,
+            "mfademo://enroll/" + runOne.uuidString.lowercased() + "?broker=https://other.invalid#" + publicToken,
+            "mfademo://enroll/" + runOne.uuidString.lowercased() + "#short"
+        ] { rejects { _ = try OnboardingInvitation.parse(URL(string: raw)!) } }
+        for raw in ["http://broker.example.invalid", "https://user:password@broker.example.invalid",
+                    "https://broker.example.invalid?token=x", "https://broker.example.invalid/#x",
+                    "https://broker.example.invalid:8443", "https://broker.example.invalid/path/../other"] {
+            rejects { _ = try ProvisioningEndpoint(URL(string: raw)!) }
+        }
+        let endpoint = try ProvisioningEndpoint(URL(string: "https://BROKER.example.invalid/test/")!)
+        precondition(endpoint.issuer == "https://broker.example.invalid/test")
+        let assigned = try AuthN8ProvisioningClient.decodeLogin(data(loginObject()), invitation: invitation, pinned: nil, now: now)
+        precondition(!String(reflecting: assigned).contains("public-fixture-password"))
+        let stored = StoredEnrollment(invitation: invitation, login: assigned)
+        let encoded = String(data: try JSONEncoder().encode(stored), encoding: .utf8)!
+        precondition(!encoded.contains("public-fixture-password") && !encoded.contains("api_token"))
+        rejects { _ = try AuthN8ProvisioningClient.decodeLogin(data(loginObject(run: runTwo)), invitation: invitation, pinned: nil, now: now) }
+        rejects { _ = try AuthN8ProvisioningClient.decodeLogin(data(loginObject(tester: testerTwo)), invitation: invitation, pinned: stored, now: now) }
+        for field in ["expected_team", "authn8"] {
+            var object = loginObject()
+            object[field] = field == "authn8" ? ["email": "invalid", "password": ""] as Any : "" as Any
+            rejects { _ = try AuthN8ProvisioningClient.decodeLogin(data(object), invitation: invitation, pinned: nil, now: now) }
+        }
+        var expired = loginObject(); expired["expires_at"] = 1499
+        rejects { _ = try AuthN8ProvisioningClient.decodeLogin(data(expired), invitation: invitation, pinned: nil, now: now) }
+        let otp: [String: Any] = ["version": 1, "run_id": runOne.uuidString, "tester_id": testerOne.uuidString,
+                                  "expires_at": 2500, "code": "000123"]
+        let code = try AuthN8ProvisioningClient.decodeOTP(data(otp), enrollment: stored, now: now)
+        precondition(code.value == "000123" && !String(reflecting: code).contains("000123"))
+        for (field, value) in [("tester_id", testerTwo.uuidString as Any), ("code", 123456 as Any), ("expires_at", 1499 as Any)] {
+            var invalid = otp; invalid[field] = value
+            rejects { _ = try AuthN8ProvisioningClient.decodeOTP(data(invalid), enrollment: stored, now: now) }
+        }
+    }
+    static func transportTests() throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProvisioningAPIFixture.self]
+        let endpoint = try ProvisioningEndpoint(URL(string: "https://broker.example.invalid/test")!)
+        let client = AuthN8ProvisioningClient(endpoint: endpoint, configuration: configuration, clock: { now })
+        ProvisioningAPIFixture.body = data(loginObject())
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<ProvisionedAuthN8Login, ProvisioningClientError>?
+        client.login(invitation: invite(), pinned: nil) { result = $0; done.signal() }
+        precondition(done.wait(timeout: .now() + 5) == .success)
+        guard case .success = result else { preconditionFailure("Fixture provisioning failed") }
+        let request = ProvisioningAPIFixture.observed.last!
+        precondition(request.url?.absoluteString == "https://broker.example.invalid/test/v1/authn8/login-configuration")
+        precondition(request.httpMethod == "POST" && request.url?.query == nil)
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + publicToken)
+        precondition(request.value(forHTTPHeaderField: "Cookie") == nil && !request.httpShouldHandleCookies)
+        precondition(request.value(forHTTPHeaderField: "X-Onboarding-Run") == runOne.uuidString.lowercased())
+        var body = request.httpBody ?? Data()
+        if body.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 512)
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                precondition(count >= 0)
+                if count == 0 { break }
+                body.append(contentsOf: buffer.prefix(count))
+                precondition(body.count <= 2048)
+            }
+        }
+        let fields = try JSONSerialization.jsonObject(with: body) as! [String: String]
+        precondition(fields == ["run_id": runOne.uuidString.lowercased()])
+        ProvisioningAPIFixture.status = 401
+        ProvisioningAPIFixture.body = Data("private server error body".utf8)
+        var denied = false
+        client.login(invitation: invite(), pinned: nil) { value in
+            if case .failure(.unauthorized) = value { denied = true }
+            done.signal()
+        }
+        precondition(done.wait(timeout: .now() + 5) == .success && denied)
+        ProvisioningAPIFixture.status = 200
+    }
+    static func lifecycleTests() throws {
+        let client = FixtureProvisioning()
+        let store = FixtureEnrollmentStore()
+        let cached = StoredEnrollment(invitation: invite(), login: login())
+        store.items[client.issuer] = cached
+        let vm = DemoViewModel(provisioningClient: client, enrollmentStore: store, clock: { now })
+        vm.restoreAssignedProvisioning()
+        precondition(client.logins.count == 1 && client.logins[0].1?.testerID == testerOne)
+        vm.restoreAssignedProvisioning()
+        precondition(client.logins.count == 1, "View appearances must not repeatedly fetch the assignment")
+        client.logins[0].2(.success(login())); pump()
+        precondition(vm.credentialsProvisioned && store.saves == 1)
+        precondition(!vm.testerIdentityVerified, "Provisioning is not authenticated browser identity proof")
+        vm.acceptOnboardingURL(link(runTwo))
+        precondition(!vm.credentialsProvisioned && store.items[client.issuer] == nil)
+        client.logins[0].2(.success(login())); pump()
+        precondition(!vm.credentialsProvisioned && store.saves == 1, "Discard prior tester's late response")
+        client.logins[1].2(.success(login(run: runTwo, tester: testerTwo))); pump()
+        precondition(vm.credentialsProvisioned && store.items[client.issuer]?.testerID == testerTwo)
+        var otpRejected = false
+        vm.fetchAssignedLoginOTP { if case .failure(.unauthorized) = $0 { otpRejected = true } }
+        precondition(client.otps.count == 1)
+        vm.cancelProvisioning()
+        precondition(client.otps[0].2.cancelled)
+        client.otps[0].1(.success(try AuthN8OneTimeCode(value: "000123"))); pump()
+        precondition(otpRejected && !vm.credentialsProvisioned)
+        let newClient = FixtureProvisioning()
+        let resumed = DemoViewModel(provisioningClient: newClient, enrollmentStore: store, clock: { now })
+        resumed.acceptOnboardingURL(link(runTwo))
+        resumed.restoreAssignedProvisioning()
+        precondition(newClient.logins.count == 1 && newClient.logins[0].1?.testerID == testerTwo,
+                     "A valid repeated assignment retains member pins and cannot be replaced by startup restore")
+        resumed.cancelProvisioning()
+        newClient.logins[0].2(.success(login(run: runTwo, tester: testerTwo))); pump()
+        precondition(!resumed.credentialsProvisioned, "Cancelled configuration cannot become ready")
+
+        let retryClient = FixtureProvisioning()
+        let retryStore = FixtureEnrollmentStore()
+        var testClock = now
+        let retry = DemoViewModel(provisioningClient: retryClient, enrollmentStore: retryStore, clock: { testClock })
+        retry.acceptOnboardingURL(link())
+        retryClient.logins[0].2(.failure(.unavailable)); pump()
+        precondition(retry.canRetryProvisioning && !retry.credentialsProvisioned)
+        retry.retryAssignedProvisioning()
+        precondition(retryClient.logins.count == 2 && retry.provisioningInProgress)
+        retryClient.logins[0].2(.success(login())); pump()
+        precondition(!retry.credentialsProvisioned, "Late response from a failed attempt must not win the retry")
+        retryClient.logins[1].2(.success(login())); pump()
+        precondition(retry.credentialsProvisioned && !retry.canRetryProvisioning)
+        testClock = Date(timeIntervalSince1970: 3000)
+        retry.refreshChecks()
+        precondition(!retry.credentialsProvisioned && retry.assignedMemberLabel.isEmpty)
+        let expiredClient = FixtureProvisioning()
+        let expired = DemoViewModel(provisioningClient: expiredClient, enrollmentStore: retryStore, clock: { testClock })
+        expired.restoreAssignedProvisioning()
+        precondition(expiredClient.logins.isEmpty && expired.provisioningMessage.contains("expired"))
+
+        let lockedStore = FixtureEnrollmentStore()
+        lockedStore.items[client.issuer] = cached
+        lockedStore.failRemove = true
+        let lockedClient = FixtureProvisioning()
+        let locked = DemoViewModel(provisioningClient: lockedClient, enrollmentStore: lockedStore, clock: { now })
+        locked.acceptOnboardingURL(link(runTwo))
+        locked.restoreAssignedProvisioning()
+        precondition(lockedClient.logins.isEmpty && !locked.credentialsProvisioned,
+                     "An inaccessible prior assignment must not silently restore during a tester switch")
+    }
+}

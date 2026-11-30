@@ -16,6 +16,17 @@
     <string>MFADemo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.demo.mfa.enrollment</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>mfademo</string></array>
+        </dict>
+    </array>
     <key>CFBundleIconFile</key>
     <string></string>
     <key>LSMinimumSystemVersion</key>

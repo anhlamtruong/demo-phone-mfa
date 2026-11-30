@@ -137,7 +137,21 @@ class DemoViewModel: ObservableObject {
     @Published var sourceScanRunning = false
     @Published var sourceScanMessage = ""
     @Published private(set) var credentialsProvisioned = false
+    @Published private(set) var assignedMemberLabel = ""
+    @Published private(set) var provisioningInProgress = false
+    @Published private(set) var canRetryProvisioning = false
     @Published private(set) var provisioningMessage = "AuthN8 sign-in will be provisioned by your assigned onboarding link."
+    private let provisioningClient: AuthN8Provisioning?
+    private let enrollmentStore: EnrollmentPersistence
+    private let clock: () -> Date
+    private var enrollment: StoredEnrollment?
+    private var assignedLogin: ProvisionedAuthN8Login?
+    private var provisioningGeneration: UUID?
+    private var provisioningRequest: ProvisioningRequest?
+    private var otpRequest: ProvisioningRequest?
+    private var otpGeneration: UUID?
+    private var triedRestoringEnrollment = false
+    private var pendingAssignment: (OnboardingInvitation, StoredEnrollment?)?
     private var sourceProcess: Process?
     private var sourceGeneration: UUID?
     private var phoneVerifiedAt: Date?
@@ -149,6 +163,7 @@ class DemoViewModel: ObservableObject {
                 browserRun = nil
                 authn8Observation = .unknown
                 extensionSessionVerified = false
+                testerIdentityVerified = false
             }
         }
     }
@@ -157,20 +172,26 @@ class DemoViewModel: ObservableObject {
     // Will be set only by an observed extension interaction in this run's
     // Incognito context; installation and website sign-in are not substitutes.
     @Published private(set) var extensionSessionVerified = false
+    @Published private(set) var testerIdentityVerified = false
     private var browserRun: AuthN8BrowserRun?
     private var isCheckingBrowser = false
 
     var selectedProfile: ChromeProfile? { chromeProfiles.first { $0.id == selectedProfileID } }
     var extensionInstalled: Bool { selectedProfile?.extensionInstalled == true }
     var authn8LoggedIn: Bool {
-        if case .signedIn = authn8Observation { return true }
+        if credentialsProvisioned, let assigned = assignedLogin,
+           assigned.expires_at > clock().timeIntervalSince1970,
+           case .signedIn(let team) = authn8Observation {
+            return team == assigned.expected_team
+        }
         return false
     }
     var authn8Status: String {
         switch authn8Observation {
         case .unknown: return "Open AuthN8 in this run's Incognito window."
-        case .signInRequired: return "Complete AuthN8 sign-in in the visible Incognito window."
-        case .signedIn(let team): return "Signed in to \(team) in Incognito."
+        case .signInRequired: return credentialsProvisioned ? "Assigned sign-in is ready for the visible Incognito window." : "Waiting for the assigned AuthN8 configuration."
+        case .signedIn:
+            return authn8LoggedIn ? "Signed in to the assigned team in Incognito." : "The Incognito session has not been matched to the assigned tester."
         }
     }
 
@@ -179,7 +200,7 @@ class DemoViewModel: ObservableObject {
 
     var allChecksPass: Bool {
         accessibilityOK && screenRecordingOK && iphoneConnected &&
-        chromeRunning && selectedProfile?.extensionReady == true && credentialsProvisioned && authn8LoggedIn && extensionSessionVerified
+        chromeRunning && selectedProfile?.extensionReady == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
     }
 
     var canDiscoverSources: Bool {
@@ -202,11 +223,185 @@ class DemoViewModel: ObservableObject {
         screen == .migrating
     }
 
-    init() {
+    init(provisioningClient: AuthN8Provisioning? = nil,
+         enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init) {
+        if let supplied = provisioningClient {
+            self.provisioningClient = supplied
+        } else if let endpoint = ProvisioningEndpoint.bundled() {
+            self.provisioningClient = AuthN8ProvisioningClient(endpoint: endpoint, clock: clock)
+        } else {
+            self.provisioningClient = nil
+        }
+        self.enrollmentStore = enrollmentStore
+        self.clock = clock
         refreshChecks()
     }
 
+    func restoreAssignedProvisioning() {
+        guard !triedRestoringEnrollment else { return }
+        triedRestoringEnrollment = true
+        guard let client = provisioningClient else {
+            provisioningMessage = "The onboarding service is not configured in this build."
+            return
+        }
+        do {
+            if let stored = try enrollmentStore.load(issuer: client.issuer) {
+                try stored.validate(now: clock())
+                beginProvisioning(invitation: stored.invitation, pinned: stored)
+            }
+        } catch ProvisioningClientError.assignmentExpired {
+            provisioningMessage = "This test assignment has expired. Open a renewed onboarding link."
+        } catch {
+            provisioningMessage = "The saved assignment could not be read. Open your assigned onboarding link."
+        }
+    }
+
+    func acceptOnboardingURL(_ url: URL) {
+        do {
+            let invitation = try OnboardingInvitation.parse(url)
+            guard !isRunning else {
+                provisioningMessage = "Finish or cancel the current migration before changing the tester assignment."
+                return
+            }
+            triedRestoringEnrollment = true
+            guard let client = provisioningClient else {
+                provisioningMessage = "The onboarding service is not configured in this build."
+                return
+            }
+            do {
+                let previous = try enrollmentStore.load(issuer: client.issuer)
+                let pinned = previous?.invitation == invitation ? previous : nil
+                if pinned == nil { try enrollmentStore.remove(issuer: client.issuer) }
+                beginProvisioning(invitation: invitation, pinned: pinned)
+            } catch {
+                cancelProvisioning()
+                browserRun = nil
+                authn8Observation = .unknown
+                extensionSessionVerified = false
+                accounts = []
+                sourceResults = []
+                if sourceScanRunning { cancelSourceScan() }
+                screen = .setup
+                provisioningMessage = "This Mac could not switch the saved tester assignment. Check Keychain access, then reopen the assigned link."
+            }
+        } catch {
+            provisioningMessage = "Use a valid assigned MFA Demo onboarding link."
+        }
+    }
+
+    private func beginProvisioning(invitation: OnboardingInvitation, pinned: StoredEnrollment?) {
+        guard let client = provisioningClient else {
+            provisioningMessage = "The onboarding service is not configured in this build."
+            return
+        }
+        cancelProvisioning()
+        let generation = UUID()
+        provisioningGeneration = generation
+        pendingAssignment = (invitation, pinned)
+        provisioningInProgress = true
+        credentialsProvisioned = false
+        assignedLogin = nil
+        enrollment = nil
+        browserRun = nil
+        authn8Observation = .unknown
+        extensionSessionVerified = false
+        testerIdentityVerified = false
+        accounts = []
+        sourceResults = []
+        if sourceScanRunning { cancelSourceScan() }
+        screen = .setup
+        provisioningMessage = "Receiving this tester's assigned AuthN8 configuration…"
+        provisioningRequest = client.login(invitation: invitation, pinned: pinned) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.provisioningGeneration == generation else { return }
+                self.provisioningRequest = nil
+                self.provisioningInProgress = false
+                switch result {
+                case .failure(let error):
+                    self.canRetryProvisioning = error == .unavailable || error == .rateLimited
+                    self.provisioningMessage = Self.provisioningErrorMessage(error)
+                case .success(let login):
+                    do {
+                        try login.validate(invitation: invitation, pinned: pinned, now: self.clock())
+                        let stored = StoredEnrollment(invitation: invitation, login: login)
+                        self.assignedLogin = login
+                        self.enrollment = stored
+                        self.assignedMemberLabel = login.authn8.email + " • " + login.expected_team
+                        self.credentialsProvisioned = true
+                        do {
+                            try self.enrollmentStore.save(stored, issuer: client.issuer)
+                            self.provisioningMessage = "AuthN8 login assigned. No AuthN8 credentials need to be entered."
+                        } catch {
+                            self.provisioningMessage = "Assignment received. This Mac could not remember it for reopening."
+                        }
+                    } catch {
+                        self.provisioningMessage = Self.provisioningErrorMessage(.invalidResponse)
+                    }
+                }
+            }
+        }
+    }
+
+    static func provisioningErrorMessage(_ error: ProvisioningClientError) -> String {
+        switch error {
+        case .unauthorized, .assignmentExpired: return "The test assignment is expired or unavailable. Open a renewed onboarding link."
+        case .rateLimited: return "The onboarding service is busy. Try again shortly."
+        case .invalidInvitation: return "Use a valid assigned MFA Demo onboarding link."
+        case .invalidEndpoint: return "The onboarding service configuration needs an administrator's update."
+        case .invalidResponse: return "The assigned identity could not be verified. Ask the test administrator to check the assignment."
+        case .keychainUnavailable: return "The saved assignment could not be read on this Mac."
+        case .unavailable: return "The onboarding service is unavailable. Check the connection and try again."
+        }
+    }
+
+    func cancelProvisioning() {
+        provisioningGeneration = nil
+        provisioningRequest?.cancel()
+        otpGeneration = nil
+        otpRequest?.cancel()
+        otpRequest = nil
+        provisioningRequest = nil
+        assignedLogin = nil
+        enrollment = nil
+        assignedMemberLabel = ""
+        credentialsProvisioned = false
+        testerIdentityVerified = false
+        provisioningInProgress = false
+        canRetryProvisioning = false
+        pendingAssignment = nil
+    }
+
+    func retryAssignedProvisioning() {
+        guard canRetryProvisioning, !provisioningInProgress, !isRunning, let pending = pendingAssignment else { return }
+        beginProvisioning(invitation: pending.0, pinned: pending.1)
+    }
+
+    func fetchAssignedLoginOTP(completion: @escaping (Result<AuthN8OneTimeCode, ProvisioningClientError>) -> Void) {
+        guard let client = provisioningClient, let enrollment = enrollment, credentialsProvisioned,
+              let generation = provisioningGeneration else { completion(.failure(.unauthorized)); return }
+        otpRequest?.cancel()
+        let attempt = UUID()
+        otpGeneration = attempt
+        otpRequest = client.otp(enrollment: enrollment) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.provisioningGeneration == generation, self.otpGeneration == attempt else {
+                    completion(.failure(.unauthorized)); return
+                }
+                self.otpRequest = nil
+                if case .failure(let error) = result { self.provisioningMessage = Self.provisioningErrorMessage(error) }
+                completion(result)
+            }
+        }
+    }
+
     func refreshChecks() {
+        if let assigned = assignedLogin, assigned.expires_at <= clock().timeIntervalSince1970 {
+            cancelProvisioning()
+            browserRun = nil
+            authn8Observation = .unknown
+            extensionSessionVerified = false
+            provisioningMessage = "This test assignment has expired. Open a renewed onboarding link."
+        }
         accessibilityOK = PermissionChecker.isAccessibilityGranted()
         screenRecordingOK = PermissionChecker.isScreenRecordingGranted()
         mirroringOpen = PermissionChecker.isIPhoneMirroringRunning()
@@ -235,6 +430,7 @@ class DemoViewModel: ObservableObject {
                         guard let self = self else { return }
                         self.isCheckingBrowser = false
                         if self.browserRun == run {
+                            if self.authn8Observation != observation { self.testerIdentityVerified = false }
                             self.authn8Observation = observation
                             if observation == .unknown || observation == .signInRequired {
                                 self.extensionSessionVerified = false
@@ -359,6 +555,10 @@ class DemoViewModel: ObservableObject {
     }
 
     func openDashboard() {
+        guard credentialsProvisioned else {
+            browserSetupMessage = "Waiting for the assigned AuthN8 configuration. No AuthN8 credentials need to be typed."
+            return
+        }
         guard let profile = selectedProfile,
               let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
             browserSetupMessage = "Choose a Chrome profile first."
@@ -573,14 +773,16 @@ struct ContentView: View {
             }
         }
         .frame(width: 560, height: 760)
-        .onAppear { vm.startPollingChecks() }
+        .onAppear { vm.restoreAssignedProvisioning(); vm.startPollingChecks() }
         .onDisappear { vm.stopPollingChecks() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             vm.refreshChecks()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             vm.cancelSourceScan()
+            vm.cancelProvisioning()
         }
+        .onOpenURL { vm.acceptOnboardingURL($0) }
     }
 }
 
@@ -677,6 +879,7 @@ struct SetupView: View {
                     action: { vm.openDashboard() }
                 )
                 ChecklistRow(title: "AuthN8 Login Provisioned", isChecked: vm.credentialsProvisioned)
+                ChecklistRow(title: "Tester Identity Verified", isChecked: vm.testerIdentityVerified)
                 ChecklistRow(
                     title: "Extension Session Verified",
                     isChecked: vm.extensionSessionVerified
@@ -687,13 +890,19 @@ struct SetupView: View {
             VStack(spacing: 6) {
                 Text(vm.authn8Status)
                 Text(vm.provisioningMessage)
+                if !vm.assignedMemberLabel.isEmpty { Text(vm.assignedMemberLabel) }
+                if vm.provisioningInProgress {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel Assignment Connection") { vm.cancelProvisioning() }
+                }
+                if vm.canRetryProvisioning { Button("Retry Assignment") { vm.retryAssignedProvisioning() } }
                 Text("Extension sign-in must be checked separately from website sign-in.")
                 if !vm.accessibilityOK || !vm.screenRecordingOK {
                     Text("Already granted access? Quit and reopen MFA Demo if a permission stays red.")
                 }
                 Button("Refresh Checks") { vm.refreshChecks() }
                 Button("Open AuthN8 Incognito") { vm.openDashboard() }
-                    .disabled(vm.selectedProfile == nil)
+                    .disabled(vm.selectedProfile == nil || !vm.credentialsProvisioned)
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
