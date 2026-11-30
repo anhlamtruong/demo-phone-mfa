@@ -4,6 +4,8 @@ No screen capture, OCR, focus change, launch, reconnect, input or raw detail
 leaves this probe. Native interstitial text is reduced to fixed reason codes.
 """
 
+import math
+
 
 CONNECTION_STATES = {"ready", "blocked", "no-window", "not-running", "unavailable"}
 
@@ -16,6 +18,19 @@ def observe_connection(api):
         return "unavailable"
     if not isinstance(state, str) or state not in CONNECTION_STATES:
         return "unavailable"
+    if state == "ready":
+        # Structural readiness can see a connected phone on another Space.
+        # Foreground input requires an on-screen window on this desktop.
+        try:
+            window = api["find_window"]()
+        except Exception:
+            return "unavailable"
+        if window is None:
+            return "not-visible"
+        if (not isinstance(window, dict) or any(type(window.get(k)) not in (int, float)
+                or not math.isfinite(window[k]) or window[k] <= 0 for k in ("w", "h"))):
+            return "unavailable"
+        return "ready"
     if state != "blocked":
         return state
     try:

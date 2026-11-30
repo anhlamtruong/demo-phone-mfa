@@ -17,7 +17,9 @@ private final class InventoryRequest: PhoneOperationRequest {
 }
 private final class InventoryBridge: PhoneOnboarding {
     var requests: [(InventoryRequest, (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void)] = []
-    func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { InventoryRequest() }
+    func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        completion(.success(PhoneConnectionReport(state: .ready))); return InventoryRequest()
+    }
     func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { InventoryRequest() }
     func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         let request = InventoryRequest()
@@ -48,6 +50,7 @@ struct SourceInventoryTests {
         let bridge = InventoryBridge()
         let vm = DemoViewModel(phoneBridge: bridge)
         vm.accessibilityOK = true; vm.screenRecordingOK = true; vm.mirroringOpen = true
+        vm.checkPhoneConnection(); pump()
         vm.sourceResults = [SourceAvailability(id: .duo, status: .detected, reason: "app_identity_verified")]
         precondition(vm.canReadAccounts(from: .duo) && !vm.canReadAccounts(from: .microsoft))
         vm.readSourceAccounts(.duo)

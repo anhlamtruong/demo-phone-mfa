@@ -21,6 +21,7 @@ struct PhoneMirroringActions {
 enum PhoneConnectionState: String, Decodable {
     case ready, blocked, noWindow = "no-window", notRunning = "not-running", unavailable
     case iPhoneInUse = "iphone-in-use", connecting, authenticationRequired = "authentication-required"
+    case notVisible = "not-visible"
     var message: String {
         switch self {
         case .ready: return "Phone connection verified."
@@ -31,6 +32,7 @@ enum PhoneConnectionState: String, Decodable {
         case .iPhoneInUse: return "Lock your iPhone and leave it near this Mac. Waiting for Mirroring to connect…"
         case .connecting: return "Connecting to your iPhone… Keep it locked and nearby."
         case .authenticationRequired: return "Complete the authentication prompt in iPhone Mirroring on this Mac."
+        case .notVisible: return "Bring iPhone Mirroring onto this desktop and keep it visible. A window on another desktop cannot receive phone input."
         }
     }
 }

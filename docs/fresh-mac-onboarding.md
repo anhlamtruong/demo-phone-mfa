@@ -10,7 +10,11 @@ permissions shown in the app, connects and locks their iPhone, selects supported
 accounts, and observes the migration. They do not install Python, Node, an MCP
 client, AWS CLI, or developer tools; they do not enter AuthN8 credentials.
 
-The current phase uses one Mac and the existing AuthN8 account in team `Test`.
+The current phase uses one Mac and the existing AuthN8 account in `Alan's Team`,
+as approved by the owner. Its selected source is Duo Mobile; Microsoft and
+Google Authenticator are skipped for this run. The service accounts in scope
+remain GitHub, Google and Facebook. These run choices do not remove the broader
+two-tester and supported-authenticator acceptance requirements.
 Incognito remains the default. The owner has authorized an explicitly labelled
 normal-profile fallback when Incognito cannot work. A fallback must retain exact
 account/team checks, create a new run binding, and never silently sign out or
@@ -60,8 +64,10 @@ Primary sources:
    a supported vendor interface; a local run UUID is not a Member.
 3. **Visible setup and browser route.** Detect OS support and Chrome availability;
    open the relevant setup UI. Automatically open Mirroring and display
-   lock-nearby/wait/authentication states. Use web import in Incognito as the
-   low-setup destination route. Make extension setup optional for that route.
+   lock-nearby/wait/authentication states. Prepare supported web import in
+   Incognito as an additional destination route. The requested automatic
+   official-extension flow remains a separate required acceptance item; web
+   import alone does not satisfy it.
    Offer the owner-authorized normal-profile fallback visibly, keeping identity
    checks. Never mutate Chrome's protected preferences or bypass OS consent.
 4. **Duo inventory and supported enrollment.** Show exact account labels and a
@@ -103,16 +109,20 @@ by an app download.
 - Setup shows missing prerequisites truthfully and resumes after each user step.
 - Assigned login verifies exact team and tester from a cold session. Wrong-team
   and wrong-user sessions stop rather than becoming a fallback success.
-- Web-import flow succeeds without the extension; extension flow, when chosen,
-  has its own observed setup and session evidence.
+- Web-import flow has its own evidence. The required automatic official-extension
+  flow must also have observed setup, authenticated session, import and ownership
+  evidence; manual import or a web-only path cannot substitute for it.
 - Missing source app is skipped; locked/disconnected/unknown states are distinct.
 - One supported real third-party TOTP account is imported and verified with a
   fresh AuthN8 code accepted by its service. No duplicate on cancel/restart.
 - No secret/OTP/QR/cookie appears in logs, issue evidence, or retained screenshots.
 
-Current evidence does not satisfy this matrix. The native sign-in retest stopped
-at a different-team observation, so it is not a successful cold-login test. The
-owner reports enabling Allow in Incognito, but the app's current metadata parser
-still fails to positively verify extension readiness. These remain explicit
-implementation/verification work, not reasons to ask the tester to preconfigure
+Current evidence does not satisfy this matrix. The one-Mac native sign-in later
+passed from a signed-out Incognito page after the owner approved Alan's Team;
+the app verified the exact identity and team. Chrome 158 extension enablement
+and Allow in Incognito metadata checks also passed. Authenticated extension
+import, full service verification and two-Mac isolation remain unproven. The
+latest live phone blocker is a Mirroring window on another desktop, now exposed
+as a distinct readiness state rather than a green connection. These are still
+implementation/verification tasks, not a requirement for testers to install
 developer tooling.

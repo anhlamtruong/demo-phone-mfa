@@ -118,6 +118,9 @@ class PhoneSourceDiscovery:
             self.last_step = name
         return self.api[name](*args, **kwargs)
 
+    def ready(self):
+        return self.call("connection_state") == "ready" and bool(self.call("find_window"))
+
     def diagnostic(self):
         state = self.call("connection_state")
         kind = state if state in {"ready", "not-running", "no-window"} else "blocked-other"
@@ -134,10 +137,10 @@ class PhoneSourceDiscovery:
         return {"last_step": self.last_step, "connection_kind": kind}
 
     def view(self):
-        boxes = self.call("screen")
         window = self.call("find_window")
         if not window or window.get("h", 0) <= 0:
             raise RuntimeError("phone_unavailable")
+        boxes = self.call("screen")
         return boxes, window
 
     def settle(self):
@@ -180,7 +183,7 @@ class PhoneSourceDiscovery:
                     return ("locked", "tester_unlock_required") if locked_view(boxes, window) else ("detected", "app_identity_verified")
             except Exception:
                 pass
-            if self.call("connection_state") != "ready":
+            if not self.ready():
                 return "unavailable", "phone_not_ready"
         if not self.open_library_search():
             return "needs_tester", "app_library_not_verified"
@@ -220,8 +223,7 @@ class PhoneSourceDiscovery:
         skipped = set(skipped)
         if not skipped.issubset({s["id"] for s in SOURCES}):
             raise ValueError("invalid_source_selection")
-        ready = self.call("connection_state")
-        if ready != "ready":
+        if not self.ready():
             return {"phone_state": "unavailable", "sources": [
                 {"id": s["id"], "status": "skipped" if s["id"] in skipped else "unavailable",
                  "reason": "tester_skipped" if s["id"] in skipped else "phone_not_ready"} for s in SOURCES]}
@@ -233,7 +235,7 @@ class PhoneSourceDiscovery:
             if spec["id"] in skipped:
                 results.append({"id": spec["id"], "status": "skipped", "reason": "tester_skipped"})
                 continue
-            if self.call("connection_state") != "ready":
+            if not self.ready():
                 results.append({"id": spec["id"], "status": "unavailable", "reason": "phone_not_ready"})
                 continue
             try:
@@ -241,10 +243,10 @@ class PhoneSourceDiscovery:
             except Exception:
                 # Exceptions can include raw screen text. Emit only our fixed
                 # reason vocabulary, not the exception or subprocess stderr.
-                if self.call("connection_state") != "ready":
+                if not self.ready():
                     state, reason = "unavailable", "phone_not_ready"
                 else:
                     state, reason = "needs_tester", "phone_observation_failed"
             results.append({"id": spec["id"], "status": state, "reason": reason})
-        return {"phone_state": "ready" if self.call("connection_state") == "ready" else "unavailable",
+        return {"phone_state": "ready" if self.ready() else "unavailable",
                 "sources": results, "diagnostic": self.diagnostic()}

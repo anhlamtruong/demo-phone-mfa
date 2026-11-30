@@ -225,9 +225,11 @@ class DemoViewModel: ObservableObject {
         chromeRunning && chromeProfileAccessOK && selectedProfile?.extensionReady(in: browserMode) == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
     }
 
-    var canDiscoverSources: Bool {
+    var canCheckPhone: Bool {
         accessibilityOK && screenRecordingOK && mirroringOpen && !sourceScanRunning && !inventoryRunning
     }
+
+    var canDiscoverSources: Bool { canCheckPhone && phoneMonitor.isReady }
 
     func canReadAccounts(from source: AuthenticatorSource) -> Bool {
         source == .duo && !skippedSources.contains(source) && canDiscoverSources && sourceResults.contains { $0.id == source && $0.status == .detected }
@@ -1107,7 +1109,7 @@ struct SetupView: View {
                     isChecked: vm.iphoneConnected,
                     actionLabel: "Check Phone",
                     action: { vm.checkPhoneConnection() },
-                    actionEnabled: vm.canDiscoverSources
+                    actionEnabled: vm.canCheckPhone
                 )
                 VStack(alignment: .leading, spacing: 5) {
                     Text(vm.iphoneConnected ? "Phone ready" : "Waiting for iPhone")

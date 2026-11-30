@@ -39,7 +39,9 @@ private final class FixtureClient: AuthN8Provisioning {
     }
 }
 private final class FixturePhone: PhoneOnboarding {
-    func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { FixtureRequest() }
+    func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        completion(.success(PhoneConnectionReport(state: .ready))); return FixtureRequest()
+    }
     func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { FixtureRequest() }
     func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         completion(.success(SourceInventoryReport(source: .duo, phoneReady: true, status: .ready, accounts: [account()])))
@@ -132,6 +134,8 @@ struct MigrationCheckpointTests {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         precondition(vm.credentialsProvisioned)
         vm.accessibilityOK = true; vm.screenRecordingOK = true; vm.mirroringOpen = true
+        vm.checkPhoneConnection()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         vm.sourceResults = [SourceAvailability(id: .duo, status: .detected, reason: "app_identity_verified")]
         vm.readSourceAccounts(.duo)
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))

@@ -38,7 +38,7 @@ struct PhoneConnectionTests {
         print("PASS: phone freshness, disconnect, cancellation, late replies, read-only probe and serialized owned subprocesses")
     }
     static func parserTests() throws {
-        for state in ["ready", "blocked", "no-window", "not-running", "unavailable", "iphone-in-use", "connecting", "authentication-required"] {
+        for state in ["ready", "blocked", "no-window", "not-running", "unavailable", "iphone-in-use", "connecting", "authentication-required", "not-visible"] {
             let value = try PhoneConnectionReport.parse(Data(("ONBOARDING_EVENT:{\"type\":\"phone_state\",\"state\":\"" + state + "\"}\n").utf8))
             precondition(value.state.rawValue == state)
         }
@@ -68,6 +68,7 @@ struct PhoneConnectionTests {
         precondition(phone.scans.isEmpty)
         precondition(PhoneConnectionState.iPhoneInUse.message.contains("Lock your iPhone"))
         precondition(PhoneConnectionState.iPhoneInUse.message.contains("Waiting"))
+        precondition(PhoneConnectionState.notVisible.message.contains("this desktop"))
     }
     static func monitorTests() {
         let client = FakePhoneBridge()
@@ -115,12 +116,23 @@ struct PhoneConnectionTests {
         precondition(client.probes.isEmpty && client.scans.isEmpty)
         vm.accessibilityOK = true; vm.screenRecordingOK = true; vm.mirroringOpen = true
         vm.discoverSources()
+        precondition(client.scans.isEmpty && vm.canCheckPhone && !vm.canDiscoverSources)
+        vm.checkPhoneConnection()
+        client.respond(0, .notVisible); pump()
+        precondition(!vm.canDiscoverSources && vm.phoneSetupStatus.contains("this desktop"))
+        vm.checkPhoneConnection()
+        client.respond(1, .ready); pump()
+        vm.discoverSources()
         precondition(vm.sourceScanRunning && client.scans.count == 1)
         client.scans[0].1(.success(sourceReport())); pump()
         precondition(vm.iphoneConnected && !vm.sourceScanRunning && vm.sourceResults[2].status == .notInstalled)
         vm.suspendVisibleWork()
         precondition(!vm.iphoneConnected && vm.sourceResults.allSatisfy { $0.status == .unavailable },
                      "Losing freshness also invalidates old missing-app skips")
+        vm.discoverSources()
+        precondition(client.scans.count == 1, "A stale phone cannot start another scan")
+        vm.checkPhoneConnection()
+        client.respond(2, .ready); pump()
         vm.discoverSources()
         precondition(client.scans.count == 2 && vm.sourceScanRunning)
         vm.suspendVisibleWork()

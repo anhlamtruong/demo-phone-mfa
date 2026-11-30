@@ -68,3 +68,15 @@ The owner was asked to place Mirroring on that desktop with Duo open before the
 next live attempt. The existing call/browser session was not changed. Reading
 the entire 25-account list and migrating the three supported services remain
 unverified. See [run evidence](evidence/duo-only-run-2026-11-30.json).
+
+The read-only phone probe now also requires an on-screen Mirroring window on
+the current desktop. A structurally connected window elsewhere returns
+`not-visible`, with a checklist instruction to bring it to this desktop.
+Scanning requires a fresh ready probe, while Check Phone remains available for
+recovery. The scanner refuses to activate or open source apps when that window
+is absent. A live read-only probe on the affected Mac returned `not-visible`.
+
+Each native bridge operation now uses an owner-only temporary directory for
+captures and an empty isolated helper workspace. It does not load per-user
+phone-harness helper code. The directory is removed when the operation exits,
+including failure or cancellation; no host helper configuration is changed.

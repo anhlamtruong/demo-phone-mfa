@@ -26,7 +26,7 @@ STATE_REASONS = {
     "needs_tester": REASONS - {"app_identity_verified", "app_library_no_results", "tester_unlock_required", "phone_not_ready", "tester_skipped"},
 }
 CONNECTION_STATES = {"ready", "blocked", "no-window", "not-running", "unavailable",
-                     "iphone-in-use", "connecting", "authentication-required"}
+                     "iphone-in-use", "connecting", "authentication-required", "not-visible"}
 
 
 def parse_discovery(stdout, skipped=()):
@@ -151,9 +151,16 @@ def harness_command(script_path=None, executable=None):
 
 
 def run_phone_script(script, *, timeout, operation):
+    with tempfile.TemporaryDirectory(prefix="mfa-phone-") as workspace:
+        Path(workspace, "helpers").mkdir(mode=0o700)
+        return _run_phone_script(script, timeout=timeout, operation=operation, workspace=workspace)
+
+
+def _run_phone_script(script, *, timeout, operation, workspace):
     process = subprocess.Popen(harness_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
-                        "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"})
+                        "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0",
+                        "TMPDIR": workspace, "PH_AGENT_WORKSPACE": str(Path(workspace, "helpers"))})
     # The native app terminates this bridge on Cancel. Propagate that only to
     # the child we own; never send a signal to the Mirroring app/session.
     previous = None

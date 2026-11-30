@@ -26,9 +26,17 @@ def search(spec, *results):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def test_off_desktop_phone_does_not_activate_or_open_any_app(self):
+        discovery = PhoneSourceDiscovery({"connection_state": lambda: "ready", "find_window": lambda: None,
+            "activate": lambda: self.fail("Activated a phone on another desktop"),
+            "open_app": lambda name: self.fail("Opened an app on another desktop")})
+        report = discovery.discover(skipped=("microsoft", "google"))
+        self.assertEqual(report["phone_state"], "unavailable")
+        self.assertEqual([row["status"] for row in report["sources"]], ["unavailable", "skipped", "skipped"])
+
     def test_tester_skip_never_opens_that_authenticator(self):
         visited = []
-        discovery = PhoneSourceDiscovery({"connection_state": lambda: "ready", "activate": lambda: None})
+        discovery = PhoneSourceDiscovery({"connection_state": lambda: "ready", "find_window": lambda: WINDOW, "activate": lambda: None})
         def inspect(spec):
             visited.append(spec["id"])
             return "detected", "app_identity_verified"
@@ -52,7 +60,7 @@ class SourceEvidenceTest(unittest.TestCase):
 
     def test_already_open_authenticator_is_not_navigated_away_from(self):
         launches = []
-        api = {"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready"}
+        api = {"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready", "find_window": lambda: WINDOW}
         discovery = PhoneSourceDiscovery(api)
         discovery.settle = lambda: None
         discovery.view = lambda: ([box("Duo Mobile", 180), box("Accounts (2)", 230)], WINDOW)
@@ -61,7 +69,7 @@ class SourceEvidenceTest(unittest.TestCase):
 
     def test_named_launch_requires_visible_identity(self):
         launches = []
-        discovery = PhoneSourceDiscovery({"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready"})
+        discovery = PhoneSourceDiscovery({"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready", "find_window": lambda: WINDOW})
         discovery.settle = lambda: None
         views = iter([([], WINDOW), ([box("Duo Mobile", 180), box("Accounts (2)", 230)], WINDOW)])
         discovery.view = lambda: next(views)
@@ -79,7 +87,7 @@ class SourceEvidenceTest(unittest.TestCase):
         self.assertFalse(app_identity(boxes, WINDOW, "duo"))
 
     def test_wrong_named_launch_cannot_mark_an_app_detected(self):
-        api = {"open_app": lambda name: None, "connection_state": lambda: "ready"}
+        api = {"open_app": lambda name: None, "connection_state": lambda: "ready", "find_window": lambda: WINDOW}
         discovery = PhoneSourceDiscovery(api)
         discovery.settle = lambda: None
         discovery.view = lambda: ([box("Microsoft Authenticator", 180)], WINDOW)
@@ -143,7 +151,7 @@ class SourceEvidenceTest(unittest.TestCase):
     def test_navigation_error_cannot_leak_private_screen_text(self):
         def fail():
             raise RuntimeError("private@example.invalid Passcode 123456")
-        discovery = PhoneSourceDiscovery({"connection_state": lambda: "ready", "activate": lambda: None, "home": fail})
+        discovery = PhoneSourceDiscovery({"connection_state": lambda: "ready", "find_window": lambda: WINDOW, "activate": lambda: None, "home": fail})
         text = json.dumps(discovery.discover())
         self.assertNotIn("private@example", text)
         self.assertNotIn("123456", text)
@@ -204,6 +212,28 @@ def wire(data):
 
 
 class DiscoveryBridgeTest(unittest.TestCase):
+    def test_owned_phone_workspace_is_private_and_removed_after_use(self):
+        child = unittest.mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        observed = {}
+        def launch(*args, **kwargs):
+            env = kwargs["env"]
+            root = Path(env["TMPDIR"])
+            helpers = Path(env["PH_AGENT_WORKSPACE"])
+            observed.update(root=root, helpers=helpers)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(helpers.parent, root)
+            self.assertEqual(list(helpers.iterdir()), [])
+            (root / "private-capture.png").write_bytes(b"private fixture")
+            return child
+        child.communicate.return_value = (wire(payload()), "")
+        with patch.dict(os.environ, {"PH_AGENT_WORKSPACE": "/untrusted-global-helpers"}), \
+                patch.object(onboarding.subprocess, "Popen", side_effect=launch):
+            onboarding.discover_sources()
+            self.assertEqual(os.environ["PH_AGENT_WORKSPACE"], "/untrusted-global-helpers")
+        self.assertFalse(observed["root"].exists())
+        self.assertFalse(observed["helpers"].exists())
+
     def test_skip_must_match_the_requested_source_selection(self):
         data = payload()
         data["phone_state"] = "unavailable"
@@ -359,17 +389,23 @@ while time.monotonic() < until:
                     process.kill()
                     process.communicate()
 
-    def test_only_structural_state_is_called(self):
+    def test_ready_needs_a_window_on_the_current_desktop_without_input(self):
         calls = []
         def state():
             calls.append("state")
             return "ready"
-        self.assertEqual(observe_connection({"connection_state": state}), "ready")
-        self.assertEqual(calls, ["state"])
+        def window():
+            calls.append("window")
+            return WINDOW
+        self.assertEqual(observe_connection({"connection_state": state, "find_window": window}), "ready")
+        self.assertEqual(calls, ["state", "window"])
+        self.assertEqual(observe_connection({"connection_state": state, "find_window": lambda: None}), "not-visible")
+        for malformed in ({}, {"w": 0, "h": 1}, {"w": float("nan"), "h": 1}, {"w": True, "h": 1}):
+            self.assertEqual(observe_connection({"connection_state": state, "find_window": lambda: malformed}), "unavailable")
 
     def test_only_known_states_escape_the_probe(self):
         for state in ("ready", "blocked", "no-window", "not-running"):
-            self.assertEqual(observe_connection({"connection_state": lambda: state}), state)
+            self.assertEqual(observe_connection({"connection_state": lambda: state, "find_window": lambda: WINDOW}), state)
         for state in ("private raw phone text", [], {"private": "value"}, True, None):
             self.assertEqual(observe_connection({"connection_state": lambda: state}), "unavailable")
         def private_error():
@@ -387,7 +423,8 @@ while time.monotonic() < until:
             self.assertNotIn("private", actual)
         def forbidden_detail():
             raise AssertionError("Do not read labels from a ready phone")
-        self.assertEqual(observe_connection({"connection_state": lambda: "ready", "connection_detail": forbidden_detail}), "ready")
+        self.assertEqual(observe_connection({"connection_state": lambda: "ready", "find_window": lambda: WINDOW,
+                                            "connection_detail": forbidden_detail}), "ready")
 
     def test_connection_wire_strips_all_other_data_and_noise(self):
         report = onboarding.parse_connection('private\nPHONE_STATE:{"state":"ready","private":"123456"}\n')

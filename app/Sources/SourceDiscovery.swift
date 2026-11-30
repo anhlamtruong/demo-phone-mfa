@@ -169,7 +169,7 @@ struct SourcesView: View {
                 Button("Scan Selected Apps") { vm.discoverSources() }
                     .disabled(!vm.canDiscoverSources || vm.skippedSources.count == AuthenticatorSource.allCases.count)
                 if !vm.canDiscoverSources {
-                    Text("Complete Accessibility, Screen Recording and iPhone Mirroring setup before scanning.")
+                    Text("Complete device permissions and verify the phone on this desktop before scanning.")
                         .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 Button("Back to Setup") { vm.screen = .setup }
