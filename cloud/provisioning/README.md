@@ -178,6 +178,11 @@ suppresses response bodies and never signs in to AuthN8.
 ## Native invitation contract
 
 The installed app registers `mfademo://enroll/<canonical-run-UUID>#<private-token>`.
+The separate onboarding development build also offers File > Open Assigned Link
+for private owner setup, using a secure text field rather than a browser address
+bar or shell command. The field is cleared on submit/cancel; the current clipboard
+is cleared only if it exactly matches the entered link. This does not erase
+clipboard-manager history. No AuthN8 username/password entry form is added.
 The invitation contains no broker URL: the trusted public HTTPS broker base is
 packaged under `MFAProvisioningBaseURL` in the app's Info.plist after deployment.
 The client rejects endpoint overrides, query-carried credentials, redirects,

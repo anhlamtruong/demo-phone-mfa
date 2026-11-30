@@ -12,9 +12,28 @@ struct MFADemoApp: App {
             ContentView()
         }
         .windowResizability(.contentSize)
+        .commands { AssignmentCommands() }
     }
 }
 #endif
+
+private struct AssignedLinkActionKey: FocusedValueKey { typealias Value = () -> Void }
+extension FocusedValues {
+    var openAssignedLink: (() -> Void)? {
+        get { self[AssignedLinkActionKey.self] }
+        set { self[AssignedLinkActionKey.self] = newValue }
+    }
+}
+struct AssignmentCommands: Commands {
+    @FocusedValue(\.openAssignedLink) private var openAssignedLink
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Open Assigned Link…") { openAssignedLink?() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(openAssignedLink == nil)
+        }
+    }
+}
 
 // MARK: - Data Models
 
@@ -165,6 +184,7 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var preparingBrowserSignIn = false
     private var triedRestoringEnrollment = false
     private var pendingAssignment: (OnboardingInvitation, StoredEnrollment?)?
+    private var assignedLinkPromptOpen = false
     private var sourceRequest: PhoneOperationRequest?
     private var sourceGeneration: UUID?
     @Published var chromeRunning = false
@@ -326,6 +346,44 @@ class DemoViewModel: ObservableObject {
         } catch {
             provisioningMessage = "Use a valid assigned MFA Demo onboarding link."
         }
+    }
+
+    func showAssignedLinkPrompt() {
+        guard !assignedLinkPromptOpen else { return }
+        guard !isRunning else {
+            provisioningMessage = "Finish or cancel the migration before opening another assignment."
+            return
+        }
+        assignedLinkPromptOpen = true
+        let owner = ([NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 } + NSApp.windows)
+            .first { $0.isVisible && !($0 is NSPanel) && $0.level == .normal }
+        let dialog = NSAlert()
+        dialog.messageText = "Open your assigned onboarding link"
+        dialog.informativeText = "Paste the private link supplied for this tester."
+        dialog.addButton(withTitle: "Use Link")
+        dialog.addButton(withTitle: "Cancel")
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 440, height: 26))
+        field.placeholderString = "Assigned onboarding link"
+        dialog.accessoryView = field
+        dialog.window.initialFirstResponder = field
+        let consume: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            defer { self?.assignedLinkPromptOpen = false }
+            let privateInput = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            field.stringValue = ""
+            // Clear only a matching current pasteboard item. Never erase an
+            // unrelated clipboard or claim to clear external clipboard history.
+            if !privateInput.isEmpty, NSPasteboard.general.string(forType: .string) == privateInput {
+                NSPasteboard.general.clearContents()
+            }
+            guard response == .alertFirstButtonReturn else { return }
+            guard let url = URL(string: privateInput) else {
+                self?.provisioningMessage = "Use a valid assigned MFA Demo onboarding link."
+                return
+            }
+            self?.acceptOnboardingURL(url)
+        }
+        if let owner = owner { dialog.beginSheetModal(for: owner, completionHandler: consume) }
+        else { consume(dialog.runModal()) }
     }
 
     private func beginProvisioning(invitation: OnboardingInvitation, pinned: StoredEnrollment?) {
@@ -899,6 +957,7 @@ struct ContentView: View {
             }
         }
         .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
+        .focusedSceneValue(\.openAssignedLink, { vm.showAssignedLinkPrompt() })
         .onAppear { vm.restoreAssignedProvisioning(); vm.startPollingChecks() }
         .onDisappear { vm.suspendVisibleWork() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

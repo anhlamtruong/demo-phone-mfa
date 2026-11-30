@@ -39,6 +39,12 @@ new OS grants. The current builder depends on the Mac's existing MFADemo Python
 runtime and phone-harness; it is not a self-contained/notarized installer and is
 not sufficient for a fresh second Mac.
 
+For private owner intake, File > Open Assigned Link accepts the supplied link in
+a secure text field. It uses the same invitation validation and fixed issuer as
+the OS URL handler. This optional setup route avoids putting the private link in
+a browser address bar or command history; tester username/password input is not
+part of onboarding.
+
 ## Owner preparation before real operations
 
 Explain the needed preparation before asking the owner/tester to perform a real
