@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import CryptoKit
 import Darwin
 
@@ -423,6 +424,14 @@ final class AuthenticatorTransferController {
                     self.update(.awaitingConfirmation)
                     self.watchConfirmation(code: code, generation: generation)
                 } else { self.update(.awaitingOriginalWindow) }
+                // The preceding source check brings Chrome forward. Return
+                // to the app so the tester sees Fill instead of an empty
+                // verification field with the required action hidden behind it.
+                DispatchQueue.main.async {
+                    guard self.allowed, self.codeGeneration == generation, code.expiresAt > Date() else { return }
+                    NSApp?.activate(ignoringOtherApps: true)
+                    NSApp?.windows.first(where: { $0.isVisible && !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
+                }
                 self.worker.asyncAfter(deadline: .now() + max(0, code.expiresAt.timeIntervalSinceNow)) { [weak self] in
                     guard let self = self, self.allowed, self.codeGeneration == generation,
                           self.receipt?.stage == "imported", self.codeObservedAt == nil else { return }
