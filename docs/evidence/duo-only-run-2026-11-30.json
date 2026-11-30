@@ -1,0 +1,78 @@
+{
+  "checked_on": "2026-11-30",
+  "scope": {
+    "source_authenticator": "Duo Mobile",
+    "tester_skipped": [
+      "Microsoft Authenticator",
+      "Google Authenticator"
+    ],
+    "target_services": [
+      "github",
+      "google",
+      "facebook"
+    ],
+    "phase": "one Mac, existing AuthN8 identity"
+  },
+  "earlier_live_signin": {
+    "build": "2c7d6809d2d8",
+    "started_from": "observed signed-out Incognito page",
+    "assigned_password_submitted_by_app": true,
+    "exact_email_and_approved_team_verified": true,
+    "team": "Alan's Team",
+    "extension_session_verified": false
+  },
+  "build": {
+    "revision": "775b1086efcee5094938b76701c99547d94316d4",
+    "bundle": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/775b1086efce/MFA Onboarding.app",
+    "archive": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/775b1086efce/MFA-Onboarding-775b1086efce.zip",
+    "bundle_id": "com.demo.mfa.onboarding",
+    "url_scheme": "mfademo",
+    "preview": false,
+    "code_signing_mode": "ad-hoc",
+    "notarized": false,
+    "runtime_bundled": true,
+    "runtime_manifest_sha256": "7f64b7634ecda52228317eb9d15cf87fc469e63bd834e57aa133dcc086c59665",
+    "binary_sha256": "031dd6c0757da0a5588957c33ce546a23da11ddc1fa6c6d6f8373dc991edf95d",
+    "archive_sha256": "a648e6f796ddeb4445b3c5e401e44e48803b6bd377c7ba4198d327204cb80431"
+  },
+  "validation": {
+    "python_tests": 156,
+    "swift_suites": 8,
+    "bundled_runtime_relocation": "passed",
+    "native_skip_controls": "observed",
+    "device_permission_probes": "both green",
+    "phone_ready_probe": "green",
+    "skipped_apps_omitted_by_live_scan": true
+  },
+  "source_scan": {
+    "phone_state": "ready",
+    "sources": [
+      {
+        "id": "duo",
+        "status": "needs_tester",
+        "reason": "search_result_uncertain"
+      },
+      {
+        "id": "microsoft",
+        "status": "skipped",
+        "reason": "tester_skipped"
+      },
+      {
+        "id": "google",
+        "status": "skipped",
+        "reason": "tester_skipped"
+      }
+    ],
+    "diagnostic": {
+      "last_step": "find_window",
+      "connection_kind": "ready"
+    }
+  },
+  "remaining": {
+    "duo_inventory_verified": false,
+    "authn8_import_verified": false,
+    "source_service_login_acceptance_verified": false,
+    "two_mac_isolation_verified": false
+  },
+  "user_action_requested": "Open Duo on the iPhone, then lock it near the Mac so the current app screen can be inspected."
+}

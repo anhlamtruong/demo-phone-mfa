@@ -77,7 +77,24 @@ def search_evidence(boxes, window, spec):
 def app_identity(boxes, window, source_id):
     top = {normalized(b["text"]) for b in boxes if in_band(b, window, 0.10, 0.40)}
     if source_id == "duo":
-        return "duo mobile" in top and any(re.fullmatch(r"accounts\s*\(\d+\)", t) for t in top)
+        headers = [b for b in boxes if in_band(b, window, 0.10, 0.55)
+                   and re.fullmatch(r"accounts\s*\(\d+\)", normalized(b["text"]))]
+        if "duo mobile" in top and len(headers) == 1:
+            return True
+        # The observed Duo layout renders its logo as an image, not OCR text,
+        # and puts Accounts below the hero at ~42% of the window. Require the
+        # complete layout signature, not an Accounts heading alone.
+        if len(headers) != 1 or headers[0]["x"] >= window["x"] + window["w"] * 0.5:
+            return False
+        header = headers[0]
+        add = any(in_band(b, window, 0.10, 0.55) and normalized(b["text"]) == "add"
+                  and b["x"] > window["x"] + window["w"] * 0.65
+                  and abs(b["y"] - header["y"]) < window["h"] * 0.03 for b in boxes)
+        search = any(in_band(b, window, 0.85, 0.98) and normalized(b["text"]) == "search" for b in boxes)
+        third_party = [b for b in boxes if in_band(b, window, 0.25, 0.91)
+                       and b["y"] > header["y"] + 20
+                       and re.search(r"\bthird-(?:party|darty)$", normalized(b["text"]))]
+        return add and search and len(third_party) >= 2
     if source_id == "google":
         return "google authenticator" in top or ("google" in top and "authenticator" in top)
     if source_id == "microsoft":
@@ -141,6 +158,16 @@ class PhoneSourceDiscovery:
         return False
 
     def one(self, spec):
+        # Keep an already open, verified Duo account list in place. Its full
+        # layout signature also distinguishes it from a search result. This is
+        # the recovery path after a tester opens Duo on the physical phone.
+        if spec["id"] == "duo":
+            try:
+                boxes, window = self.view()
+                if app_identity(boxes, window, "duo"):
+                    return ("locked", "tester_unlock_required") if locked_view(boxes, window) else ("detected", "app_identity_verified")
+            except Exception:
+                pass
         # Try the named installed app first. A successful launch call is not
         # evidence: the visible branded account screen must still match. Keep
         # App Library's explicit empty-state test for proving an app is absent.

@@ -50,14 +50,33 @@ class SourceEvidenceTest(unittest.TestCase):
         self.assertEqual(value, {"last_step": "start", "connection_kind": "toolbar-controls"})
         self.assertNotIn("private", json.dumps(value))
 
-    def test_named_launch_requires_visible_identity(self):
+    def test_already_open_authenticator_is_not_navigated_away_from(self):
         launches = []
         api = {"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready"}
         discovery = PhoneSourceDiscovery(api)
         discovery.settle = lambda: None
         discovery.view = lambda: ([box("Duo Mobile", 180), box("Accounts (2)", 230)], WINDOW)
         self.assertEqual(discovery.one(SOURCES[0]), ("detected", "app_identity_verified"))
+        self.assertEqual(launches, [])
+
+    def test_named_launch_requires_visible_identity(self):
+        launches = []
+        discovery = PhoneSourceDiscovery({"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready"})
+        discovery.settle = lambda: None
+        views = iter([([], WINDOW), ([box("Duo Mobile", 180), box("Accounts (2)", 230)], WINDOW)])
+        discovery.view = lambda: next(views)
+        self.assertEqual(discovery.one(SOURCES[0]), ("detected", "app_identity_verified"))
         self.assertEqual(launches, ["Duo Mobile"])
+
+    def test_observed_duo_image_logo_layout_requires_all_markers(self):
+        header, add = box("Accounts (25)", 374), box("Add", 373)
+        header["x"], add["x"] = 85, 330
+        boxes = [header, add, box("Search", 844), box("GitHub - Third-Party", 430), box("Google - Third-Party", 550)]
+        self.assertTrue(app_identity(boxes, WINDOW, "duo"))
+        for index in range(len(boxes)):
+            self.assertFalse(app_identity(boxes[:index] + boxes[index + 1:], WINDOW, "duo"))
+        boxes[0]["x"] = 350
+        self.assertFalse(app_identity(boxes, WINDOW, "duo"))
 
     def test_wrong_named_launch_cannot_mark_an_app_detected(self):
         api = {"open_app": lambda name: None, "connection_state": lambda: "ready"}
@@ -134,7 +153,7 @@ class SourceEvidenceTest(unittest.TestCase):
         discovery = PhoneSourceDiscovery({"type_text": lambda *a, **kw: None})
         discovery.open_library_search = lambda: True
         discovery.settle = lambda: None
-        frames = iter([(search(SOURCES[0], "No Results"), WINDOW), (search(SOURCES[0]), WINDOW)])
+        frames = iter([([], WINDOW), (search(SOURCES[0], "No Results"), WINDOW), (search(SOURCES[0]), WINDOW)])
         discovery.view = lambda: next(frames)
         self.assertEqual(discovery.one(SOURCES[0]), ("needs_tester", "search_changed"))
 

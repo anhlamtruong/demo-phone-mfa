@@ -23,8 +23,17 @@ preparation, not a completed AuthN8 migration.
   re-enrollment, AuthN8 write, ownership and fresh-code acceptance are still
   required before these selections can become verified results.
 
-Microsoft and Google Authenticator account-list adapters are not implemented by
-this increment. Their app discovery/missing-app checks remain separate.
+The current owner-selected run uses **Duo Mobile only**. Microsoft Authenticator
+and Google Authenticator are explicitly skipped by the tester. This does not
+exclude Google service accounts stored in Duo: the only migration destinations
+in scope are **GitHub, Google and Facebook**. Other services cannot be selected.
+
+The Sources screen opens before any scan, and each authenticator has a reversible
+Skip/Include Again choice. The bridge receives the exact skipped-source set and
+does not navigate to those apps. A tester skip is distinct from evidence that an
+app is not installed, and remains visible when the phone disconnects. Choices
+apply to the current app session. Microsoft and Google Authenticator account-list
+adapters are not implemented by this increment.
 
 Validation: metadata/duplicate/privacy/connection tests and native selection and
 cancellation fixtures passed. Real phone list coverage and interaction still
@@ -35,7 +44,8 @@ The app now explains whether App Library, search identity or screen reading
 caused that result. A named launch is tried before the more fragile App Library
 navigation, but never accepted as installation evidence by itself. The bundled
 capture command is pinned to the macOS system binary and has an eight-second
-timeout. These changes still require a new live scan.
+timeout. The subsequent live scan reached a ready phone but could not identify
+the Duo search result. No account inventory or migration was verified.
 
 Further diagnostics retain only filtered source statuses, the last operation
 name, and a fixed connection-state category in the app's OnboardingDiagnostics
