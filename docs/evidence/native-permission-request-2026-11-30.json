@@ -1,0 +1,19 @@
+{
+  "checked_on": "2026-11-30",
+  "macos_version": "27.2.1",
+  "current_build": "548e68d965eca7c0c5784cc8e2d71f68a07e0f3d",
+  "archive_sha256": "08794472995e9bc6f7de0021b373e4c943e7e4a66c1770fae2fefddac52cab76",
+  "keychain_wait_resolved_on_previous_build": true,
+  "chrome_profile_17_access_observed_on_d735bfb": true,
+  "extension_enabled_observed_on_d735bfb": true,
+  "incognito_grant_observed_on_d735bfb": true,
+  "native_request_buttons_invoked_on_current_build": true,
+  "accessibility_effective": false,
+  "screen_recording_effective": false,
+  "permission_ui_revealed_old_build": "7fa55c00d716",
+  "remove_control_enabled": false,
+  "owner_repair_helper": {"syntax_checked": true, "dry_run_passed": true, "actual_reset_executed": false},
+  "source_service_logouts_performed": false,
+  "source_factor_changes_performed": false,
+  "real_migration_passed": false
+}

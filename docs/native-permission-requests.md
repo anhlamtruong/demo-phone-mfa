@@ -36,3 +36,22 @@ effective app-control and screen permissions plus Chrome-folder access. Merely
 constructing a view model cannot open a Keychain prompt. Explicit assigned-link
 intake remains available independently. This ordering avoids making a first-run
 tester handle a cached Keychain prompt before reaching the permission steps.
+
+## Owner repair for this existing development Mac
+
+The current macOS UI keeps the old build registration and exposes a disabled
+Remove control. A prepared owner-invoked `.command` file can run
+`scripts/repair_onboarding_permissions.sh` with the exact current app path and
+binary SHA-256. This is a repair for an existing ad-hoc development installation,
+not a fresh tester prerequisite.
+
+The helper checks the app's bundle ID and pinned binary hash, stops only that
+exact executable owned by the current user, uses the system `tccutil` utility
+to reset only that bundle's Accessibility and ScreenCapture decisions, and
+reopens the same app. It does not grant permissions automatically. The owner
+then grants them in the native macOS UI. `--dry-run` verifies the target and
+matching process without stopping anything or changing permission decisions.
+
+Only syntax and dry-run validation have been performed by the agent. The actual
+reset is waiting for the owner to run the prepared file. The system `tccutil(1)`
+manual confirms that supplying a bundle ID scopes a reset to that bundle.
