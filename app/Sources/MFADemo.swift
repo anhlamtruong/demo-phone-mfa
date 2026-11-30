@@ -44,6 +44,7 @@ enum AppScreen {
     case reviewPlan
     case migrating
     case complete
+    case serviceSignIn
 }
 
 // MARK: - Permission Checks
@@ -122,6 +123,13 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var checkpointMessage = ""
     private let checkpointStore: MigrationCheckpointStore
     @Published var currentStep: String = "Preparing..."
+    @Published private(set) var sourceLogins: [SourceService: SourceCredentials] = [:]
+    @Published private(set) var sourceLoginMessage = "Load the supplied service logins, or enter a service login below."
+    @Published private(set) var activeSourceService: SourceService?
+    @Published private(set) var sourceLoginState: SourceSignInState = .waiting
+    @Published private(set) var sourceLoginStates: [SourceService: SourceSignInState] = [:]
+    private var sourceSignInController: SourceSignInController?
+    private let sourceBrowserEnvironment: SourceBrowserEnvironment
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
     @Published private(set) var iphoneConnected = false
@@ -179,6 +187,7 @@ class DemoViewModel: ObservableObject {
     @Published var selectedProfileID = "" {
         didSet {
             if oldValue != selectedProfileID {
+                sourceSignInController?.pause(.contextChanged)
                 cancelAuthN8SignIn()
                 authn8Observation = .unknown
                 extensionSessionVerified = false
@@ -265,7 +274,8 @@ class DemoViewModel: ObservableObject {
 
     init(provisioningClient: AuthN8Provisioning? = nil,
          enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init,
-         browserEnvironment: AuthN8BrowserEnvironment = .live, chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess(),
+         browserEnvironment: AuthN8BrowserEnvironment = .live, sourceBrowserEnvironment: SourceBrowserEnvironment = .live,
+         chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess(),
          phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient(), phoneMirroring: PhoneMirroringActions = .live,
          checkpointStore: MigrationCheckpointStore = MigrationCheckpointStore()) {
         if let supplied = provisioningClient {
@@ -278,6 +288,7 @@ class DemoViewModel: ObservableObject {
         self.enrollmentStore = enrollmentStore
         self.checkpointStore = checkpointStore
         self.browserEnvironment = browserEnvironment
+        self.sourceBrowserEnvironment = sourceBrowserEnvironment
         self.chromeProfileAccess = chromeProfileAccess
         self.phoneBridge = phoneBridge
         self.phoneMonitor = PhoneConnectionMonitor(client: phoneBridge, clock: clock)
@@ -485,6 +496,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func cancelProvisioning() {
+        sourceSignInController?.cancel(); sourceSignInController = nil; sourceLogins = [:]
         migrationCheckpoint = nil
         checkpointMessage = ""
         cancelAccountInventory()
@@ -544,7 +556,7 @@ class DemoViewModel: ObservableObject {
         mirroringOpen = phoneMirroring.isRunning()
         if mirroringOpen { phoneLaunchMessage = "" }
         phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
-            busy: sourceScanRunning || inventoryRunning || isRunning)
+            busy: sourceScanRunning || inventoryRunning || isRunning || sourceLoginState == .readingPhone)
         chromeRunning = PermissionChecker.isChromeRunning()
         chromeInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") != nil
         do {
@@ -561,6 +573,11 @@ class DemoViewModel: ObservableObject {
             chromeProfileAccessOK = false
             chromeProfiles = []
             browserSetupMessage = "Chrome settings could not be read. Open Chrome, then choose its folder again."
+        }
+        if let controller = sourceSignInController {
+            if accessibilityOK && chromeProfileAccessOK && selectedProfile?.directory == controller.run.profileDirectory {
+                controller.tick()
+            } else { controller.pause(.contextChanged) }
         }
         if browserRun != nil {
             if !chromeProfileAccessOK || selectedProfile == nil { signInController?.pause(.profileUnavailable) }
@@ -644,7 +661,74 @@ class DemoViewModel: ObservableObject {
         if sourceScanRunning { cancelSourceScan() }
         cancelAccountInventory()
         pauseAuthN8SignIn()
+        sourceSignInController?.pause()
     }
+
+    func loadSourceLogins() {
+        SourceCredentialFile.choose { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .success(let logins):
+                    self.sourceSignInController?.cancel()
+                    self.sourceLogins = logins
+                    FlowLog.shared.record(.sourceLoginsLoaded, counts: ["services": logins.count])
+                    self.sourceLoginMessage = "Supplied logins loaded for " + SourceService.allCases.filter { logins[$0] != nil }.map(\.name).joined(separator: ", ") + ". Passwords are kept only for this app session."
+                case .failure:
+                    FlowLog.shared.record(.sourceLoginsRejected)
+                    self.sourceSignInController?.cancel()
+                    self.sourceLogins = [:]
+                    self.sourceLoginMessage = "The supplied login file could not be read. Check its service fields; no credentials were used."
+                }
+            }
+        }
+    }
+
+    func setSourceLogin(_ service: SourceService, username: String, password: String) {
+        let credentials = SourceCredentials(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password,
+                                            identity: username.trimmingCharacters(in: .whitespacesAndNewlines))
+        do {
+            try credentials.validate()
+            if activeSourceService == service { sourceSignInController?.cancel() }
+            sourceLogins[service] = credentials
+            sourceLoginMessage = service.name + " login is ready for this app session."
+        } catch { sourceLoginMessage = "Enter the service username and password first." }
+    }
+
+    func beginSourceSignIn(_ service: SourceService) {
+        guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service],
+              let driver = sourceBrowserEnvironment.driver() else {
+            sourceLoginMessage = "Complete Accessibility and Chrome profile setup, then load this service's login."
+            return
+        }
+        do {
+            sourceSignInController?.cancel()
+            let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory)
+            FlowLog.shared.record(.sourceStart, service: service, run: run.id)
+            let controller = try SourceSignInController(run: run, credentials: credentials,
+                expiresAt: Date(timeIntervalSince1970: min(enrollment?.expiresAt ?? .greatestFiniteMagnitude, clock().addingTimeInterval(3600).timeIntervalSince1970)), driver: driver, clock: clock) { [weak self] requestedService, account, completion in
+                    guard let self = self, self.accessibilityOK, self.screenRecordingOK else {
+                        completion(.failure(.componentUnavailable)); return nil
+                    }
+                    return self.phoneBridge.sourceCode(service: requestedService, account: account, completion: completion)
+                }
+            controller.onUpdate = { [weak self, weak controller] state in
+                guard let self = self, let controller = controller, self.sourceSignInController === controller else { return }
+                self.sourceLoginState = state
+                self.sourceLoginStates[service] = state
+            }
+            sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
+            screen = .serviceSignIn
+            try sourceBrowserEnvironment.open(run)
+            controller.tick()
+        } catch {
+            sourceLoginMessage = "The service browser could not be opened. Check Chrome and try again."
+        }
+    }
+
+    func pauseSourceSignIn() { sourceSignInController?.pause() }
+    func resumeSourceSignIn() { sourceSignInController?.resume() }
+    func cancelSourceSignIn() { sourceSignInController?.cancel() }
 
     func startMigration() {
         guard allChecksPass, migrationCheckpoint != nil else {
@@ -1011,6 +1095,8 @@ struct ContentView: View {
                 SetupView(vm: vm)
             case .sources:
                 SourcesView(vm: vm)
+            case .serviceSignIn:
+                SourceSignInView(vm: vm)
             case .reviewPlan, .migrating, .complete:
                 MigrationPlanView(vm: vm)
             }
@@ -1229,6 +1315,8 @@ struct SetupView: View {
             .controlSize(.large)
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
+            Button("Sign in to Facebook, GitHub and Google") { vm.screen = .serviceSignIn }
+                .padding(.bottom, 18)
         }
     }
 }

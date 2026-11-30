@@ -1,0 +1,16 @@
+{
+  "checked_on": "2026-11-30",
+  "fixture_id": "48fe6487-7f03-45e6-8cd4-62b1de4d9e13",
+  "public_fixture": true,
+  "visible_in_scoped_api": true,
+  "visible_account_count": 1,
+  "rest_matches_reference_totp": true,
+  "mcp_matches_reference_totp": true,
+  "codes_logged": false,
+  "real_service_factor_changed": false,
+  "method": "Manual web import of public RFC fixture URI, then exact-ID REST and MCP reads",
+  "browser_mode": "regular profile fallback",
+  "group": "Test",
+  "only_group_member_observed": "owner",
+  "migrated_real_accounts": 0
+}

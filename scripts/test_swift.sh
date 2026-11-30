@@ -43,3 +43,13 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
     -o "$TASK_TEST_BUILD/phone-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/PhoneConnectionTests.swift"
 "$TASK_TEST_BUILD/phone-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -o "$TASK_TEST_BUILD/source-signin-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/SourceSignInTests.swift"
+"$TASK_TEST_BUILD/source-signin-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -o "$TASK_TEST_BUILD/source-code-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/SourceCodeTransportTests.swift"
+"$TASK_TEST_BUILD/source-code-tests"

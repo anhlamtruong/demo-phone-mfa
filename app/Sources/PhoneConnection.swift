@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import CryptoKit
 
 struct PhoneMirroringActions {
     let isRunning: () -> Bool
@@ -60,9 +61,13 @@ protocol PhoneOnboarding {
     @discardableResult func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
     @discardableResult func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
     @discardableResult func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
+    @discardableResult func sourceCode(service: SourceService, account: String, completion: @escaping (Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
 }
 private final class UnavailablePhoneRequest: PhoneOperationRequest { func cancel() {} }
 extension PhoneOnboarding {
+    @discardableResult func sourceCode(service: SourceService, account: String, completion: @escaping (Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        completion(.failure(.componentUnavailable)); return UnavailablePhoneRequest()
+    }
     @discardableResult func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         completion(.failure(.componentUnavailable))
         return UnavailablePhoneRequest()
@@ -115,7 +120,7 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
             self.scriptRoot = packaged
         } else { self.scriptRoot = base }
     }
-    private func run<T>(argument: String, extraArguments: [String] = [], parse: @escaping (Data) throws -> T,
+    private func run<T>(argument: String, extraArguments: [String] = [], input: Data? = nil, parse: @escaping (Data) throws -> T,
                         completion: @escaping (Result<T, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         let request = NativePhoneRequest()
         let base = base, scriptRoot = scriptRoot, runtimeRoot = runtimeRoot
@@ -126,13 +131,13 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
             if !FileManager.default.isExecutableFile(atPath: python.path) || !FileManager.default.fileExists(atPath: script.path) {
                 result = .failure(request.finish() ? .cancelled : .componentUnavailable)
             } else {
-                let process = Process(), pipe = Pipe()
+                let process = Process(), pipe = Pipe(), inputPipe = Pipe()
                 process.executableURL = python
                 process.arguments = runtimeRoot == nil ? ["-u", script.path, argument] : ["-I", "-B", "-u", script.path, argument]
                 process.arguments?.append(contentsOf: extraArguments)
                 process.environment = ProcessInfo.processInfo.environment.merging([
                     "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
-                    "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"
+                    "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0", "MFA_FLOW_LOG_FILE": FlowLog.shared.url.path
                 ]) { _, new in new }
                 if argument == "--discover-sources" {
                     process.environment?["MFA_ONBOARDING_DIAGNOSTIC_FILE"] = base
@@ -140,10 +145,16 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
                 }
                 process.standardOutput = pipe
                 process.standardError = FileHandle.nullDevice
+                if input != nil { process.standardInput = inputPipe }
                 do {
+                    FlowLog.shared.record(.bridgeStart, reason: String(argument.dropFirst(2)))
                     guard try request.launch(process) else {
                         DispatchQueue.main.async { completion(.failure(.cancelled)) }
                         return
+                    }
+                    if let input = input {
+                        try inputPipe.fileHandleForWriting.write(contentsOf: input)
+                        try inputPipe.fileHandleForWriting.close()
                     }
                     var data = Data(), overflow = false
                     while let chunk = try pipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
@@ -151,6 +162,7 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
                         else if !overflow { overflow = true; data = Data(); request.cancel() }
                     }
                     process.waitUntilExit()
+                    FlowLog.shared.record(.bridgeExit, reason: String(argument.dropFirst(2)), counts: ["exit_status": Int(process.terminationStatus), "bytes": data.count])
                     let cancelled = request.finish()
                     if overflow { result = .failure(.invalidResponse) }
                     else if cancelled { result = .failure(.cancelled) }
@@ -177,7 +189,7 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
         let lines = text.split(separator: "\n").filter { $0.hasPrefix("ONBOARDING_EVENT:") }
         guard lines.count == 1, let event = try? JSONDecoder().decode(Event.self,
             from: Data(lines[0].dropFirst("ONBOARDING_EVENT:".count).utf8)), event.type == "error" else { return .operationFailed }
-        if ["readiness_timeout", "discovery_timeout", "inventory_timeout"].contains(event.code) { return .timedOut }
+        if ["readiness_timeout", "discovery_timeout", "inventory_timeout", "source_code_timeout"].contains(event.code) { return .timedOut }
         if ["readiness_unavailable", "discovery_unavailable", "inventory_unavailable"].contains(event.code) { return .componentUnavailable }
         return .operationFailed
     }
@@ -195,6 +207,27 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
             return UnavailablePhoneRequest()
         }
         return run(argument: "--inventory-duo", parse: SourceInventoryReport.parse, completion: completion)
+    }
+    @discardableResult func sourceCode(service: SourceService, account: String, completion: @escaping (Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        let requestID = UUID()
+        let account = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !account.isEmpty, account.count <= 320,
+              let data = try? JSONSerialization.data(withJSONObject: ["request_id": requestID.uuidString.lowercased(), "service": service.rawValue, "account": account]) else {
+            completion(.failure(.invalidResponse)); return UnavailablePhoneRequest()
+        }
+        let digest = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+        return run(argument: "--read-source-code", input: data, parse: { bytes in
+            struct Event: Decodable { let type: String; let request_id: UUID; let service: SourceService; let account_digest: String; let code: String; let expires_at: Double }
+            guard let text = String(data: bytes, encoding: .utf8) else { throw PhoneBridgeFailure.invalidResponse }
+            let lines = text.split(separator: "\n").filter { $0.hasPrefix("ONBOARDING_EVENT:") }
+            guard lines.count == 1 else { throw PhoneBridgeFailure.invalidResponse }
+            let value = try JSONDecoder().decode(Event.self, from: Data(lines[0].dropFirst("ONBOARDING_EVENT:".count).utf8))
+            let now = Date().timeIntervalSince1970
+            guard value.type == "source_code", value.request_id == requestID, value.service == service, value.account_digest == digest,
+                  value.code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil,
+                  value.expires_at.isFinite, value.expires_at > now, value.expires_at <= now + 20 else { throw PhoneBridgeFailure.invalidResponse }
+            return SourcePhoneCode(value: value.code, expiresAt: Date(timeIntervalSince1970: value.expires_at))
+        }, completion: completion)
     }
 }
 

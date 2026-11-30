@@ -7,6 +7,7 @@ result alone cannot prove installation or absence.
 """
 
 import re
+import time
 
 
 SOURCES = (
@@ -128,7 +129,15 @@ class PhoneSourceDiscovery:
     def call(self, name, *args, **kwargs):
         if name not in {"connection_state", "connection_detail"}:
             self.last_step = name
-        return self.api[name](*args, **kwargs)
+        trace = self.api.get("phone_trace", lambda *a, **kw: None)
+        started = time.monotonic()
+        try:
+            result = self.api[name](*args, **kwargs)
+            trace(name, duration_ms=int((time.monotonic() - started) * 1000))
+            return result
+        except Exception:
+            trace(name, failed=True, duration_ms=int((time.monotonic() - started) * 1000))
+            raise
 
     def ready(self):
         return self.call("connection_state") == "ready" and bool(self.call("find_window"))

@@ -1,0 +1,142 @@
+import Foundation
+
+private func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+private func eventually(_ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(3)
+    while !condition() && Date() < deadline { pump() }
+    precondition(condition())
+}
+private final class Request: PhoneOperationRequest {
+    var cancelled = false
+    func cancel() { cancelled = true }
+}
+private final class Driver: SourceSignInDriving {
+    var page: SourceSignInPage = .waiting
+    var submissions: [SourceFormKind] = []
+    var destinations: [URL] = []
+    var cleared = 0
+    func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { page }
+    func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
+        guard allowed() && page == .form(kind, context: context) else { return false }
+        submissions.append(kind); return true
+    }
+    func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed() && run.service.permits(url) else { return false }
+        destinations.append(url); return true
+    }
+    func clearTransientPassword(run: SourceBrowserRun) { cleared += 1 }
+}
+private final class Profiles: ChromeProfileReading {
+    func load() throws -> [ChromeProfile] {
+        [ChromeProfile(directory: "Default", name: "Fixture", extensionInstalled: false, extensionEnabled: nil, incognitoAllowed: nil, supportsIncognito: false)]
+    }
+    func requestSelection(completion: @escaping (Result<[ChromeProfile], ChromeProfileAccessError>) -> Void) { completion(.failure(.cancelled)) }
+}
+
+@main
+struct SourceSignInTests {
+    static func main() throws {
+        try policies()
+        try credentialIntake()
+        viewModelEntry()
+        try completeSignIn()
+        try cancellationAndContext()
+        try expiryAndWrongIdentity()
+        print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
+    }
+    static func viewModelEntry() {
+        let driver = Driver()
+        var opened: [SourceBrowserRun] = []
+        let vm = DemoViewModel(sourceBrowserEnvironment: SourceBrowserEnvironment(open: { opened.append($0) }, driver: { driver }),
+                               chromeProfileAccess: Profiles())
+        vm.accessibilityOK = true; vm.selectedProfileID = "Default"
+        vm.setSourceLogin(.github, username: "fixture", password: "public-password")
+        vm.beginSourceSignIn(.github)
+        precondition(vm.screen == .serviceSignIn && opened.count == 1 && opened[0].service == .github)
+        vm.selectedProfileID = "Profile 2"
+        precondition(vm.sourceLoginState == .paused(.contextChanged))
+        vm.cancelSourceSignIn()
+        precondition(vm.sourceLoginState == .cancelled)
+    }
+    static func credentialIntake() throws {
+        let bytes = Data("AUTHN8_PASSWORD=ignored\nGITHUB_USERNAME=fixture\nGITHUB_PASSWORD='literal$(not-executed)'\n".utf8)
+        let logins = try SourceCredentialFile.parse(bytes)
+        precondition(logins.count == 1 && logins[.github]?.password == "literal$(not-executed)")
+        precondition(logins[.github]?.identity == "fixture")
+        precondition(!String(describing: logins[.github]!).contains("literal"))
+        for invalid in ["GITHUB_USERNAME=fixture", "GITHUB_USERNAME=a\nGITHUB_USERNAME=b\nGITHUB_PASSWORD=x"] {
+            do { _ = try SourceCredentialFile.parse(Data(invalid.utf8)); preconditionFailure() } catch {}
+        }
+    }
+    static func policies() throws {
+        for service in SourceService.allCases {
+            precondition(service.permits(service.loginURL) && service.permits(service.identityURL) && service.permits(service.mfaURL))
+            precondition(!service.permits(URL(string: "https://" + service.loginURL.host! + ".evil.invalid/login")!))
+            precondition(!service.permits(URL(string: "http://" + service.loginURL.host! + "/")!))
+            precondition(!service.permits(URL(string: "https://user@" + service.loginURL.host! + "/")!))
+        }
+        let run = try SourceBrowserRun(service: .github, profileDirectory: "Profile 2")
+        precondition(run.startURL.fragment == run.marker && run.mode == .regularProfile)
+        do { _ = try SourceBrowserRun(service: .github, profileDirectory: "../private"); preconditionFailure() } catch {}
+    }
+    static func completeSignIn() throws {
+        let driver = Driver(), context = UUID(), request = Request()
+        var phoneCalls = 0
+        var reply: ((Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void)?
+        let run = try SourceBrowserRun(service: .google, profileDirectory: "Default")
+        let now = Date()
+        let controller = try SourceSignInController(run: run,
+            credentials: SourceCredentials(username: "fixture@example.invalid", password: "public-fixture-password", identity: "fixture@example.invalid"),
+            expiresAt: now.addingTimeInterval(600), driver: driver) { service, account, completion in
+                precondition(service == .google && account == "fixture@example.invalid")
+                phoneCalls += 1; reply = completion; return request
+            }
+        driver.page = .form(.username, context: context); controller.tick()
+        eventually { driver.submissions.count == 1 }; pump()
+        precondition(phoneCalls == 0)
+        controller.tick(); pump(); precondition(driver.submissions.count == 1)
+        driver.page = .form(.password, context: context); controller.tick()
+        eventually { driver.submissions.count == 2 }; pump()
+        driver.page = .form(.totp, context: context); controller.tick()
+        eventually { phoneCalls == 1 }
+        reply?(.success(SourcePhoneCode(value: "123456", expiresAt: Date().addingTimeInterval(20))))
+        eventually { driver.submissions.count == 3 }; pump()
+        driver.page = .sessionPresent; controller.tick()
+        eventually { driver.destinations == [run.service.identityURL] }; pump()
+        driver.page = .identity(matches: true); controller.tick()
+        eventually { driver.destinations.count == 2 }; pump()
+        precondition(driver.destinations[1] == run.service.mfaURL)
+        driver.page = .mfaSettings; controller.tick()
+        eventually { controller.state == .readyForMFA }
+        precondition(phoneCalls == 1)
+    }
+    static func cancellationAndContext() throws {
+        for cancelled in [true, false] {
+            let driver = Driver(), request = Request(), context = UUID()
+            driver.page = .form(.totp, context: context)
+            var reply: ((Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void)?
+            let controller = try SourceSignInController(run: SourceBrowserRun(service: .facebook, profileDirectory: "Default"),
+                credentials: SourceCredentials(username: "fixture", password: "public-password", identity: "fixture"),
+                expiresAt: Date().addingTimeInterval(600), driver: driver) { _, _, completion in reply = completion; return request }
+            controller.tick(); eventually { reply != nil }
+            if cancelled { controller.cancel(); precondition(request.cancelled) }
+            else { driver.page = .form(.totp, context: UUID()) }
+            reply?(.success(SourcePhoneCode(value: "123456", expiresAt: Date().addingTimeInterval(20))))
+            pump(); pump()
+            precondition(driver.submissions.isEmpty)
+            if cancelled { precondition(controller.state == .cancelled) }
+            else { eventually { controller.state == .paused(.actionUncertain) } }
+        }
+    }
+    static func expiryAndWrongIdentity() throws {
+        let driver = Driver()
+        let run = try SourceBrowserRun(service: .github, profileDirectory: "Default")
+        let credentials = SourceCredentials(username: "fixture", password: "public-password", identity: "fixture")
+        let expired = try SourceSignInController(run: run, credentials: credentials, expiresAt: Date().addingTimeInterval(-1), driver: driver) { _, _, _ in nil }
+        expired.tick(); precondition(expired.state == .stopped(.expired))
+        let wrong = try SourceSignInController(run: run, credentials: credentials, expiresAt: Date().addingTimeInterval(600), driver: driver) { _, _, _ in nil }
+        driver.page = .identity(matches: false); wrong.tick()
+        eventually { wrong.state == .stopped(.identityMismatch) }
+        precondition(driver.destinations.isEmpty)
+    }
+}

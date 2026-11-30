@@ -1,6 +1,7 @@
 """Privacy-filtered native-app bridge for phone onboarding observations."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,11 @@ import subprocess
 import sys
 import tempfile
 import time
+
+try:
+    from .phone_log import phone_trace
+except ImportError:
+    from phone_log import phone_trace
 
 SOURCE_IDS = ("duo", "microsoft", "google")
 SOURCE_STATES = {"detected", "not_installed", "needs_tester", "locked", "unavailable", "skipped"}
@@ -153,6 +159,7 @@ def harness_command(script_path=None, executable=None):
 
 
 def run_phone_script(script, *, timeout, operation):
+    script = Path(__file__).with_name("phone_log.py").read_text() + "\n" + script
     with tempfile.TemporaryDirectory(prefix="mfa-phone-") as workspace:
         Path(workspace, "helpers").mkdir(mode=0o700)
         return _run_phone_script(script, timeout=timeout, operation=operation, workspace=workspace)
@@ -225,19 +232,73 @@ def check_connection(timeout=8):
     return parse_connection(run_phone_script(script, timeout=timeout, operation="readiness"))
 
 
+def read_source_code(request, timeout=300):
+    from uuid import UUID
+    if not isinstance(request, dict) or set(request) != {"request_id", "service", "account"}:
+        raise ValueError("invalid_code_request")
+    if (not isinstance(request["request_id"], str) or not isinstance(request["service"], str)
+            or str(UUID(request["request_id"])) != request["request_id"] or request["service"] not in {"facebook", "github", "google"}
+            or not isinstance(request["account"], str) or not 0 < len(request["account"]) <= 320
+            or any(ord(c) < 32 for c in request["account"])):
+        raise ValueError("invalid_code_request")
+    root = Path(__file__).parent
+    payload = json.dumps(request)
+    script = (root / "phone_sources.py").read_text() + "\n" + (root / "duo_lister.py").read_text() + "\n" + (root / "duo_reader.py").read_text()
+    script += "\nREQUEST = json.loads(" + repr(payload) + ")\n" + '''
+if connection_state() != 'ready':
+    raise ValueError('phone_not_ready')
+activate()
+state, _ = PhoneSourceDiscovery(globals()).one(SOURCES[0])
+if state != 'detected':
+    raise ValueError('duo_not_ready')
+_complete_scan = scan_cards
+def scan_cards(*args, **kwargs):
+    return _complete_scan(prepared=True, emit_status=False)
+cards = scan_cards()
+_cached_cards = cards
+def scan_cards(*args, **kwargs):
+    global _cached_cards
+    if _cached_cards is not None:
+        value = _cached_cards
+        _cached_cards = None
+        return value
+    return _complete_scan(prepared=True, emit_status=False)
+expected = {'github':'github','facebook':'facebook','google':'google'}[REQUEST['service']]
+matches = [card for card in cards if re.sub(r'(?:\\s*[-–—]\\s*)?Third-Party$', '', card['label'], flags=re.I).strip().casefold() == expected
+           and card['account'].strip().casefold() == REQUEST['account'].strip().casefold()]
+if len(matches) != 1:
+    raise ValueError('source_account_ambiguous')
+target = matches[0]
+selector = target['label'] + ' :: ' + target['account']
+run_occurrence(selector)
+'''
+    output = run_phone_script(script, timeout=timeout, operation="source_code")
+    codes = [line[5:] for line in output.splitlines() if line.startswith("CODE:")]
+    statuses = [json.loads(line[len("DUO_STATUS:"):]) for line in output.splitlines() if line.startswith("DUO_STATUS:")]
+    if len(codes) != 1 or re.fullmatch(r"[0-9]{6}", codes[0]) is None or len(statuses) != 1 or statuses[0].get("fresh_cycle") is not True:
+        raise ValueError("source_code_unavailable")
+    return {"request_id": request["request_id"], "service": request["service"],
+            "account_digest": hashlib.sha256(request["account"].strip().encode()).hexdigest(),
+            "code": codes[0], "expires_at": int(time.time()) + 15}
+
+
 def main():
     parser = argparse.ArgumentParser(description="MFA onboarding phone bridge")
     operations = parser.add_mutually_exclusive_group(required=True)
     operations.add_argument("--discover-sources", action="store_true")
     operations.add_argument("--check-phone", action="store_true")
     operations.add_argument("--inventory-duo", action="store_true")
+    operations.add_argument("--read-source-code", action="store_true")
     parser.add_argument("--skip-source", action="append", choices=SOURCE_IDS, default=[])
     args = parser.parse_args()
     if args.skip_source and not args.discover_sources:
         parser.error("--skip-source requires --discover-sources")
+    started = time.monotonic()
+    phone_trace("bridge_start")
     try:
-        result = inventory_source() if args.inventory_duo else discover_sources(skipped=args.skip_source) if args.discover_sources else check_connection()
-        kind = "inventory" if args.inventory_duo else "sources" if args.discover_sources else "phone_state"
+        request = json.loads(sys.stdin.read(4097)) if args.read_source_code else None
+        result = read_source_code(request) if args.read_source_code else inventory_source() if args.inventory_duo else discover_sources(skipped=args.skip_source) if args.discover_sources else check_connection()
+        kind = "source_code" if args.read_source_code else "inventory" if args.inventory_duo else "sources" if args.discover_sources else "phone_state"
         diagnostic_path = os.environ.get("MFA_ONBOARDING_DIAGNOSTIC_FILE") if args.discover_sources else None
         if diagnostic_path:
             # Only the already filtered source report is retained. Never write
@@ -254,12 +315,14 @@ def main():
                 pass
             finally:
                 if temporary and os.path.exists(temporary): os.unlink(temporary)
+        phone_trace("bridge_done", duration_ms=int((time.monotonic() - started) * 1000))
         print("ONBOARDING_EVENT:" + json.dumps({"type": kind, **result}), flush=True)
     except (OSError, ValueError) as error:
+        phone_trace("bridge_failed", duration_ms=int((time.monotonic() - started) * 1000), failed=True)
         code = str(error) if isinstance(error, ValueError) and str(error) in {
             "discovery_failed", "discovery_timeout", "invalid_discovery", "readiness_failed", "readiness_timeout",
-            "invalid_readiness", "inventory_failed", "inventory_timeout", "invalid_inventory"} else (
-            "inventory_unavailable" if args.inventory_duo else "discovery_unavailable" if args.discover_sources else "readiness_unavailable")
+            "invalid_readiness", "inventory_failed", "inventory_timeout", "invalid_inventory", "invalid_code_request", "source_code_failed", "source_code_timeout", "source_code_unavailable"} else (
+            "source_code_unavailable" if args.read_source_code else "inventory_unavailable" if args.inventory_duo else "discovery_unavailable" if args.discover_sources else "readiness_unavailable")
         print("ONBOARDING_EVENT:" + json.dumps({"type": "error", "code": code}), flush=True)
         return 1
     return 0

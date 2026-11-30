@@ -1,0 +1,60 @@
+import SwiftUI
+
+private final class SourceLoginEntry: ObservableObject {
+    @Published var service: SourceService = .facebook
+    @Published var username = ""
+    @Published var password = ""
+}
+
+struct SourceSignInView: View {
+    @ObservedObject var vm: DemoViewModel
+    @StateObject private var entry = SourceLoginEntry()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Sign in to your services").font(.system(size: 25, weight: .bold))
+            Text("The app uses your supplied login, reads a phone code only when requested, and verifies the signed-in account before opening security settings.")
+                .foregroundStyle(.secondary)
+            Button("Use supplied service logins") { vm.loadSourceLogins() }
+            Text(vm.sourceLoginMessage).font(.system(size: 12)).foregroundStyle(.secondary)
+            ForEach(SourceService.allCases) { item in
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name).fontWeight(.semibold)
+                        Text(vm.sourceLoginStates[item]?.message ?? (vm.sourceLogins[item] == nil ? "Login needed" : "Login ready"))
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Start \(item.name)") { vm.beginSourceSignIn(item) }
+                        .disabled(vm.sourceLogins[item] == nil)
+                }.padding(10).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            DisclosureGroup("Enter a service login") {
+                Picker("Service", selection: $entry.service) {
+                    ForEach(SourceService.allCases) { Text($0.name).tag($0) }
+                }
+                TextField("Username or email", text: $entry.username)
+                SecureField("Password", text: $entry.password)
+                Button("Use this login") {
+                    vm.setSourceLogin(entry.service, username: entry.username, password: entry.password)
+                    entry.username = ""; entry.password = ""
+                }.disabled(entry.username.isEmpty || entry.password.isEmpty)
+            }
+            if let active = vm.activeSourceService {
+                Divider()
+                Text(active.name + ": " + vm.sourceLoginState.message).fontWeight(.medium)
+                HStack {
+                    Button("Pause") { vm.pauseSourceSignIn() }
+                    Button("Resume") { vm.resumeSourceSignIn() }
+                    Button("Cancel") { vm.cancelSourceSignIn() }
+                }
+                if vm.sourceLoginState == .readyForMFA {
+                    Text("Sign-in is complete. No account has been moved to AuthN8 yet.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button("Setup Checklist") { vm.pauseSourceSignIn(); vm.screen = .setup }
+        }.padding(28).onDisappear { entry.password = "" }
+    }
+}

@@ -104,7 +104,9 @@ def settle():
 def read_view():
     boxes = screen()
     window = find_window()
-    return boxes, window, list_accounts(boxes, window)
+    cards = list_accounts(boxes, window)
+    globals().get("phone_trace", lambda *a, **kw: None)("inventory_frame", cards=len(cards), expected=account_count(boxes) or 0)
+    return boxes, window, cards
 
 
 def is_accounts_view(boxes, records):

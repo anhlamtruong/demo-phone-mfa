@@ -1,0 +1,244 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+struct SourceBrowserEnvironment {
+    let open: (SourceBrowserRun) throws -> Void
+    let driver: () -> SourceSignInDriving?
+    static var live: SourceBrowserEnvironment {
+        SourceBrowserEnvironment(open: { run in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else { throw ChromeSetupError.chromeMissing }
+            try run.open(chromeURL: url)
+        }, driver: {
+            guard let process = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.google.Chrome" }) else { return nil }
+            return NativeSourceSignInDriver(pid: process.processIdentifier)
+        })
+    }
+}
+
+final class NativeSourceSignInDriver: SourceSignInDriving {
+    private let pid: pid_t
+    private let application: AXUIElement
+    private var boundWindow: AXUIElement?
+    private var boundTab: AXUIElement?
+    private var formContext = UUID()
+    private var priorFields: [AXUIElement] = []
+    private var priorKind: SourceFormKind?
+    private var passwordField: AXUIElement?
+    private var diagnostic = "page"
+    private var diagnosticCounts: [String: Int] = [:]
+
+    private struct Page {
+        let state: SourceSignInPage
+        var fields: [AXUIElement] = []
+        var submit: AXUIElement?
+    }
+    init(pid: pid_t) {
+        self.pid = pid
+        application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.3)
+    }
+    private func value(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        return AXUIElementCopyAttributeValue(node, key as CFString, &result) == .success ? result : nil
+    }
+    private func text(_ node: AXUIElement, _ key: String) -> String { value(node, key) as? String ?? "" }
+    private func element(_ node: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let item = value(node, key), CFGetTypeID(item) == AXUIElementGetTypeID() else { return nil }
+        return (item as! AXUIElement)
+    }
+    private func role(_ node: AXUIElement) -> String { text(node, kAXRoleAttribute) }
+    private func labels(_ node: AXUIElement) -> [String] { [text(node, kAXTitleAttribute), text(node, kAXDescriptionAttribute)] }
+    private func normalized(_ text: String) -> String { text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ":")) }
+    private func labelled(_ node: AXUIElement, _ names: Set<String>) -> Bool { labels(node).contains { names.contains(normalized($0)) } }
+    private func same(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool { a != nil && b != nil && CFEqual(a!, b!) }
+    private func enabled(_ node: AXUIElement) -> Bool { value(node, kAXEnabledAttribute) as? Bool == true }
+    private func secure(_ node: AXUIElement) -> Bool { role(node) == "AXSecureTextField" || text(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole }
+    private func url(_ node: AXUIElement) -> URL? { (value(node, kAXURLAttribute) as? URL) ?? (value(node, kAXURLAttribute) as? String).flatMap(URL.init(string:)) }
+    private func sameLocation(_ a: URL, _ b: URL, service: SourceService) -> Bool {
+        guard service.permits(a), service.permits(b), let left = URLComponents(url: a, resolvingAgainstBaseURL: false),
+              let right = URLComponents(url: b, resolvingAgainstBaseURL: false) else { return false }
+        return left.host == right.host && (left.path.isEmpty ? "/" : left.path) == (right.path.isEmpty ? "/" : right.path)
+            && left.queryItems == right.queryItems && left.fragment == right.fragment
+    }
+    private func descendants(_ root: AXUIElement, web: Bool) -> [AXUIElement] {
+        var nodes = [root], index = 0
+        while index < nodes.count && nodes.count < 2400 {
+            let node = nodes[index]; index += 1
+            if role(node) == kAXTextFieldRole || role(node) == "AXSecureTextField" { continue }
+            if role(node) == "AXWebArea" && !web { continue }
+            if value(node, "AXHidden") as? Bool == true { continue }
+            nodes.append(contentsOf: (value(node, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(2400 - nodes.count))
+        }
+        return nodes
+    }
+    private func nativeSelection(_ window: AXUIElement) -> AXUIElement? {
+        let items = descendants(window, web: false).filter { [kAXRadioButtonRole, "AXTab"].contains(role($0)) &&
+            (value($0, kAXSelectedAttribute) as? Bool == true || value($0, kAXValueAttribute) as? Bool == true) }
+        return items.count == 1 ? items[0] : nil
+    }
+    private func boundFront() -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let window = element(application, kAXFocusedWindowAttribute), same(window, boundWindow),
+              let tab = nativeSelection(window), same(tab, boundTab) else { return false }
+        return value(window, kAXMinimizedAttribute) as? Bool != true
+    }
+    private func locate(run: SourceBrowserRun, expectedIdentity: String) -> Page {
+        diagnostic = "page"; diagnosticCounts = [:]
+        guard AXIsProcessTrusted() else { return Page(state: .needsAttention(.notVisible)) }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        guard let window = front ? element(application, kAXFocusedWindowAttribute) : boundWindow else { diagnostic = "window"; return Page(state: .waiting) }
+        guard value(window, kAXMinimizedAttribute) as? Bool != true else { return Page(state: .needsAttention(.notVisible)) }
+        let native = descendants(window, web: false)
+        guard let selected = nativeSelection(window) else { diagnostic = "selection"; return Page(state: .waiting) }
+        if boundWindow != nil && (!same(window, boundWindow) || !same(selected, boundTab)) { return Page(state: .needsAttention(.contextChanged)) }
+        let incognito = native.filter { role($0) == kAXToolbarRole }.contains { toolbar in
+            descendants(toolbar, web: false).contains { node in
+                [kAXButtonRole, kAXPopUpButtonRole, "AXMenuButton"].contains(role(node)) && labels(node).contains { $0 == "Incognito" || $0.hasPrefix("Incognito (") }
+            }
+        }
+        guard incognito == (run.mode == .incognito) else { diagnostic = "mode"; return Page(state: .needsAttention(.contextChanged)) }
+        let webAreas = native.filter { role($0) == "AXWebArea" }
+        let omniboxes = native.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
+        guard webAreas.count == 1, omniboxes.count == 1, let pageURL = url(webAreas[0]), run.service.permits(pageURL) else { return Page(state: .waiting) }
+        let address = text(omniboxes[0], kAXValueAttribute)
+        guard let addressURL = URL(string: address.contains("://") ? address : "https://" + address), sameLocation(addressURL, pageURL, service: run.service) else {
+            diagnostic = "address"
+            return Page(state: .needsAttention(.contextChanged))
+        }
+        if boundWindow == nil {
+            guard pageURL.fragment == run.marker else { diagnostic = "marker"; return Page(state: .waiting) }
+            boundWindow = window; boundTab = selected
+        }
+        let content = descendants(webAreas[0], web: true)
+        guard content.filter({ role($0) == "AXWebArea" }).count == 1 else { return Page(state: .needsAttention(.unsupportedStep)) }
+        let staticLabels = content.filter { [kAXStaticTextRole, "AXHeading"].contains(role($0)) }.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
+        let lowercase = staticLabels.map(normalized)
+        if lowercase.contains(where: { $0.contains("captcha") || $0.contains("verify you are human") }) { return Page(state: .needsAttention(.humanCheck)) }
+        if lowercase.contains(where: { $0.contains("incorrect password") || $0.contains("wrong password") || $0.contains("incorrect username") }) { return Page(state: .needsAttention(.credentialsRejected)) }
+        if lowercase.contains(where: { $0.contains("incorrect code") || $0.contains("invalid authentication code") }) { return Page(state: .needsAttention(.codeRejected)) }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && enabled($0) }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) }
+        diagnosticCounts = ["fields": fields.count, "buttons": buttons.count]
+        let path = pageURL.path.lowercased()
+        let loginPath: Bool
+        switch run.service {
+        case .facebook: loginPath = path == "/" || ["/login", "/checkpoint", "/two_step_verification", "/auth_platform"].contains { path.hasPrefix($0) }
+        case .github: loginPath = path == "/login" || path == "/session" || path.hasPrefix("/sessions/two-factor")
+        case .google: loginPath = pageURL.host == "accounts.google.com" && (["/v3/signin", "/signin", "/servicelogin"].contains { path.hasPrefix($0) })
+        }
+        if loginPath {
+            if lowercase.contains(where: { $0.contains("scan the qr") || $0.contains("set up your authenticator") || $0.contains("set up an authenticator") }) {
+                return Page(state: .needsAttention(.unsupportedStep))
+            }
+            let usernames = fields.filter { !secure($0) && labelled($0, ["email address or phone number", "email or phone", "email address", "username or email address", "email"]) }
+            let passwords = fields.filter { secure($0) && labelled($0, ["password", "enter your password"]) }
+            let codes = fields.filter { !secure($0) && labelled($0, ["authentication code", "verification code", "enter code", "enter the code", "code", "login code"]) }
+            let submits = buttons.filter { labelled($0, ["sign in", "log in", "login", "next", "continue", "verify", "confirm"]) }
+            diagnosticCounts.merge(["usernames": usernames.count, "passwords": passwords.count, "codes": codes.count]) { _, value in value }
+            if submits.count == 1 {
+                let kind: SourceFormKind?, chosen: [AXUIElement]
+                if usernames.count == 1 && passwords.count == 1 && codes.isEmpty { kind = .primary; chosen = [usernames[0], passwords[0]] }
+                else if usernames.count == 1 && passwords.isEmpty && codes.isEmpty { kind = .username; chosen = usernames }
+                else if passwords.count == 1 && usernames.isEmpty && codes.isEmpty { kind = .password; chosen = passwords }
+                else if codes.count == 1 && passwords.isEmpty && usernames.isEmpty && lowercase.contains(where: { $0.contains("two-factor") || $0.contains("2-step") || $0.contains("authenticator") || $0.contains("verification") }) { kind = .totp; chosen = codes }
+                else { kind = nil; chosen = [] }
+                if let kind = kind, front {
+                    diagnostic = "form"
+                    if priorKind != kind || priorFields.count != chosen.count || !zip(priorFields, chosen).allSatisfy({ same($0.0, $0.1) }) {
+                        formContext = UUID(); priorKind = kind; priorFields = chosen
+                    }
+                    return Page(state: .form(kind, context: formContext), fields: chosen, submit: submits[0])
+                }
+            }
+            diagnostic = "form"
+            return Page(state: .waiting)
+        }
+        if pageURL.host == run.service.mfaURL.host && path == run.service.mfaURL.path.lowercased() {
+            guard content.contains(where: { role($0) == "AXHeading" }) else { return Page(state: .waiting) }
+            return Page(state: fields.contains(where: secure) ? .needsAttention(.unsupportedStep) : .mfaSettings)
+        }
+        if pageURL.host == run.service.identityURL.host && path == run.service.identityURL.path.lowercased() {
+            diagnostic = "identity"
+            let links = content.filter { role($0) == "AXLink" }
+            if run.service == .github && !expectedIdentity.contains("@") {
+                let profiles = links.filter { labelled($0, ["go to your personal profile", "your profile"]) }.compactMap(url)
+                if let profile = profiles.first, profile.host == "github.com" { return Page(state: .identity(matches: profile.path.lowercased() == "/" + expectedIdentity.lowercased())) }
+            }
+            let possibleLabels = staticLabels + content.filter { [kAXButtonRole, kAXPopUpButtonRole].contains(role($0)) }.flatMap(labels)
+            let expression = try! NSRegularExpression(pattern: #"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+"#, options: .caseInsensitive)
+            let emails = Set(possibleLabels.flatMap { label in expression.matches(in: label, range: NSRange(label.startIndex..., in: label)).compactMap { match in Range(match.range, in: label).map { String(label[$0]).lowercased() } } })
+            if expectedIdentity.contains("@"), emails.count == 1 { return Page(state: .identity(matches: emails.contains(expectedIdentity.lowercased()))) }
+            return Page(state: .waiting)
+        }
+        return Page(state: .sessionPresent)
+    }
+    func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage {
+        let page = locate(run: run, expectedIdentity: expectedIdentity)
+        FlowLog.shared.record(.browserObservation, service: run.service, run: run.id, reason: diagnostic, counts: diagnosticCounts)
+        return page.state
+    }
+    func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), let window = boundWindow, let tab = boundTab,
+              let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        app.unhide(); app.activate(options: [.activateAllWindows])
+        guard allowed() else { return false }
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        AXUIElementPerformAction(tab, kAXPressAction as CFString)
+        let end = Date().addingTimeInterval(2)
+        while Date() < end && allowed() {
+            if boundFront() { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
+    }
+    private func press(_ key: CGKeyCode, flags: CGEventFlags = []) -> Bool {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return false }
+        down.flags = flags; up.flags = flags; down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); return true
+    }
+    private func type(_ string: String, into field: AXUIElement, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }
+        AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard same(element(application, kAXFocusedUIElementAttribute), field), press(0, flags: .maskCommand), press(51) else { return false }
+        if secure(field) { passwordField = field }
+        for scalar in string.unicodeScalars {
+            guard allowed(), same(element(application, kAXFocusedUIElementAttribute), field),
+                  let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return false }
+            let characters = Array(String(scalar).utf16)
+            characters.withUnsafeBufferPointer { p in
+                down.keyboardSetUnicodeString(stringLength: p.count, unicodeString: p.baseAddress)
+                up.keyboardSetUnicodeString(stringLength: p.count, unicodeString: p.baseAddress)
+            }
+            down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.015)
+        }
+        return allowed()
+    }
+    func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
+        FlowLog.shared.record(.browserSubmit, service: run.service, run: run.id, reason: kind.rawValue)
+        guard boundFront() else { return false }
+        let page = locate(run: run, expectedIdentity: "")
+        guard page.state == .form(kind, context: context), page.fields.count == values.count, let submit = page.submit else { return false }
+        func unchanged() -> Bool {
+            guard allowed(), boundFront() else { return false }
+            let current = locate(run: run, expectedIdentity: "")
+            return current.state == page.state && current.fields.count == page.fields.count && zip(current.fields, page.fields).allSatisfy { same($0.0, $0.1) } && same(current.submit, submit)
+        }
+        for (field, string) in zip(page.fields, values) { guard type(string, into: field, allowed: unchanged) else { return false } }
+        guard unchanged() else { return false }
+        return AXUIElementPerformAction(submit, kAXPressAction as CFString) == .success
+    }
+    func navigate(to destination: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id)
+        guard run.service.permits(destination), allowed(), boundFront(), let window = boundWindow else { return false }
+        let fields = descendants(window, web: false).filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
+        guard fields.count == 1, type(destination.absoluteString, into: fields[0], allowed: { allowed() && self.boundFront() }) else { return false }
+        return allowed() && boundFront() && press(36)
+    }
+    func clearTransientPassword(run: SourceBrowserRun) {
+        guard boundFront(), let window = boundWindow, let field = passwordField,
+              descendants(window, web: true).contains(where: { same($0, field) && secure($0) }) else { return }
+        if AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFString) == .success { passwordField = nil }
+    }
+}

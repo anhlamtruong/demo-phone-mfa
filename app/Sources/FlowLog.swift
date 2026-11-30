@@ -1,0 +1,47 @@
+import Darwin
+import Foundation
+
+enum FlowEvent: String {
+    case sourceStart, sourceState, browserObservation, browserSubmit, browserNavigate
+    case sourceLoginsLoaded, sourceLoginsRejected, bridgeStart, bridgeExit
+}
+
+final class FlowLog {
+    static let shared = FlowLog()
+    let url: URL
+    private let lock = NSLock()
+    private init() {
+        url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("MFAOnboarding/Logs/flow.jsonl")
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+    func record(_ event: FlowEvent, service: SourceService? = nil, run: UUID? = nil,
+                reason: String? = nil, counts: [String: Int] = [:]) {
+        lock.lock(); defer { lock.unlock() }
+        var item: [String: Any] = ["time": Date().timeIntervalSince1970, "component": "app", "event": event.rawValue]
+        if let service = service { item["service"] = service.rawValue }
+        if let run = run { item["run_id"] = run.uuidString.lowercased() }
+        // Callers supply fixed reason labels only. Never accept free-form errors,
+        // URLs, form contents, usernames, passwords or OTPs in this interface.
+        let reasons = Set(["opening", "waiting", "username", "password", "primary", "totp", "waitingForResult", "readingPhone",
+            "checkingIdentity", "readyForMFA", "cancelled", "notVisible", "contextChanged", "humanCheck", "unsupportedStep",
+            "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused",
+            "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed",
+            "read-source-code", "check-phone", "discover-sources", "inventory-duo"])
+        if let reason = reason, reasons.contains(reason) { item["reason"] = reason }
+        let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes"]
+        item["counts"] = counts.filter { allowedCounts.contains($0.key) }
+        guard var data = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys]) else { return }
+        data.append(10)
+        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { return }
+        defer { flock(fd, LOCK_UN) }
+        var status = stat()
+        guard fstat(fd, &status) == 0, status.st_size < 5_000_000 else { return }
+        fchmod(fd, mode_t(0o600))
+        data.withUnsafeBytes { buffer in _ = Darwin.write(fd, buffer.baseAddress, buffer.count) }
+    }
+}
