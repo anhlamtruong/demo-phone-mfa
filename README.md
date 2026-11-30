@@ -3,15 +3,15 @@
 Mac app that demos AI-driven browser login with real 2FA from an iPhone.
 
 The expanded onboarding/migration flow is in development. AuthN8 defaults to
-Incognito; an explicitly labelled normal-profile fallback is authorized but not
-implemented. Tester AuthN8 credentials are assigned through
+Incognito; an explicitly labelled normal-profile fallback is available in the
+setup UI. Tester AuthN8 credentials are assigned through
 server-side provisioning; the tester checklist has no AuthN8 password/token form.
 See [credential provisioning](cloud/provisioning/README.md) for the Secrets Manager
 broker contract and the work still required before live use.
 
 The [fresh-Mac implementation plan](docs/fresh-mac-onboarding.md) describes the
-runtime-inclusive download and AuthN8 web-import route. The current development
-archive is not self-contained. The legacy quick start below is a developer/demo
+runtime-inclusive download and AuthN8 web-import route. The [new app builder](docs/packaging.md)
+packages the phone runtime; a fresh-Mac migration is not yet verified. The legacy quick start below is a developer/demo
 workflow, not the new tester installation path.
 
 Developer checks:

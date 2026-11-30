@@ -7,9 +7,9 @@ enum AuthN8SignInStop: Equatable {
     var message: String {
         switch self {
         case .userPaused: return "AuthN8 sign-in paused."
-        case .notVisible: return "Keep this run's AuthN8 Incognito tab in front, then resume."
+        case .notVisible: return "Keep this run's AuthN8 tab in front, then resume."
         case .pageUnavailable: return "AuthN8 did not expose a usable sign-in page. Check the visible page before retrying."
-        case .contextChanged: return "The active window or tab changed. Return to the original Incognito tab, then resume."
+        case .contextChanged: return "The active window, tab or browser mode changed. Return to this run's original tab, then resume."
         case .unexpectedPage: return "The visible page is not a supported AuthN8 sign-in step."
         case .captcha: return "AuthN8 requests a human verification step. Complete it in the visible tab, then resume."
         case .credentialsRejected: return "AuthN8 did not accept the assigned sign-in. Ask the administrator to check it; no password was retried."
@@ -17,7 +17,7 @@ enum AuthN8SignInStop: Equatable {
         case .otpUnavailable: return "The assigned AuthN8 verification code is unavailable. Ask the administrator to check API access."
         case .actionUncertain: return "The sign-in action could not be confirmed. Automatic submission has stopped."
         case .expired: return "This test assignment has expired. Open a renewed onboarding link."
-        case .wrongTeam: return "This Incognito session belongs to a different team. Use a separate tester profile; other sessions were not signed out."
+        case .wrongTeam: return "This AuthN8 session belongs to a different team. Use a separate tester profile; other sessions were not signed out."
         case .profileUnavailable: return "Restore Chrome profile-settings access and select the tester profile before resuming sign-in."
         }
     }
@@ -31,8 +31,8 @@ enum AuthN8SignInState: Equatable {
 
     var message: String {
         switch self {
-        case .idle: return "Open AuthN8 Incognito to start the assigned sign-in."
-        case .waitingForWindow: return "Waiting for this run's visible AuthN8 Incognito window."
+        case .idle: return "Open AuthN8 to start the assigned sign-in in the selected browser mode."
+        case .waitingForWindow: return "Waiting for this run's visible AuthN8 window."
         case .waitingForForm: return "Waiting for AuthN8 to display the sign-in form."
         case .submittingPassword: return "Signing in with this tester's assigned AuthN8 login…"
         case .waitingForPasswordResult: return "Waiting for AuthN8 to confirm the sign-in."

@@ -34,6 +34,7 @@ struct PhoneConnectionTests {
         viewModelTests()
         autoOpenTests()
         try nativeQueueTests()
+        try bundledRuntimeTests()
         print("PASS: phone freshness, disconnect, cancellation, late replies, read-only probe and serialized owned subprocesses")
     }
     static func parserTests() throws {
@@ -197,6 +198,27 @@ else:
         }
         var missing = false
         NativePhoneOnboardingClient(base: root.appendingPathComponent("missing")).connection {
+            if case .failure(.componentUnavailable) = $0 { missing = true }
+        }
+        eventually { missing }
+    }
+    static func bundledRuntimeTests() throws {
+        let root = try nativeFixture(mode: "hold")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bin = root.appendingPathComponent("python/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let original = root.appendingPathComponent("venv/bin/python").resolvingSymlinksInPath()
+        try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("python3"), withDestinationURL: original)
+        try FileManager.default.copyItem(at: root.appendingPathComponent("onboarding.py"), to: root.appendingPathComponent("entry.py"))
+        try Data().write(to: root.appendingPathComponent("release"))
+        var ready = false
+        NativePhoneOnboardingClient(base: root.appendingPathComponent("no-host-runtime"), runtimeRoot: root).connection {
+            if case .success(let report) = $0 { ready = report.state == .ready }
+        }
+        eventually { ready }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("entry.py"))
+        var missing = false
+        NativePhoneOnboardingClient(base: root, runtimeRoot: root).connection {
             if case .failure(.componentUnavailable) = $0 { missing = true }
         }
         eventually { missing }

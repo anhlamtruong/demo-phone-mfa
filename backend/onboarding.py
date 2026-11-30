@@ -64,9 +64,20 @@ def parse_connection(stdout):
     return {"state": data["state"]}
 
 
+def harness_command(script_path=None, executable=None):
+    runtime = Path(script_path or __file__).resolve().parent.parent / "PhoneRuntime"
+    if runtime.exists():
+        entry = runtime / "entry.py"
+        python = Path(executable or sys.executable).resolve()
+        if not entry.is_file() or not python.is_relative_to((runtime / "python").resolve()):
+            raise ValueError("readiness_unavailable")
+        return [str(python), "-I", "-B", str(entry), "--harness"]
+    # Explicit development builds retain the old host-runtime adapter.
+    return [shutil.which("phone-harness") or str(Path.home() / ".local/bin/phone-harness")]
+
+
 def run_phone_script(script, *, timeout, operation):
-    executable = shutil.which("phone-harness") or str(Path.home() / ".local/bin/phone-harness")
-    process = subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    process = subprocess.Popen(harness_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env={**os.environ, "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
                         "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"})
     # The native app terminates this bridge on Cancel. Propagate that only to

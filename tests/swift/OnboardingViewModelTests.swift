@@ -36,6 +36,14 @@ struct OnboardingViewModelTests {
         precondition(!vm.extensionInstalled, "Another profile cannot inherit installation evidence")
         precondition(!vm.allChecksPass)
         precondition(!vm.credentialsProvisioned, "Credentials require a verified assigned provisioning session")
+        precondition(vm.browserMode == .incognito, "Default remains Incognito")
+        vm.selectBrowserMode(.regularProfile)
+        precondition(vm.browserMode == .regularProfile && !vm.authn8LoggedIn && !vm.allChecksPass,
+                     "Fallback cannot inherit sign-in/readiness evidence")
+        precondition(vm.signInState == .idle && vm.browserSetupMessage.contains("identity"))
+        vm.screen = .migrating
+        vm.selectBrowserMode(.incognito)
+        precondition(vm.browserMode == .regularProfile, "A migration cannot switch modes underneath an import")
         print("PASS: local extraction, account advance, web-only sign-in, action and cross-profile guards")
     }
 }

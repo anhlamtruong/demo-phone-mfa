@@ -208,6 +208,7 @@ class DemoViewModel: ObservableObject {
     }
     @Published var browserSetupMessage = "Choose the Chrome profile for this tester."
     @Published var authn8Observation: AuthN8WebObservation = .unknown
+    @Published private(set) var browserMode: AuthN8BrowserMode = .incognito
     @Published private(set) var signInState: AuthN8SignInState = .idle
     // Will be set only by an observed extension interaction in this run's
     // Incognito context; installation and website sign-in are not substitutes.
@@ -229,10 +230,10 @@ class DemoViewModel: ObservableObject {
     var authn8Status: String {
         if signInController != nil { return signInState.message }
         switch authn8Observation {
-        case .unknown: return "Open AuthN8 in this run's Incognito window."
-        case .signInRequired: return credentialsProvisioned ? "Assigned sign-in is ready for the visible Incognito window." : "Waiting for the assigned AuthN8 configuration."
+        case .unknown: return "Open AuthN8 in this run's " + browserMode.label + " window."
+        case .signInRequired: return credentialsProvisioned ? "Assigned sign-in is ready for the visible AuthN8 window." : "Waiting for the assigned AuthN8 configuration."
         case .signedIn:
-            return authn8LoggedIn ? "Signed in to the assigned team in Incognito." : "The Incognito session has not been matched to the assigned tester."
+            return authn8LoggedIn ? "Signed in to the assigned team in " + browserMode.label + "." : "The AuthN8 session has not been matched to the assigned tester."
         }
     }
 
@@ -241,7 +242,7 @@ class DemoViewModel: ObservableObject {
 
     var allChecksPass: Bool {
         accessibilityOK && screenRecordingOK && iphoneConnected && phoneMonitor.isReady &&
-        chromeRunning && chromeProfileAccessOK && selectedProfile?.extensionReady == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
+        chromeRunning && chromeProfileAccessOK && selectedProfile?.extensionReady(in: browserMode) == true && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified && extensionSessionVerified
     }
 
     var canDiscoverSources: Bool {
@@ -694,7 +695,7 @@ class DemoViewModel: ObservableObject {
             return
         }
         if browserRun != nil {
-            browserSetupMessage = "Return to this run's existing Incognito tab. Use Resume if sign-in is paused."
+            browserSetupMessage = "Return to this run's existing AuthN8 tab. Use Resume if sign-in is paused."
             return
         }
         guard assignedLogin != nil else {
@@ -702,10 +703,10 @@ class DemoViewModel: ObservableObject {
             return
         }
         do {
-            let run = try AuthN8BrowserRun(profileDirectory: profile.directory)
+            let run = try AuthN8BrowserRun(profileDirectory: profile.directory, mode: browserMode)
             try browserEnvironment.open(run)
             browserRun = run
-            browserSetupMessage = "AuthN8 opened in Incognito for the selected profile."
+            browserSetupMessage = "AuthN8 opened in " + browserMode.label + " for the selected profile."
             signInState = .waitingForWindow
             startAssignedSignInIfReady()
         } catch {
@@ -768,6 +769,14 @@ class DemoViewModel: ObservableObject {
     }
 
     func pauseAuthN8SignIn() { signInController?.pause() }
+    func selectBrowserMode(_ mode: AuthN8BrowserMode) {
+        guard !isRunning, mode != browserMode else { return }
+        cancelAuthN8SignIn()
+        browserMode = mode
+        browserSetupMessage = mode == .incognito
+            ? "Incognito selected. Open AuthN8 to start a new verified session."
+            : "Regular-profile fallback selected. Existing cookies may be used; the assigned identity must still be verified. Previous windows remain open."
+    }
     func resumeAuthN8SignIn() {
         guard chromeProfileAccessOK, selectedProfile != nil, accessibilityOK, credentialsProvisioned else {
             browserSetupMessage = "Restore the required access and tester assignment before resuming sign-in."
@@ -1041,6 +1050,16 @@ struct SetupView: View {
                 }
             }
             .padding(.horizontal, 24)
+            HStack {
+                Text("AuthN8 mode: " + vm.browserMode.label)
+                Spacer()
+                Button(vm.browserMode == .incognito ? "Use Regular Profile Fallback" : "Use Incognito") {
+                    vm.selectBrowserMode(vm.browserMode == .incognito ? .regularProfile : .incognito)
+                }
+                .disabled(vm.isRunning)
+            }
+            .font(.system(size: 11))
+            .padding(.horizontal, 24)
             Text(vm.browserSetupMessage)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -1116,15 +1135,15 @@ struct SetupView: View {
                     action: { vm.openExtensionSetup() },
                     actionEnabled: vm.selectedProfile != nil
                 )
-                ChecklistRow(
+                if vm.browserMode == .incognito { ChecklistRow(
                     title: "Extension Allowed in Incognito",
                     isChecked: vm.selectedProfile?.extensionReady == true,
                     actionLabel: "Grant Access",
                     action: { vm.openExtensionSetup() },
                     actionEnabled: vm.selectedProfile != nil
-                )
+                ) }
                 ChecklistRow(
-                    title: "AuthN8 Signed In (Incognito)",
+                    title: "AuthN8 Signed In (" + vm.browserMode.label + ")",
                     isChecked: vm.authn8LoggedIn,
                     actionLabel: "Sign In",
                     action: { vm.openDashboard() },
@@ -1165,7 +1184,7 @@ struct SetupView: View {
                 }
                 HStack {
                     Button("Refresh Checks") { vm.refreshChecks() }
-                    Button("Open AuthN8 Incognito") { vm.openDashboard() }
+                    Button("Open AuthN8 " + vm.browserMode.label) { vm.openDashboard() }
                         .disabled(vm.selectedProfile == nil || !vm.credentialsProvisioned)
                 }
                 .controlSize(.small)

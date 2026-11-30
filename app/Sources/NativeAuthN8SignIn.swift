@@ -112,7 +112,7 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
                 }
             }
         }
-        guard incognito else { return LocatedPage(observation: .paused(.contextChanged)) }
+        guard incognito == (run.mode == .incognito) else { return LocatedPage(observation: .paused(.contextChanged)) }
         let selected = native.filter { role($0) == kAXTabGroupRole }.flatMap { group in
             nodes(group, webContent: false, limit: 200).filter { node in
                 [kAXRadioButtonRole, "AXTab"].contains(role(node)) &&

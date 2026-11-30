@@ -88,9 +88,13 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
     private static let worker = DispatchQueue(label: "com.demo.mfa.phone-bridge")
     private let base: URL
     private let scriptRoot: URL
+    private let runtimeRoot: URL?
     init(base: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!.appendingPathComponent("MFADemo"),
-         scriptRoot: URL? = nil) {
+         scriptRoot: URL? = nil, runtimeRoot: URL? = Bundle.main.resourceURL?.appendingPathComponent("PhoneRuntime")) {
         self.base = base
+        // A present but incomplete package must fail, never silently use tools
+        // installed in a developer's home directory.
+        self.runtimeRoot = runtimeRoot.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
         let packaged = Bundle.main.resourceURL?.appendingPathComponent("PhoneBridge")
         if let explicit = scriptRoot { self.scriptRoot = explicit }
         else if let packaged = packaged, FileManager.default.fileExists(atPath: packaged.appendingPathComponent("onboarding.py").path) {
@@ -100,17 +104,17 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
     private func run<T>(argument: String, parse: @escaping (Data) throws -> T,
                         completion: @escaping (Result<T, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         let request = NativePhoneRequest()
-        let base = base, scriptRoot = scriptRoot
+        let base = base, scriptRoot = scriptRoot, runtimeRoot = runtimeRoot
         Self.worker.async {
             let result: Result<T, PhoneBridgeFailure>
-            let python = base.appendingPathComponent("venv/bin/python")
-            let script = scriptRoot.appendingPathComponent("onboarding.py")
+            let python = runtimeRoot?.appendingPathComponent("python/bin/python3") ?? base.appendingPathComponent("venv/bin/python")
+            let script = runtimeRoot?.appendingPathComponent("entry.py") ?? scriptRoot.appendingPathComponent("onboarding.py")
             if !FileManager.default.isExecutableFile(atPath: python.path) || !FileManager.default.fileExists(atPath: script.path) {
                 result = .failure(request.finish() ? .cancelled : .componentUnavailable)
             } else {
                 let process = Process(), pipe = Pipe()
                 process.executableURL = python
-                process.arguments = ["-u", script.path, argument]
+                process.arguments = runtimeRoot == nil ? ["-u", script.path, argument] : ["-I", "-B", "-u", script.path, argument]
                 process.environment = ProcessInfo.processInfo.environment.merging([
                     "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
                     "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"

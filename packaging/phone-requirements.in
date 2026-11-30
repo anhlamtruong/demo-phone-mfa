@@ -1,0 +1,2 @@
+# Runtime used only by the packaged iPhone bridge. No model/browser SDK.
+phone-harness==0.3.3

@@ -81,6 +81,20 @@ struct BrowserSetupTests {
         check(run.launchArguments[0] == "--profile-directory=Profile 22", "Bind requested profile")
         check(run.launchArguments.contains("--incognito"), "Request actual Chrome Incognito")
         check(run.launchArguments.count == 3, "No debug port or disabled security flags")
+        let regular = try AuthN8BrowserRun(profileDirectory: "Profile 22", mode: .regularProfile)
+        let regularDashboard = URL(string: "https://authn8.com/dashboard#" + regular.marker)!
+        check(regular.launchArguments.contains("--new-window") && !regular.launchArguments.contains("--incognito"),
+              "Fallback requests a separate visible normal window")
+        check(regular.id != run.id, "Changing modes requires a fresh run binding")
+        check(AuthN8WindowEvidence(isIncognito: false, pageURL: regularDashboard, team: "Test Team").observation(for: regular)
+            == .signedIn(team: "Test Team"), "Explicit regular mode accepts only its bound dashboard")
+        check(AuthN8WindowEvidence(isIncognito: true, pageURL: regularDashboard, team: "Test Team").observation(for: regular)
+            == .unknown, "Incognito cannot accidentally satisfy a regular run")
+        check(profiles[1].extensionReady(in: .regularProfile), "Regular extension readiness uses enablement")
+        let noIncognito = ChromeProfile(directory: "Default", name: "Fixture", extensionInstalled: true,
+            extensionEnabled: true, incognitoAllowed: false, supportsIncognito: true)
+        check(noIncognito.extensionReady(in: .regularProfile) && !noIncognito.extensionReady(in: .incognito),
+              "Regular fallback does not require an Incognito grant")
         check(AuthN8WindowEvidence(isIncognito: true, pageURL: dashboard, team: "Test Team").observation(for: run)
             == .signedIn(team: "Test Team"), "Require marked Incognito dashboard with team")
         check(AuthN8WindowEvidence(isIncognito: false, pageURL: dashboard, team: "Test Team").observation(for: run)

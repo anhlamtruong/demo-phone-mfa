@@ -1,7 +1,7 @@
 """Build a separate onboarding app without replacing any installed/granted app.
 
-This development build uses the current Mac's existing MFADemo Python runtime
-and phone-harness installation. It is not the final self-contained installer.
+The default build includes the separately prepared and verified phone runtime.
+An explicitly selected development build can retain the host-runtime adapter.
 """
 
 import argparse
@@ -13,6 +13,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+from prepare_phone_runtime import verify as verify_runtime, digest
 
 
 def command(*args, cwd=None):
@@ -23,8 +24,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-directory", type=Path)
     parser.add_argument("--sign-identity", default="-")
+    parser.add_argument("--phone-runtime", type=Path)
+    parser.add_argument("--development-runtime", action="store_true",
+                        help="Explicitly allow the legacy host Python/harness dependency")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    if args.phone_runtime and args.development_runtime:
+        parser.error("Choose bundled or development runtime")
+    runtime = None if args.development_runtime else (args.phone_runtime or root / "build/packaged-runtime/PhoneRuntime").resolve()
+    if runtime is not None:
+        runtime_manifest = verify_runtime(runtime)
+        if runtime_manifest["files"].get("entry.py") != {"sha256": digest(root / "backend/runtime_entry.py")}:
+            raise SystemExit("Rebuild the runtime: its entry point differs from this source revision")
     if platform.system() != "Darwin":
         raise SystemExit("This build requires macOS")
     if command("git", "status", "--porcelain", cwd=root):
@@ -38,6 +49,9 @@ def main():
     resources = bundle / "Contents/Resources"
     executable.parent.mkdir(parents=True)
     (resources / "PhoneBridge").mkdir(parents=True)
+    if runtime is not None:
+        shutil.copytree(runtime, resources / "PhoneRuntime", symlinks=True)
+        verify_runtime(resources / "PhoneRuntime")
     sources = sorted((root / "app/Sources").glob("*.swift"))
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-module-name", "MFAOnboarding",
         "-target", platform.machine() + "-apple-macosx13.0", "-framework", "SwiftUI",
@@ -53,16 +67,21 @@ def main():
     for source in phone_files:
         shutil.copyfile(source, resources / "PhoneBridge" / source.name)
     source_hashes = {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sources + phone_files + [root / "app/Info.plist"]}
+        for path in sources + phone_files + [root / "app/Info.plist", root / "backend/runtime_entry.py",
+                                            root / "packaging/phone-runtime.json", root / "packaging/phone-requirements.txt"]}
     (resources / "SourceManifest.json").write_text(json.dumps({"revision": revision, "sha256": source_hashes}, indent=2) + "\n")
     subprocess.run(["codesign", "--force", "--sign", args.sign_identity, str(bundle)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
+    if runtime is not None:
+        verify_runtime(resources / "PhoneRuntime")
     archive = destination / ("MFA-Onboarding-" + revision[:12] + ".zip")
     subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(bundle), str(archive)], check=True)
     report = {"revision": revision, "bundle": str(bundle), "archive": str(archive),
         "bundle_id": info["CFBundleIdentifier"], "url_scheme": "mfademo",
         "code_signing_mode": info["MFACodeSigningMode"], "notarized": False,
-        "runtime_bundled": False, "binary_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+        "runtime_bundled": runtime is not None,
+        "runtime_manifest_sha256": digest(resources / "PhoneRuntime/RuntimeManifest.json") if runtime is not None else None,
+        "binary_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
         "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
     (destination / "BuildReport.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))

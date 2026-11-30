@@ -15,6 +15,14 @@ struct ChromeProfile: Identifiable, Equatable {
     var extensionReady: Bool {
         extensionInstalled && extensionEnabled == true && incognitoAllowed == true && supportsIncognito
     }
+    func extensionReady(in mode: AuthN8BrowserMode) -> Bool {
+        mode == .incognito ? extensionReady : extensionInstalled && extensionEnabled == true
+    }
+}
+
+enum AuthN8BrowserMode: String, Equatable {
+    case incognito, regularProfile
+    var label: String { self == .incognito ? "Incognito" : "Regular Profile (Fallback)" }
 }
 
 enum ChromeSetupError: Error { case invalidProfile, invalidConfiguration, chromeMissing, profileAccessRequired }
@@ -90,10 +98,12 @@ struct ChromeProfileCatalog {
 struct AuthN8BrowserRun: Equatable {
     let id: UUID
     let profileDirectory: String
-    init(profileDirectory: String, id: UUID = UUID()) throws {
+    let mode: AuthN8BrowserMode
+    init(profileDirectory: String, id: UUID = UUID(), mode: AuthN8BrowserMode = .incognito) throws {
         guard ChromeProfileCatalog.validDirectory(profileDirectory) else { throw ChromeSetupError.invalidProfile }
         self.profileDirectory = profileDirectory
         self.id = id
+        self.mode = mode
     }
     var marker: String { "mfa-run=" + id.uuidString.lowercased() }
     var signInURL: URL {
@@ -102,7 +112,7 @@ struct AuthN8BrowserRun: Equatable {
         return components.url!
     }
     var launchArguments: [String] {
-        ["--profile-directory=" + profileDirectory, "--incognito", signInURL.absoluteString]
+        ["--profile-directory=" + profileDirectory, mode == .incognito ? "--incognito" : "--new-window", signInURL.absoluteString]
     }
     func matchesDashboard(_ url: URL) -> Bool {
         url.scheme == "https" && url.host == "authn8.com" && url.user == nil && url.password == nil
@@ -136,7 +146,7 @@ struct AuthN8WindowEvidence {
     let team: String?
 
     func observation(for run: AuthN8BrowserRun) -> AuthN8WebObservation {
-        guard isIncognito, pageURL.scheme == "https", pageURL.host == "authn8.com",
+        guard isIncognito == (run.mode == .incognito), pageURL.scheme == "https", pageURL.host == "authn8.com",
               pageURL.user == nil, pageURL.password == nil,
               pageURL.port == nil || pageURL.port == 443 else { return .unknown }
         if run.matchesDashboard(pageURL), let team = team, !team.isEmpty { return .signedIn(team: team) }
@@ -192,7 +202,7 @@ enum ChromeWindowObserver {
                         }
                     }
                 }
-            guard nativeIncognito else { continue }
+            guard nativeIncognito == (run.mode == .incognito) else { continue }
             for page in nodes where text(page, kAXRoleAttribute) == "AXWebArea" {
                 let raw = value(page, kAXURLAttribute)
                 guard let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)),
@@ -204,7 +214,7 @@ enum ChromeWindowObserver {
                     let label = title.hasPrefix("Authn8 ") ? title : description
                     return label.hasPrefix("Authn8 ") ? String(label.dropFirst(7)).trimmingCharacters(in: .whitespaces) : nil
                 }.first
-                let observed = AuthN8WindowEvidence(isIncognito: true, pageURL: url, team: team).observation(for: run)
+                let observed = AuthN8WindowEvidence(isIncognito: nativeIncognito, pageURL: url, team: team).observation(for: run)
                 if observed != .unknown { return observed }
             }
         }

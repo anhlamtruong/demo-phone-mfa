@@ -4,7 +4,8 @@ This matrix tracks the full owner goal. Source increments, fixtures and a green
 checklist are not completed real migration. AuthN8 defaults to Chrome Incognito;
 the owner has also authorized an explicitly labelled normal-profile fallback
 when Incognito cannot work. That fallback still requires exact assigned identity
-verification and is not implemented yet. Existing sessions may be reused for
+verification. The explicit mode switch is implemented; its live fallback flow
+is not yet verified. Existing sessions may be reused for
 source services.
 Testers do not enter AuthN8 credentials: an administrator provisions them through
 Secrets Manager and a private assignment link.
@@ -20,7 +21,7 @@ Secrets Manager and a private assignment link.
 | Cold AuthN8 sign-in | Real credentials accepted in a diagnostic CUA keyboard/click login in the owned Incognito window; old AX-only app attempt did not complete; native keyboard path implemented and compiled | Prove the app itself completes cold login; validate challenge routes, profile provenance and exact authenticated email/team |
 | API OTP bootstrap | Strict mock transport/response tests; API tokens stay server-side | Premium access, actual token/group scope, exact account ID and live API schema/acceptance |
 | Official extension | Installed-source evidence for supported in-page Save prompt; earlier manual public QR import; owner reports enabling Allow in Incognito and returned control; browser policy still blocks settings/package surfaces | Positively verify readiness and session, allowed automatic trigger/import and ownership; missing legacy metadata is not proof of disablement |
-| Fresh-Mac route | Three research tracks confirm web import without extension is supported; [implementation plan](fresh-mac-onboarding.md) records self-contained runtime, private assignment and guided setup | Build runtime-inclusive app; implement web-import route and explicit normal-profile fallback; verify on a fresh macOS user with no old runtime/tools/cookies |
+| Fresh-Mac route | Runtime preparer pins Python archive/wheel hashes; bundled imports pass after relocation with spaces and unavailable host PATH; native bundled dispatch and explicit browser-mode switch have regression coverage | Build and inspect runtime-inclusive app; implement web-import route; verify on a fresh macOS user with no old runtime/tools/cookies |
 | Three source apps | Discovery bridge, evidence classification, cancellation and privacy tests | Reliable live installed/missing/locked classification; current Duo search remains uncertain |
 | Selected source accounts | Hardcoded Facebook/Google plan removed | Live inventory/selectors for all supported installed adapters and tester selection |
 | Supported migration methods | Google export and Duo re-enrollment requirements documented | Implement and observe each supported path; distinguish Microsoft TOTP from nonportable factors |
@@ -40,9 +41,9 @@ own phone bridge scripts. The old granted app, Preview, .env and phone/poller
 controls are not overwritten. The builder requires a reviewed clean revision
 and refuses to replace an existing output. It records source/binary hashes and
 verifies code signatures. With ad-hoc signing, changed binaries may still require
-new OS grants. The current builder depends on the Mac's existing MFADemo Python
-runtime and phone-harness; it is not a self-contained/notarized installer and is
-not sufficient for a fresh second Mac.
+new OS grants. The default builder now includes a verified private phone runtime;
+`--development-runtime` retains the old host-dependent path explicitly. The new
+artifact is not notarized, and a fresh second-Mac run has not been performed.
 
 For private owner intake, File > Open Assigned Link accepts the supplied link in
 a secure text field. It uses the same invitation validation and fixed issuer as
