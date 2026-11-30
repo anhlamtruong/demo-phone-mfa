@@ -577,11 +577,11 @@ class DemoViewModel: ObservableObject {
         } catch ChromeProfileAccessError.selectionRequired {
             chromeProfileAccessOK = false
             chromeProfiles = []
-            browserSetupMessage = "Choose the Chrome folder below to allow profile and extension checks."
+            browserSetupMessage = "Allow Chrome profile checks below to choose your tester profile."
         } catch {
             chromeProfileAccessOK = false
             chromeProfiles = []
-            browserSetupMessage = "Chrome settings could not be read. Open Chrome, then choose its folder again."
+            browserSetupMessage = "Chrome settings could not be read. Open Chrome, then retry profile checks."
         }
         if let controller = sourceSignInController {
             if accessibilityOK && chromeProfileAccessOK && selectedProfile?.directory == controller.run.profileDirectory {
@@ -613,9 +613,9 @@ class DemoViewModel: ObservableObject {
                     // selected-folder flag as current readiness evidence.
                     self.refreshChecks()
                 case .failure(.cancelled):
-                    self.browserSetupMessage = "Folder selection cancelled. Choose the Chrome folder when ready."
+                    self.browserSetupMessage = "Profile checks were not allowed. You can allow them when ready."
                 case .failure(.unexpectedFolder):
-                    self.browserSetupMessage = "Choose the Chrome folder opened by the picker for this Mac."
+                    self.browserSetupMessage = "Only the standard Chrome settings folder is supported on this Mac."
                 case .failure:
                     self.browserSetupMessage = "The selected Chrome settings could not be read. Check macOS access, then try again."
                 }
@@ -1282,7 +1282,7 @@ struct SetupView: View {
                 ChecklistRow(
                     title: "Chrome Profile Settings Access",
                     isChecked: vm.chromeProfileAccessOK,
-                    actionLabel: vm.choosingChromeFolder ? "Choosing…" : "Choose Folder",
+                    actionLabel: vm.choosingChromeFolder ? "Checking…" : "Allow Profile Checks",
                     action: { vm.chooseChromeFolder() },
                     actionEnabled: !vm.choosingChromeFolder
                 )

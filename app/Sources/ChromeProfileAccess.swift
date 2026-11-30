@@ -10,16 +10,21 @@ protocol ChromeProfileReading {
     func requestSelection(completion: @escaping (Result<[ChromeProfile], ChromeProfileAccessError>) -> Void)
 }
 
-// User intent is obtained through the standard macOS folder picker. This
-// unsandboxed pilot retains access for its current process only; no persistent
-// grant, bookmark, full-disk permission or alternate Chrome data root is assumed.
+// This unsandboxed pilot reads only the standard Chrome metadata directory.
+// Remember explicit in-app consent so updates do not repeat a folder picker.
 final class ChromeProfileAccess: ChromeProfileReading {
     private let expectedRoot: URL
+    private let approvalStore: UserDefaults
+    private let approvalKey: String
     private var selectedRoot: URL?
     private var securityScopeActive = false
-    private var panel: NSOpenPanel?
+    private var requestingConsent = false
 
-    init(expectedRoot: URL = ChromeProfileCatalog.defaultRoot) { self.expectedRoot = expectedRoot }
+    init(expectedRoot: URL = ChromeProfileCatalog.defaultRoot, approvalStore: UserDefaults = .standard) {
+        self.expectedRoot = expectedRoot; self.approvalStore = approvalStore
+        approvalKey = "ChromeMetadataConsent:" + expectedRoot.standardizedFileURL.path
+        if approvalStore.bool(forKey: approvalKey) { selectedRoot = expectedRoot }
+    }
     deinit { releaseSelection() }
 
     private func releaseSelection() {
@@ -57,35 +62,29 @@ final class ChromeProfileAccess: ChromeProfileReading {
         releaseSelection()
         selectedRoot = root
         securityScopeActive = scoped
+        approvalStore.set(true, forKey: approvalKey)
         return profiles
     }
 
     func requestSelection(completion: @escaping (Result<[ChromeProfile], ChromeProfileAccessError>) -> Void) {
-        guard panel == nil else { completion(.failure(.unreadable)); return }
+        guard !requestingConsent else { completion(.failure(.unreadable)); return }
         let owner = ([NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 } + NSApp.windows)
             .first { $0.isVisible && !($0 is NSPanel) && $0.level == .normal }
-        let picker = NSOpenPanel()
-        picker.title = "Allow Chrome Profile Settings"
-        picker.message = "Choose the Chrome folder to check tester profiles and AuthN8 extension permissions."
-        picker.prompt = "Allow Chrome Folder"
-        picker.canChooseFiles = false
-        picker.canChooseDirectories = true
-        picker.canCreateDirectories = false
-        picker.allowsMultipleSelection = false
-        picker.resolvesAliases = true
-        // Show Chrome as a selectable folder. Starting inside it leaves the
-        // confirmation button disabled until a child is selected.
-        picker.directoryURL = expectedRoot.deletingLastPathComponent()
-        panel = picker
+        let prompt = NSAlert()
+        prompt.messageText = "Allow Chrome profile checks?"
+        prompt.informativeText = "Read profile names and AuthN8 extension settings from Chrome on this Mac. This choice is remembered for future launches."
+        prompt.addButton(withTitle: "Allow Profile Checks")
+        prompt.addButton(withTitle: "Cancel")
+        requestingConsent = true
         let finished: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self = self else { return }
-            defer { self.panel = nil }
-            guard response == .OK, let root = picker.url else { completion(.failure(.cancelled)); return }
-            do { completion(.success(try self.acceptSelection(root))) }
+            defer { self.requestingConsent = false }
+            guard response == .alertFirstButtonReturn else { completion(.failure(.cancelled)); return }
+            do { completion(.success(try self.acceptSelection(self.expectedRoot))) }
             catch let error as ChromeProfileAccessError { completion(.failure(error)) }
             catch { completion(.failure(.unreadable)) }
         }
-        if let window = owner { picker.beginSheetModal(for: window, completionHandler: finished) }
-        else { picker.begin(completionHandler: finished) }
+        if let window = owner { prompt.beginSheetModal(for: window, completionHandler: finished) }
+        else { finished(prompt.runModal()) }
     }
 }

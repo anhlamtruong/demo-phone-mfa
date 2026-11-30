@@ -34,12 +34,17 @@ struct BrowserSetupTests {
         check(profiles[1].extensionReady, "Installed + enabled + Incognito allowed")
         check(profiles[1].name == "Tester Two", "Use selected profile metadata")
 
-        let access = ChromeProfileAccess(expectedRoot: root)
+        let preferenceDomain = "mfa-profile-checks-test-" + UUID().uuidString
+        let preferences = UserDefaults(suiteName: preferenceDomain)!
+        defer { preferences.removePersistentDomain(forName: preferenceDomain) }
+        let access = ChromeProfileAccess(expectedRoot: root, approvalStore: preferences)
         do { _ = try access.load(); check(false, "Unselected Chrome folder was read automatically") }
         catch ChromeProfileAccessError.selectionRequired { check(true, "Explicit selection required before read") }
         let grantedProfiles = try access.acceptSelection(root)
         check(grantedProfiles == profiles, "Selection must read and parse the actual catalog")
         check(try access.load() == profiles, "Current process can reuse the selected root")
+        let restoredAccess = ChromeProfileAccess(expectedRoot: root, approvalStore: preferences)
+        check(try restoredAccess.load() == profiles, "Explicit metadata consent survives reopening")
         check(!ChromeProfileAccess.matchesExpectedRoot(root.deletingLastPathComponent(), expected: root), "Parent-folder access must not replace the intended Chrome root")
         check(!ChromeProfileAccess.matchesExpectedRoot(URL(string: "https://example.invalid/Chrome")!, expected: root), "Reject a remote root")
         do { _ = try access.acceptSelection(root.appendingPathComponent("Default")); check(false, "A profile subdirectory was accepted as the root") }
