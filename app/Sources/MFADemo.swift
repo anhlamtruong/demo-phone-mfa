@@ -157,6 +157,8 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var iphoneConnected = false
     @Published private(set) var phoneConnectionMessage = "Phone connection has not been verified."
     @Published private(set) var phoneCheckRunning = false
+    @Published private(set) var openingMirroring = false
+    @Published private(set) var phoneLaunchMessage = ""
     @Published var mirroringOpen = false
     @Published var sourceResults: [SourceAvailability] = []
     @Published var sourceScanRunning = false
@@ -172,6 +174,8 @@ class DemoViewModel: ObservableObject {
     private let chromeProfileAccess: ChromeProfileReading
     private let phoneBridge: PhoneOnboarding
     private let phoneMonitor: PhoneConnectionMonitor
+    private let phoneMirroring: PhoneMirroringActions
+    private var didRequestMirroring = false
     private let clock: () -> Date
     private var enrollment: StoredEnrollment?
     private var assignedLogin: ProvisionedAuthN8Login?
@@ -244,6 +248,16 @@ class DemoViewModel: ObservableObject {
         accessibilityOK && screenRecordingOK && mirroringOpen && !sourceScanRunning
     }
 
+    var phoneSetupStatus: String {
+        if !phoneLaunchMessage.isEmpty { return phoneLaunchMessage }
+        if openingMirroring { return "Opening iPhone Mirroring…" }
+        if !mirroringOpen { return "Open iPhone Mirroring, lock your iPhone and keep it near this Mac." }
+        if !accessibilityOK || !screenRecordingOK {
+            return "Lock your iPhone and keep it nearby. Grant the device permissions above so the app can verify the connection."
+        }
+        return phoneConnectionMessage
+    }
+
     var successCount: Int {
         accounts.filter { $0.status.isDone }.count
     }
@@ -263,7 +277,7 @@ class DemoViewModel: ObservableObject {
     init(provisioningClient: AuthN8Provisioning? = nil,
          enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init,
          browserEnvironment: AuthN8BrowserEnvironment = .live, chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess(),
-         phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient()) {
+         phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient(), phoneMirroring: PhoneMirroringActions = .live) {
         if let supplied = provisioningClient {
             self.provisioningClient = supplied
         } else if let endpoint = ProvisioningEndpoint.bundled() {
@@ -276,6 +290,7 @@ class DemoViewModel: ObservableObject {
         self.chromeProfileAccess = chromeProfileAccess
         self.phoneBridge = phoneBridge
         self.phoneMonitor = PhoneConnectionMonitor(client: phoneBridge, clock: clock)
+        self.phoneMirroring = phoneMirroring
         self.clock = clock
         phoneMonitor.onUpdate = { [weak self] in
             guard let self = self else { return }
@@ -503,7 +518,8 @@ class DemoViewModel: ObservableObject {
         }
         accessibilityOK = PermissionChecker.isAccessibilityGranted()
         screenRecordingOK = PermissionChecker.isScreenRecordingGranted()
-        mirroringOpen = PermissionChecker.isIPhoneMirroringRunning()
+        mirroringOpen = phoneMirroring.isRunning()
+        if mirroringOpen { phoneLaunchMessage = "" }
         phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
             busy: sourceScanRunning || isRunning)
         chromeRunning = PermissionChecker.isChromeRunning()
@@ -555,6 +571,7 @@ class DemoViewModel: ObservableObject {
 
     func startPollingChecks() {
         checkTimer?.invalidate()
+        if !didRequestMirroring && !phoneMirroring.isRunning() { openPhoneMirroring() }
         phoneMonitor.start()
         refreshChecks()
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -562,6 +579,29 @@ class DemoViewModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         checkTimer = timer
+    }
+
+    func openPhoneMirroring() {
+        guard !openingMirroring else { return }
+        didRequestMirroring = true
+        openingMirroring = true
+        phoneLaunchMessage = ""
+        phoneMirroring.open { [weak self] requested in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.openingMirroring = false
+                self.mirroringOpen = self.phoneMirroring.isRunning()
+                if !requested && !self.mirroringOpen {
+                    self.phoneLaunchMessage = "iPhone Mirroring could not be opened on this Mac. Check that it is installed and supported."
+                }
+            }
+        }
+    }
+
+    func checkPhoneConnection() {
+        phoneMonitor.start()
+        phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
+            busy: sourceScanRunning || isRunning)
     }
 
     func stopPollingChecks() {
@@ -1035,15 +1075,26 @@ struct SetupView: View {
                     isChecked: vm.mirroringOpen,
                     autoDetected: true,
                     actionLabel: "Open Mirroring",
-                    action: PermissionChecker.openIPhoneMirroring
+                    action: { vm.openPhoneMirroring() },
+                    actionEnabled: !vm.openingMirroring
                 )
                 ChecklistRow(
                     title: "Phone Connection Verified",
                     isChecked: vm.iphoneConnected,
                     actionLabel: "Check Phone",
-                    action: { vm.discoverSources() },
+                    action: { vm.checkPhoneConnection() },
                     actionEnabled: vm.canDiscoverSources
                 )
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(vm.iphoneConnected ? "Phone ready" : "Waiting for iPhone")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(vm.phoneSetupStatus)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 10)
                 ChecklistRow(
                     title: "Chrome Open",
                     isChecked: vm.chromeRunning,
@@ -1090,7 +1141,6 @@ struct SetupView: View {
             .scrollIndicators(.visible)
 
             VStack(spacing: 6) {
-                Text(vm.phoneConnectionMessage)
                 Text(vm.authn8Status)
                 if vm.preparingBrowserSignIn {
                     ProgressView().controlSize(.small)

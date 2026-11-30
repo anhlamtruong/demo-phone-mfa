@@ -268,6 +268,19 @@ while time.monotonic() < until:
             raise RuntimeError("private@example.invalid 123456")
         self.assertEqual(observe_connection({"connection_state": private_error}), "unavailable")
 
+    def test_blocked_native_labels_become_fixed_instructions_only(self):
+        for detail, expected in [
+            ("iPhone in Use. Lock your iPhone to connect. private@example.invalid", "iphone-in-use"),
+            ("Connecting to iPhone", "connecting"),
+            ("Use Touch ID or enter your password. private text", "authentication-required"),
+            ("unrecognized private text 123456", "blocked")]:
+            actual = observe_connection({"connection_state": lambda: "blocked", "connection_detail": lambda: detail})
+            self.assertEqual(actual, expected)
+            self.assertNotIn("private", actual)
+        def forbidden_detail():
+            raise AssertionError("Do not read labels from a ready phone")
+        self.assertEqual(observe_connection({"connection_state": lambda: "ready", "connection_detail": forbidden_detail}), "ready")
+
     def test_connection_wire_strips_all_other_data_and_noise(self):
         report = onboarding.parse_connection('private\nPHONE_STATE:{"state":"ready","private":"123456"}\n')
         self.assertEqual(report, {"state": "ready"})
@@ -289,7 +302,7 @@ while time.monotonic() < until:
         self.assertEqual(env["PHONE_HARNESS_TELEMETRY"], "0")
         self.assertEqual(env["DO_NOT_TRACK"], "1")
         script = child.communicate.call_args.args[0]
-        for action in ("ensure_device(", "activate(", "screen(", "screenshot(", "home(", "tap(", "open_app(", "connection_detail("):
+        for action in ("ensure_device(", "activate(", "screen(", "screenshot(", "home(", "tap(", "open_app("):
             self.assertNotIn(action, script)
         self.assertEqual(child.communicate.call_args.kwargs["timeout"], 8)
 

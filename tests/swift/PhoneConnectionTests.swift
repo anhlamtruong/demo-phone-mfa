@@ -32,11 +32,12 @@ struct PhoneConnectionTests {
         try parserTests()
         monitorTests()
         viewModelTests()
+        autoOpenTests()
         try nativeQueueTests()
         print("PASS: phone freshness, disconnect, cancellation, late replies, read-only probe and serialized owned subprocesses")
     }
     static func parserTests() throws {
-        for state in ["ready", "blocked", "no-window", "not-running", "unavailable"] {
+        for state in ["ready", "blocked", "no-window", "not-running", "unavailable", "iphone-in-use", "connecting", "authentication-required"] {
             let value = try PhoneConnectionReport.parse(Data(("ONBOARDING_EVENT:{\"type\":\"phone_state\",\"state\":\"" + state + "\"}\n").utf8))
             precondition(value.state.rawValue == state)
         }
@@ -45,6 +46,27 @@ struct PhoneConnectionTests {
                         "ONBOARDING_EVENT:{\"type\":\"sources\",\"state\":\"ready\"}", String(repeating: "x", count: 65537)] {
             do { _ = try PhoneConnectionReport.parse(Data(invalid.utf8)); preconditionFailure("Invalid phone state accepted") } catch {}
         }
+    }
+    static func autoOpenTests() {
+        var running = false
+        var launches: [(Bool) -> Void] = []
+        let phone = FakePhoneBridge()
+        let actions = PhoneMirroringActions(isRunning: { running }, open: { launches.append($0) })
+        let vm = DemoViewModel(phoneBridge: phone, phoneMirroring: actions)
+        vm.startPollingChecks()
+        precondition(launches.count == 1 && vm.openingMirroring)
+        vm.stopPollingChecks()
+        vm.startPollingChecks()
+        precondition(launches.count == 1, "Do not repeatedly launch Mirroring during polling or resume")
+        launches[0](false); pump()
+        precondition(vm.phoneSetupStatus.contains("could not be opened") && !vm.iphoneConnected)
+        running = true
+        vm.refreshChecks()
+        precondition(!vm.phoneSetupStatus.contains("could not be opened"), "An external successful launch clears the stale failure")
+        vm.stopPollingChecks()
+        precondition(phone.scans.isEmpty)
+        precondition(PhoneConnectionState.iPhoneInUse.message.contains("Lock your iPhone"))
+        precondition(PhoneConnectionState.iPhoneInUse.message.contains("Waiting"))
     }
     static func monitorTests() {
         let client = FakePhoneBridge()

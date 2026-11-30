@@ -21,7 +21,8 @@ STATE_REASONS = {
     "unavailable": {"phone_not_ready"},
     "needs_tester": REASONS - {"app_identity_verified", "app_library_no_results", "tester_unlock_required", "phone_not_ready"},
 }
-CONNECTION_STATES = {"ready", "blocked", "no-window", "not-running", "unavailable"}
+CONNECTION_STATES = {"ready", "blocked", "no-window", "not-running", "unavailable",
+                     "iphone-in-use", "connecting", "authentication-required"}
 
 
 def parse_discovery(stdout):

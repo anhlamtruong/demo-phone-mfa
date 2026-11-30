@@ -1,7 +1,26 @@
 import Foundation
+import AppKit
+
+struct PhoneMirroringActions {
+    let isRunning: () -> Bool
+    let open: (@escaping (Bool) -> Void) -> Void
+    static var live: PhoneMirroringActions {
+        PhoneMirroringActions(isRunning: {
+            NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.apple.ScreenContinuity" }
+        }, open: { completion in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ScreenContinuity") else {
+                completion(false); return
+            }
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                completion(error == nil)
+            }
+        })
+    }
+}
 
 enum PhoneConnectionState: String, Decodable {
     case ready, blocked, noWindow = "no-window", notRunning = "not-running", unavailable
+    case iPhoneInUse = "iphone-in-use", connecting, authenticationRequired = "authentication-required"
     var message: String {
         switch self {
         case .ready: return "Phone connection verified."
@@ -9,6 +28,9 @@ enum PhoneConnectionState: String, Decodable {
         case .noWindow: return "Open the phone window in iPhone Mirroring and connect your phone."
         case .notRunning: return "Open iPhone Mirroring to connect your phone."
         case .unavailable: return "Phone status could not be checked. Check Mirroring and try again."
+        case .iPhoneInUse: return "Lock your iPhone and leave it near this Mac. Waiting for Mirroring to connect…"
+        case .connecting: return "Connecting to your iPhone… Keep it locked and nearby."
+        case .authenticationRequired: return "Complete the authentication prompt in iPhone Mirroring on this Mac."
         }
     }
 }
