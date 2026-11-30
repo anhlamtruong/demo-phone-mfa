@@ -11,6 +11,14 @@ import queue
 import threading
 from urllib.parse import urlsplit
 
+SOURCE_HOSTS = {"github": {"github.com"}, "google": {"accounts.google.com", "myaccount.google.com"},
+                "facebook": {"facebook.com", "www.facebook.com", "accountscenter.facebook.com", "m.facebook.com"}}
+
+
+def source_url_allowed(url, service):
+    value = urlsplit(url)
+    return value.scheme == "https" and value.hostname in SOURCE_HOSTS.get(service, set()) and not value.username and not value.password and value.port in (None, 443)
+
 
 def trusted(url):
     parts = urlsplit(url)
@@ -24,6 +32,10 @@ class AuthN8Browser:
         self.expected_team = None
         self.cancelled = threading.Event()
         self.phase = "idle"
+        self.source_page = self.source_context = None
+        self.source_run = self.source_service = None
+        self.source_setup_seen = False
+        self.source_advanced = set()
 
     def check(self):
         if self.cancelled.is_set(): raise ValueError("paused")
@@ -67,14 +79,11 @@ class AuthN8Browser:
 
     def team(self):
         self.ensure()
-        values = self.page.locator("#sidebar a").all_text_contents()
-        values = [" ".join(v.split()) for v in values]
-        candidates = [v[7:].strip() for v in values if v.lower().startswith("authn8 ")]
-        if len(candidates) != 1:
-            # The brand/team link is also used in the mobile sidebar.
-            values = self.page.get_by_role("link").all_text_contents()
-            values = [" ".join(v.split()) for v in values]
-            candidates = list({v[7:].strip() for v in values if v.lower().startswith("authn8 ")})
+        # textContent includes both hidden mobile and desktop branding; use
+        # only the visible label of the observed accessible brand link.
+        links = self.page.get_by_role("link", name=re.compile(r"^Authn8\b", re.I)).all()
+        values = [" ".join(link.inner_text().split()) for link in links if link.is_visible()]
+        candidates = list({v[7:].strip() for v in values if v.lower().startswith("authn8 ")})
         return candidates[0] if len(candidates) == 1 else None
 
     def observe(self):
@@ -112,6 +121,7 @@ class AuthN8Browser:
         op = request["op"]
         if op == "start": return self.start(request["url"])
         if op == "close": self.close(); return {"ok": True}
+        if op.startswith("source_"): return self.source_call(request)
         self.ensure()
         if op == "observe": return self.observe()
         if op == "focus": self.page.bring_to_front(); return {"ok": True}
@@ -184,6 +194,135 @@ class AuthN8Browser:
             return {"state": "waiting"}
         raise ValueError("unsupported_operation")
 
+    def source_ensure(self, request):
+        self.check()
+        if request.get("run") != self.source_run or not self.source_page: raise ValueError("wrong_source_run")
+        if not source_url_allowed(self.source_page.url, self.source_service):
+            raise ValueError("untrusted_source")
+
+    def source_form(self):
+        page = self.source_page
+        body = page.locator("body").inner_text().lower()
+        path = urlsplit(page.url).path.lower()
+        login = (self.source_service == "github" and (path in ("/login", "/session") or path.startswith("/sessions/two-factor") or "confirm access" in body)) or \
+            (self.source_service == "google" and urlsplit(page.url).hostname == "accounts.google.com") or \
+            (self.source_service == "facebook" and any(p in path for p in ("login", "checkpoint", "two_step", "auth_platform")))
+        if not login or "scan the qr" in body or "set up your authenticator" in body: return None
+        def one(selectors):
+            for selector in selectors:
+                loc = page.locator(selector).filter(visible=True)
+                if loc.count() == 1: return loc
+            return None
+        user = one(["input#login_field", "input[name=email]", "input[type=email]", "input[autocomplete=username]"])
+        password = one(["input[type=password]"])
+        code = one(["input[autocomplete=one-time-code]", "input[name=otp]", "input[name=app_otp]", "input[name=approvals_code]"])
+        if code is None:
+            loc = page.get_by_role("textbox", name=re.compile(r"^(?:Enter the verification code|Authentication code|Verification code|Enter code|Code|Login code)$", re.I)).filter(visible=True)
+            if loc.count() == 1: code = loc
+        submit = page.get_by_role("button", name=re.compile(r"^(?:Sign in|Log in|Login|Next|Continue|Verify|Confirm)$", re.I)).filter(visible=True)
+        if submit.count() != 1: return None
+        if user is not None and password is not None: return ("primary", [user, password], submit)
+        if user is not None and password is None and code is None: return ("username", [user], submit)
+        if password is not None and user is None: return ("password", [password], submit)
+        if code is not None and user is None and password is None: return ("totp", [code], submit)
+        return None
+
+    def source_observe(self, identity):
+        page = self.source_page
+        body = page.locator("body").inner_text()
+        lower = body.lower()
+        if "verify you are human" in lower or "captcha" in lower: return {"state": "attention", "issue": "humanCheck"}
+        if any(x in lower for x in ("incorrect password", "wrong password", "incorrect username")): return {"state": "attention", "issue": "credentialsRejected"}
+        if "incorrect code" in lower or "invalid authentication code" in lower: return {"state": "attention", "issue": "codeRejected"}
+        form = self.source_form()
+        if form: return {"state": "form", "kind": form[0]}
+        url = urlsplit(page.url)
+        identity_paths = {"github": "/settings/emails" if "@" in identity else "/settings/profile", "google": "/", "facebook": "/personal_info/contact_points"}
+        security_paths = {"github": "/settings/security", "google": "/signinoptions/two-step-verification", "facebook": "/password_and_security/two_factor"}
+        if url.path.rstrip("/") == security_paths[self.source_service].rstrip("/"): return {"state": "mfa"}
+        if url.path.rstrip("/") == identity_paths[self.source_service].rstrip("/"):
+            if "@" in identity:
+                emails = set(re.findall(r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+", body, re.I))
+                return {"state": "identity", "matches": identity.lower() in {v.lower() for v in emails}}
+            heading = page.get_by_role("heading", level=1).all_text_contents()
+            return {"state": "identity", "matches": any("(" + identity.lower() + ")" in v.lower() for v in heading)}
+        return {"state": "session"}
+
+    def source_call(self, request):
+        op = request["op"]
+        if op == "source_open":
+            self.check()
+            from uuid import UUID
+            run = str(UUID(request["run"]))
+            if request["service"] not in {"github", "google", "facebook"}: raise ValueError("invalid_service")
+            if not source_url_allowed(request["url"], request["service"]): raise ValueError("untrusted_destination")
+            if self.source_context: self.source_context.close()
+            self.source_run, self.source_service = run, request["service"]
+            self.source_setup_seen = False; self.source_advanced = set()
+            self.source_context = self.browser.new_context(no_viewport=True, accept_downloads=False)
+            self.source_page = self.source_context.new_page()
+            self.source_page.set_default_timeout(7000)
+            def scope(route):
+                value = route.request
+                if value.is_navigation_request() and value.frame == self.source_page.main_frame and not source_url_allowed(value.url, self.source_service): route.abort()
+                else: route.continue_()
+            self.source_page.route("**/*", scope)
+            self.source_page.goto(request["url"], wait_until="domcontentloaded")
+        self.source_ensure(request)
+        page = self.source_page
+        if op == "source_open": return {"ok": True}
+        if op == "source_focus": page.bring_to_front(); return {"ok": True}
+        if op == "source_observe": return self.source_observe(request["identity"])
+        if op == "source_navigate":
+            if not source_url_allowed(request["url"], self.source_service): raise ValueError("untrusted_destination")
+            page.goto(request["url"], wait_until="domcontentloaded")
+            self.source_ensure(request); return {"ok": True}
+        if op == "source_submit":
+            form = self.source_form()
+            if not form or form[0] != request["kind"] or len(form[1]) != len(request["values"]): raise ValueError("changed_form")
+            for field, value in zip(form[1], request["values"]):
+                self.source_ensure(request)
+                if not isinstance(value, str) or len(value) > 4096: raise ValueError("invalid_value")
+                field.fill(value)
+            self.source_ensure(request); form[2].click(); return {"ok": True}
+        if op == "source_clear":
+            passwords = page.locator("input[type=password]").filter(visible=True)
+            if passwords.count() == 1: passwords.fill("")
+            return {"ok": True}
+        if op in ("source_authenticator", "source_next"):
+            labels = r"^(?:Edit Authenticator app|Authenticator|Authenticator app|Authentication app)$" if op == "source_authenticator" else r"^(?:Set up authenticator|Set up authenticator app|Add authenticator app|Change authenticator app|Use your authenticator app)$"
+            buttons = page.get_by_role("button", name=re.compile(labels, re.I)).or_(page.get_by_role("link", name=re.compile(labels, re.I))).filter(visible=True)
+            if buttons.count() != 1: return {"ok": False}
+            name = buttons.inner_text().strip()
+            if op == "source_next" and name in self.source_advanced: return {"ok": False}
+            self.source_advanced.add(name)
+            buttons.click(); return {"ok": True}
+        if op == "source_contains":
+            code = request["code"]
+            if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code): return {"matches": False}
+            values = page.locator("input:visible").evaluate_all("els => els.map(el => el.value)")
+            return {"matches": sum(v.replace(" ", "") == code for v in values) == 1}
+        if op == "source_setup":
+            body = page.locator("body").inner_text().lower()
+            if self.source_setup_seen and ("two-factor authentication updated" in body or ("successfully" in body and ("authenticator" in body or "two-factor" in body))): return {"state": "accepted"}
+            form = self.source_form()
+            if form: return {"state": "form", "kind": form[0]}
+            if "qr" not in body and "scan" not in body: return {"state": "waiting"}
+            import Foundation
+            import Vision
+            data = page.screenshot()
+            image = Foundation.NSData.dataWithBytes_length_(data, len(data))
+            reader = Vision.VNDetectBarcodesRequest.alloc().init()
+            reader.setSymbologies_([Vision.VNBarcodeSymbologyQR])
+            handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(image, {})
+            ok, error = handler.performRequests_error_([reader], None)
+            values = [str(v.payloadStringValue()) for v in (reader.results() or []) if str(v.payloadStringValue()).startswith("otpauth://totp/")]
+            if ok and error is None and len(values) == 1:
+                self.source_setup_seen = True
+                return {"state": "material", "uri": values[0]}
+            return {"state": "waiting"}
+        raise ValueError("unsupported_source_operation")
+
     def close(self):
         try:
             if self.context: self.context.close()
@@ -191,6 +330,7 @@ class AuthN8Browser:
         finally:
             if self.runtime: self.runtime.stop()
             self.page = self.context = self.browser = self.runtime = None
+            self.source_page = self.source_context = None
 
 
 def main():

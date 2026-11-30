@@ -48,7 +48,7 @@ protocol AuthN8ImportDriving: AuthN8SignInDriving {
 
 enum TransferState: Equatable {
     case idle, preparing, readingPhone, capturing, importing, waitingForCode, awaitingConfirmation, readyToConfirm, verified, cancelled
-    case needsTester, needsReconciliation, failed
+    case needsTester, needsReconciliation, sourceNotVisible, failed
     var message: String {
         switch self {
         case .idle: return "Ready to prepare the AuthN8 transfer."
@@ -64,6 +64,7 @@ enum TransferState: Equatable {
         case .needsTester: return "Open authenticator setup in the service window. The app will watch for its QR code."
         case .needsReconciliation: return "An earlier import may already exist. Check it in AuthN8 before creating another."
         case .failed: return "The last step could not be verified. Review the current browser window before continuing."
+        case .sourceNotVisible: return "The existing service window could not be controlled. Preparing an app-managed sign-in."
         }
     }
 }
@@ -169,7 +170,7 @@ final class AuthenticatorTransferController {
                 update(.needsReconciliation); return
             }
             update(.preparing)
-            guard source.focus(run: sourceRun, allowed: { self.allowed }) else { update(.failed); return }
+            guard source.focus(run: sourceRun, allowed: { self.allowed }) else { update(.sourceNotVisible); return }
             if !source.openAuthenticator(run: sourceRun, allowed: { self.allowed }) { update(.needsTester) }
             var material: AuthenticatorMaterial?
             var attempted = Set<String>()

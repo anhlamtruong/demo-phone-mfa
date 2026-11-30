@@ -132,6 +132,7 @@ class DemoViewModel: ObservableObject {
     private var sourceDriverForTransfer: SourceEnrollmentDriving?
     private var destinationDriverForTransfer: AuthN8ImportDriving?
     private var transferController: AuthenticatorTransferController?
+    private var managedSourceActive = false
     private var pendingTransfer = false
     @Published var transferState: TransferState = .idle
     @Published var transferMessage = ""
@@ -709,16 +710,21 @@ class DemoViewModel: ObservableObject {
         } catch { sourceLoginMessage = "Enter the service username and password first." }
     }
 
-    func beginSourceSignIn(_ service: SourceService) {
+    func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false) {
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
-        guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service],
-              let driver = sourceBrowserEnvironment.driver() else {
+        guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service] else {
             sourceLoginMessage = "Complete Accessibility and Chrome profile setup, then load this service's login."
             return
         }
         do {
             sourceSignInController?.cancel()
-            let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory)
+            let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory, mode: managed ? .incognito : .regularProfile)
+            let candidate: SourceSignInDriving? = managed ? managedDriver?.sourceDriver(run: run) : sourceBrowserEnvironment.driver()
+            guard let driver = candidate else { throw ProvisioningClientError.unavailable }
+            if managed {
+                managedDriver?.resumeActions(); signInController?.finishForImport()
+                sourceLoginMessage = "Using an app-managed " + service.name + " session because the existing window could not be controlled."
+            }
             FlowLog.shared.record(.sourceStart, service: service, run: run.id)
             let controller = try SourceSignInController(run: run, credentials: credentials,
                 expiresAt: Date(timeIntervalSince1970: min(enrollment?.expiresAt ?? .greatestFiniteMagnitude, clock().addingTimeInterval(3600).timeIntervalSince1970)), driver: driver, clock: clock) { [weak self] requestedService, account, completion in
@@ -731,11 +737,13 @@ class DemoViewModel: ObservableObject {
                 guard let self = self, let controller = controller, self.sourceSignInController === controller else { return }
                 self.sourceLoginState = state
                 self.sourceLoginStates[service] = state
+                if state == .readyForMFA && transferAfterSignIn { DispatchQueue.main.async { self.prepareAuthenticatorTransfer() } }
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
             sourceDriverForTransfer = driver as? SourceEnrollmentDriving
+            managedSourceActive = managed
             screen = .serviceSignIn
-            try sourceBrowserEnvironment.open(run)
+            if !managed { try sourceBrowserEnvironment.open(run) }
             controller.tick()
         } catch {
             sourceLoginMessage = "The service browser could not be opened. Check Chrome and try again."
@@ -768,6 +776,9 @@ class DemoViewModel: ObservableObject {
         controller.onUpdate = { [weak self, weak controller] state in
             guard let self = self, let controller = controller, self.transferController === controller else { return }
             self.transferState = state; self.transferMessage = state.message
+            if state == .sourceNotVisible, !self.managedSourceActive, self.managedDriver != nil {
+                DispatchQueue.main.async { self.beginSourceSignIn(service, managed: true, transferAfterSignIn: true) }
+            }
         }
         screen = .serviceSignIn; transferState = .preparing; transferMessage = TransferState.preparing.message
         controller.start()

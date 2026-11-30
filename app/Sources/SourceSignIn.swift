@@ -146,13 +146,19 @@ struct SourcePhoneCode: CustomStringConvertible, CustomDebugStringConvertible {
 }
 
 protocol SourceSignInDriving: AnyObject {
+    func suspendActions()
+    func resumeActions()
     func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool
     func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func clearTransientPassword(run: SourceBrowserRun)
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
 }
-extension SourceSignInDriving { func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() } }
+extension SourceSignInDriving {
+    func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
+    func suspendActions() {}
+    func resumeActions() {}
+}
 
 final class SourceSignInController {
     typealias ReadPhone = (SourceService, String, @escaping (Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest?
@@ -206,21 +212,23 @@ final class SourceSignInController {
         state = value; onUpdate?(value)
     }
     private func stop(_ issue: SourceSignInIssue) {
+        driver.suspendActions()
         gate.set(false); generation = UUID(); phoneRequest?.cancel(); phoneRequest = nil; credentials = nil
         update(.stopped(issue)); worker.async { [driver, run] in driver.clearTransientPassword(run: run) }
     }
     func pause(_ issue: SourceSignInIssue = .userPaused) {
         switch state { case .cancelled, .stopped, .readyForMFA: return; default: break }
-        gate.set(false); generation = UUID(); phoneRequest?.cancel(); phoneRequest = nil; inFlight = false
+        gate.set(false); driver.suspendActions(); generation = UUID(); phoneRequest?.cancel(); phoneRequest = nil; inFlight = false
         update(.paused(issue))
     }
     func resume() {
         guard case .paused = state else { return }
         if !identityVerified { identityRequested = false }
         settingsRequested = false
-        gate.set(true); waitingSince = nil; update(.waiting); tick()
+        gate.set(true); driver.resumeActions(); waitingSince = nil; update(.waiting); tick()
     }
     func cancel() {
+        driver.suspendActions()
         gate.set(false); generation = UUID(); phoneRequest?.cancel(); phoneRequest = nil; credentials = nil
         if state == .readyForMFA { return }
         update(.cancelled); worker.async { [driver, run] in driver.clearTransientPassword(run: run) }

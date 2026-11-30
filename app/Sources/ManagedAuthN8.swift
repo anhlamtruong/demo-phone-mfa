@@ -130,4 +130,59 @@ final class ManagedAuthN8Driver: AuthN8ImportDriving {
     func suspendActions() { session.control("pause") }
     func resumeActions() { session.control("resume") }
     func close() { session.close() }
+    func sourceDriver(run: SourceBrowserRun) -> SourceEnrollmentDriving? {
+        started ? ManagedSourceDriver(session: session, run: run) : nil
+    }
+}
+
+private final class ManagedSourceDriver: SourceEnrollmentDriving {
+    private let session: ManagedAuthN8Session
+    private let run: SourceBrowserRun
+    private let context = UUID()
+    private var opened = false
+    private var openAttempted = false
+    init(session: ManagedAuthN8Session, run: SourceBrowserRun) { self.session = session; self.run = run }
+    private func call(_ op: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
+        var fields = fields; fields["run"] = run.id.uuidString.lowercased()
+        return try? session.request("source_" + op, fields)
+    }
+    private func page(_ result: [String: Any]?) -> SourceSignInPage {
+        guard let result = result, let state = result["state"] as? String else { return .waiting }
+        switch state {
+        case "form": return (result["kind"] as? String).flatMap(SourceFormKind.init(rawValue:)).map { .form($0, context: context) } ?? .waiting
+        case "session": return .sessionPresent
+        case "mfa": return .mfaSettings
+        case "identity": return .identity(matches: result["matches"] as? Bool == true)
+        case "attention": return .needsAttention((result["issue"] as? String).flatMap(SourceSignInIssue.init(rawValue:)) ?? .unsupportedStep)
+        default: return .waiting
+        }
+    }
+    func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage {
+        guard run == self.run else { return .needsAttention(.contextChanged) }
+        if !openAttempted {
+            openAttempted = true
+            opened = call("open", ["service": run.service.rawValue, "url": run.startURL.absoluteString])?["ok"] as? Bool == true
+        }
+        guard opened else { return .waiting }
+        return page(call("observe", ["identity": expectedIdentity]))
+    }
+    func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("focus")?["ok"] as? Bool == true }
+    func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
+        run == self.run && context == self.context && allowed() && call("submit", ["kind": kind.rawValue, "values": values])?["ok"] as? Bool == true
+    }
+    func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && run.service.permits(url) && call("navigate", ["url": url.absoluteString])?["ok"] as? Bool == true }
+    func clearTransientPassword(run: SourceBrowserRun) { if run == self.run { _ = call("clear") } }
+    func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("authenticator")?["ok"] as? Bool == true }
+    func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("next")?["ok"] as? Bool == true }
+    func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation {
+        guard run == self.run, let result = call("setup") else { return .needsTester }
+        if result["state"] as? String == "accepted" { return .accepted }
+        if result["state"] as? String == "material", let uri = result["uri"] as? String,
+           let material = try? AuthenticatorMaterial(uri: uri, service: run.service) { return .material(material) }
+        if case .form = page(result) { return .signIn(page(result)) }
+        return .waiting
+    }
+    func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { run == self.run && call("contains", ["code": code])?["matches"] as? Bool == true }
+    func suspendActions() { session.control("pause") }
+    func resumeActions() { session.control("resume") }
 }

@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from backend.managed_authn8 import AuthN8Browser, main, trusted
+from backend.managed_authn8 import AuthN8Browser, main, source_url_allowed, trusted
 
 
 class ManagedBrowserTests(unittest.TestCase):
@@ -11,6 +11,10 @@ class ManagedBrowserTests(unittest.TestCase):
         self.assertTrue(trusted("https://authn8.com/profile"))
         for value in ("http://authn8.com/profile", "https://authn8.com.attacker.invalid/", "https://user@authn8.com/", "https://authn8.com:444/"):
             self.assertFalse(trusted(value))
+        self.assertTrue(source_url_allowed("https://github.com/login", "github"))
+        self.assertFalse(source_url_allowed("https://github.com.attacker.invalid/login", "github"))
+        self.assertFalse(source_url_allowed("https://user@github.com/login", "github"))
+        self.assertFalse(source_url_allowed("https://github.com:444/login", "github"))
 
     def test_pause_interrupts_credential_submission(self):
         browser = AuthN8Browser()
