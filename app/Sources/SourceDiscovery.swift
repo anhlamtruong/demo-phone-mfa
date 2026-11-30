@@ -30,6 +30,19 @@ struct SourceAvailability: Decodable, Identifiable {
     let id: AuthenticatorSource
     let status: SourceAvailabilityStatus
     let reason: String
+    var guidance: String {
+        switch reason {
+        case "app_identity_verified": return "App identity verified on the phone."
+        case "app_library_no_results": return "Confirmed missing in App Library; this source is skipped."
+        case "tester_unlock_required": return "Unlock this authenticator on your phone, then return to Mirroring."
+        case "phone_not_ready": return "Restore the phone connection before checking this app."
+        case "app_library_not_verified": return "The app could not identify App Library. Open App Library on the phone and try again."
+        case "search_changed": return "The phone's search changed during the check. Try again while the phone is idle."
+        case "search_result_uncertain": return "The search result could not be identified safely. Open this authenticator and try again."
+        case "app_identity_not_verified": return "The opened screen did not confirm this authenticator's identity."
+        default: return "The phone screen could not be read. Check Mirroring and try again."
+        }
+    }
 }
 
 struct SourceDiscoveryReport {
@@ -79,7 +92,8 @@ struct SourcesView: View {
                 .multilineTextAlignment(.center)
             if vm.sourceScanRunning { ProgressView() }
             ForEach(AuthenticatorSource.allCases) { source in
-                HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                  HStack {
                     Text(source.name).fontWeight(.medium)
                     Spacer()
                     if let result = vm.sourceResults.first(where: { $0.id == source }) {
@@ -92,6 +106,10 @@ struct SourcesView: View {
                     if vm.canReadAccounts(from: source) {
                         Button("Read Accounts") { vm.readSourceAccounts(source) }
                     }
+                  }
+                  if let result = vm.sourceResults.first(where: { $0.id == source }) {
+                      Text(result.guidance).font(.system(size: 11)).foregroundStyle(.secondary)
+                  }
                 }
                 .padding(12)
                 .background(Color(nsColor: .controlBackgroundColor))

@@ -4,7 +4,9 @@ The native Sources screen can now request a complete Duo account inventory and
 let the tester select supported third-party accounts. This is metadata-only
 preparation, not a completed AuthN8 migration.
 
-- The phone bridge opens Duo only after App Library and app-identity checks.
+- The phone bridge tries a named app launch, then requires a branded account
+  screen. If it cannot verify that screen, App Library provides a fallback;
+  only an explicit repeated empty result can prove the app is missing.
 - The list scanner verifies its account count and measured scrolling coverage.
   A partial or uncertain scan returns a fixed error with no partial account list.
 - Duplicate cards retain separate selectors and occurrence numbers. Scan IDs
@@ -27,3 +29,10 @@ this increment. Their app discovery/missing-app checks remain separate.
 Validation: metadata/duplicate/privacy/connection tests and native selection and
 cancellation fixtures passed. Real phone list coverage and interaction still
 need a live test after the current Mac permission/assignment blockers are cleared.
+
+The first live source scan completed with all three sources needing review.
+The app now explains whether App Library, search identity or screen reading
+caused that result. A named launch is tried before the more fragile App Library
+navigation, but never accepted as installation evidence by itself. The bundled
+capture command is pinned to the macOS system binary and has an eight-second
+timeout. These changes still require a new live scan.

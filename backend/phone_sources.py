@@ -1,8 +1,9 @@
 """Visible iPhone authenticator discovery, injected into phone-harness.
 
 No account names, passcodes, QR payloads or raw screen text leave this module.
-App Library is used instead of Spotlight, which can return web/store results.
-An uncertain OCR result is never treated as an uninstalled application.
+A named launch must be confirmed on the branded app screen. App Library is
+the fallback and the only source of explicit absence evidence; a launch/search
+result alone cannot prove installation or absence.
 """
 
 import re
@@ -122,6 +123,20 @@ class PhoneSourceDiscovery:
         return False
 
     def one(self, spec):
+        # Try the named installed app first. A successful launch call is not
+        # evidence: the visible branded account screen must still match. Keep
+        # App Library's explicit empty-state test for proving an app is absent.
+        if callable(self.api.get("open_app")):
+            try:
+                self.call("open_app", spec["name"])
+                self.settle()
+                boxes, window = self.view()
+                if app_identity(boxes, window, spec["id"]):
+                    return ("locked", "tester_unlock_required") if locked_view(boxes, window) else ("detected", "app_identity_verified")
+            except Exception:
+                pass
+            if self.call("connection_state") != "ready":
+                return "unavailable", "phone_not_ready"
         if not self.open_library_search():
             return "needs_tester", "app_library_not_verified"
         # Focus came from the verified library search bar, not a guessed point.

@@ -26,6 +26,31 @@ def search(spec, *results):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def test_named_launch_requires_visible_identity(self):
+        launches = []
+        api = {"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready"}
+        discovery = PhoneSourceDiscovery(api)
+        discovery.settle = lambda: None
+        discovery.view = lambda: ([box("Duo Mobile", 180), box("Accounts (2)", 230)], WINDOW)
+        self.assertEqual(discovery.one(SOURCES[0]), ("detected", "app_identity_verified"))
+        self.assertEqual(launches, ["Duo Mobile"])
+
+    def test_wrong_named_launch_cannot_mark_an_app_detected(self):
+        api = {"open_app": lambda name: None, "connection_state": lambda: "ready"}
+        discovery = PhoneSourceDiscovery(api)
+        discovery.settle = lambda: None
+        discovery.view = lambda: ([box("Microsoft Authenticator", 180)], WINDOW)
+        discovery.open_library_search = lambda: False
+        self.assertEqual(discovery.one(SOURCES[0]), ("needs_tester", "app_library_not_verified"))
+
+    def test_lost_connection_after_named_launch_stops_navigation(self):
+        api = {"open_app": lambda name: None, "connection_state": lambda: "blocked"}
+        discovery = PhoneSourceDiscovery(api)
+        discovery.settle = lambda: None
+        discovery.view = lambda: ([], WINDOW)
+        discovery.open_library_search = lambda: self.fail("Navigated after losing connection")
+        self.assertEqual(discovery.one(SOURCES[0]), ("unavailable", "phone_not_ready"))
+
     def test_library_search_anchor_requires_both_category_positions(self):
         left, right = box("Suggestions", 370), box("Recently Added", 371)
         left["x"], right["x"] = 90, 310

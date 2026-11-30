@@ -57,6 +57,17 @@ def main():
     else:
         print("phone-harness mirror implementation differs; leaving it unchanged")
 
+    source = mirror_path.read_text()
+    capture_before = "r = subprocess.run(args, capture_output=True)"
+    capture_after = "r = subprocess.run(args, capture_output=True, timeout=8)"
+    if capture_before in source:
+        source = source.replace(capture_before, capture_after, 1)
+    elif capture_after not in source:
+        raise SystemExit("Unsupported phone-harness capture implementation")
+    source = source.replace('["screencapture",', '["/usr/sbin/screencapture",')
+    mirror_path.write_text(source)
+    print("Applied bounded system screen capture")
+
 
 if __name__ == "__main__":
     main()

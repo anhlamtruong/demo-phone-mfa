@@ -37,6 +37,9 @@ def main():
         runtime_manifest = verify_runtime(runtime)
         if runtime_manifest["files"].get("entry.py") != {"sha256": digest(root / "backend/runtime_entry.py")}:
             raise SystemExit("Rebuild the runtime: its entry point differs from this source revision")
+        if (runtime_manifest.get("patch_sha256") != digest(root / "scripts/patch_phone_harness_ocr.py")
+                or runtime_manifest.get("requirements_sha256") != digest(root / "packaging/phone-requirements.txt")):
+            raise SystemExit("Rebuild the runtime: its dependencies or compatibility patch changed")
     if platform.system() != "Darwin":
         raise SystemExit("This build requires macOS")
     if command("git", "status", "--porcelain", cwd=root):
