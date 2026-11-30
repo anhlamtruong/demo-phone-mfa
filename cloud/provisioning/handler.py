@@ -17,6 +17,12 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
+from backend.authn8_read import AuthN8ReadClient, AuthN8ReadError
+
+
+RECORD_OBSERVATION_PATH = "/v1/authn8/record-observation"
+ROUTES = {"/v1/authn8/login-configuration", "/v1/authn8/otp", RECORD_OBSERVATION_PATH}
+
 
 class ProvisioningError(Exception):
     def __init__(self, status, code):
@@ -58,6 +64,7 @@ class TesterRecord:
     password: str
     api_token: str
     otp_account_id: str
+    read_api_token: str = ""
 
     @classmethod
     def decode(cls, secret):
@@ -69,7 +76,7 @@ class TesterRecord:
             record = cls(canonical_id(value["run_id"]), canonical_id(value["tester_id"]),
                 value["enrollment_token_sha256"], value["issued_at"], value["expires_at"],
                 value["expected_team"], auth["email"], auth["password"],
-                auth.get("api_token", ""), auth.get("otp_account_id", ""))
+                auth.get("api_token", ""), auth.get("otp_account_id", ""), auth.get("read_api_token", ""))
             if not isinstance(record.token_hash, str) or re.fullmatch(r"[a-f0-9]{64}", record.token_hash) is None:
                 raise ValueError()
             if type(record.issued_at) is not int or type(record.expires_at) is not int:
@@ -93,6 +100,9 @@ class TesterRecord:
                     not record.api_token.isascii() or any(c.isspace() or ord(c) < 32 for c in record.api_token) or
                     not isinstance(record.otp_account_id, str) or
                     re.fullmatch(r"[A-Za-z0-9_-]{1,128}", record.otp_account_id) is None):
+                raise ValueError()
+            if (not isinstance(record.read_api_token, str) or record.read_api_token and
+                    re.fullmatch(r"(?:ak|pat)_[A-Za-z0-9_-]{8,512}", record.read_api_token) is None):
                 raise ValueError()
             return record
         except (KeyError, TypeError, ValueError, ProvisioningError):
@@ -157,6 +167,21 @@ class AuthN8ReadAPI:
             # Never return an upstream body, header, URL, password or API token.
             raise ProvisioningError(503, "authn8_unavailable") from None
 
+    def observe_record(self, record, target):
+        if not record.read_api_token:
+            raise ProvisioningError(503, "record_read_not_configured")
+        try:
+            # Three bounded GETs fit within the broker's existing deadline.
+            client = AuthN8ReadClient(record.read_api_token, record.expected_team,
+                                      opener=self.opener, request_timeout=3)
+            observed = client.observe_record(target["record_id"],
+                expected_name=target["name"], expected_domain=target["issuer_domain"])
+            return observed is not None
+        except AuthN8ReadError as error:
+            if str(error) == "record_mismatch":
+                raise ProvisioningError(409, "record_identity_mismatch") from None
+            raise ProvisioningError(503, "authn8_unavailable") from None
+
 
 class Broker:
     def __init__(self, store, authn8, clock=time.time):
@@ -181,7 +206,7 @@ class Broker:
     def handle(self, event, *, require_authorizer=False):
         method = event.get("requestContext", {}).get("http", {}).get("method") or event.get("httpMethod")
         path = event.get("rawPath") or event.get("path")
-        if method != "POST" or path not in {"/v1/authn8/login-configuration", "/v1/authn8/otp"}:
+        if method != "POST" or path not in ROUTES:
             raise ProvisioningError(404, "not_found")
         headers = event.get("headers")
         # Reject missing/malformed identity sources before any secret lookup.
@@ -194,9 +219,18 @@ class Broker:
             body = json.loads(raw)
         except ValueError:
             raise ProvisioningError(400, "invalid_request") from None
-        if not isinstance(body, dict) or set(body) != {"run_id"}:
+        fields = {"run_id", "record_id", "name", "issuer_domain"} if path == RECORD_OBSERVATION_PATH else {"run_id"}
+        if not isinstance(body, dict) or set(body) != fields:
             raise ProvisioningError(400, "invalid_request")
         run_id = canonical_id(body["run_id"])
+        if path == RECORD_OBSERVATION_PATH:
+            canonical_id(body["record_id"])
+            name, domain = body["name"], body["issuer_domain"]
+            if (not isinstance(name, str) or not 0 < len(name) <= 512 or name != name.strip()
+                    or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                    or domain is not None and (not isinstance(domain, str)
+                        or re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", domain) is None)):
+                raise ProvisioningError(400, "invalid_request")
         record = self.authenticate(headers, run_id)
         if require_authorizer:
             authorizer = event.get("requestContext", {}).get("authorizer", {}).get("lambda", {})
@@ -207,6 +241,15 @@ class Broker:
         if path == "/v1/authn8/login-configuration":
             return {**common, "expected_team": record.expected_team, "otp_available": bool(record.api_token),
                     "authn8": {"email": record.email, "password": record.password}}
+        if path == RECORD_OBSERVATION_PATH:
+            present = self.authn8.observe_record(record, body)
+            if type(present) is not bool:
+                raise ProvisioningError(503, "authn8_unavailable")
+            # No owner/verified assertion: accessibility through a scoped token
+            # alone proves neither individual ownership nor service acceptance.
+            return {**common, "expected_team": record.expected_team, "record_id": body["record_id"],
+                    "name": body["name"], "issuer_domain": body["issuer_domain"],
+                    "present": present, "observed_at": int(self.clock())}
         return {**common, "code": self.authn8.code(record)}
 
 
@@ -249,7 +292,7 @@ def authorizer_handler(event, context):
     try:
         if (event.get("version") != "2.0" or event.get("type") != "REQUEST" or
                 event.get("requestContext", {}).get("http", {}).get("method") != "POST" or
-                event.get("rawPath") not in {"/v1/authn8/login-configuration", "/v1/authn8/otp"}):
+                event.get("rawPath") not in ROUTES):
             return {"isAuthorized": False}
         headers = event.get("headers")
         run_id = canonical_id(header_value(headers, "X-Onboarding-Run"))

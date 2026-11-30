@@ -1,7 +1,7 @@
 # Exact AuthN8 record observation
 
-`backend/authn8_read.py` provides a metadata-only read component for the future
-server-side verification adapter. It is not bundled into the phone subprocess,
+`backend/authn8_read.py` provides the metadata-only read component for the staged
+broker record-observation route. It is not bundled into the phone subprocess,
 and the native app does not receive an AuthN8 API token through this change.
 
 The implementation uses the documented fixed HTTPS API origin and only `GET
@@ -28,7 +28,8 @@ that exact record. The API fields do **not** establish the individual owner,
 that this run created the record, or that its code works at the source service.
 An import receipt, observed owner and fresh-code acceptance remain necessary
 before the native journal can advance to Verified. The protected broker route
-and native orchestration are still to be connected.
+and typed Swift client are implemented and tested against a shared public
+fixture; deployment and real import-controller orchestration remain pending.
 
 The old QR helper's name-substring verifier was removed. The legacy extractor
 can still display its manual QR, but now explicitly leaves `authn8_imported`

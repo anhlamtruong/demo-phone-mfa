@@ -1,10 +1,9 @@
 import copy
 import hashlib
 import json
-from pathlib import Path
 import unittest
 
-from cloud.provisioning.build_template import build_template, scoped_runtime_policy
+from cloud.provisioning.build_template import build_template, scoped_runtime_policy, runtime_source
 
 
 def baseline():
@@ -18,13 +17,13 @@ def baseline():
 
 class ProvisioningTemplateTest(unittest.TestCase):
     def setUp(self):
-        self.source = (Path(__file__).resolve().parents[1]/"cloud/provisioning/handler.py").read_text()
+        self.source = runtime_source()
         self.template = build_template(self.source, baseline())
         self.resources = self.template["Resources"]
 
-    def test_both_routes_require_the_authorizer_and_no_anonymous_default_exists(self):
+    def test_all_routes_require_the_authorizer_and_no_anonymous_default_exists(self):
         routes = [r["Properties"] for r in self.resources.values() if r["Type"] == "AWS::ApiGatewayV2::Route"]
-        self.assertEqual({r["RouteKey"] for r in routes}, {"POST /v1/authn8/login-configuration", "POST /v1/authn8/otp"})
+        self.assertEqual({r["RouteKey"] for r in routes}, {"POST /v1/authn8/login-configuration", "POST /v1/authn8/otp", "POST /v1/authn8/record-observation"})
         self.assertTrue(all(r["AuthorizationType"] == "CUSTOM" and r["AuthorizerId"] == {"Ref": "RunAuthorizer"} for r in routes))
         authorizer = self.resources["RunAuthorizer"]["Properties"]
         self.assertEqual(authorizer["IdentitySource"], ["$request.header.Authorization", "$request.header.X-Onboarding-Run"])

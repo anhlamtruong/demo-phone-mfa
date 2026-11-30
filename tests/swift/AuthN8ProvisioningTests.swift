@@ -117,12 +117,84 @@ struct AuthN8ProvisioningTests {
     static func main() throws {
         try invitationAndResponseTests()
         try transportTests()
+        try recordObservationTests()
         try lifecycleTests()
         browserCredentialCancellationTests()
         profileAccessEvidenceTests()
         nonBlockingRestoreTests()
         restoreAfterSetupTests()
         print("PASS: enrollment links, issuer/run/member pins, cookie-free broker transport, persistence and stale/cancelled response guards")
+    }
+    static func recordObservationTests() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/record_observation.json")
+        let golden = try Data(contentsOf: fixture)
+        let target = try AuthN8RecordTarget(id: UUID(uuidString: "00000000-0000-4000-8000-000000000004")!,
+            name: "GitHub :: fixture@example.invalid", issuerDomain: "github.com")
+        let enrollment = StoredEnrollment(invitation: invite(), login: login())
+        let good = try AuthN8ProvisioningClient.decodeRecordObservation(golden, target: target, enrollment: enrollment, now: now)
+        precondition(good.present && good.target == target && good.observedAt == now)
+        precondition(!String(describing: good).contains("fixture@example") && !String(describing: target).contains("GitHub"))
+        var object = try JSONSerialization.jsonObject(with: golden) as! [String: Any]
+        object["present"] = false
+        let absent = try AuthN8ProvisioningClient.decodeRecordObservation(data(object), target: target, enrollment: enrollment, now: now)
+        precondition(!absent.present)
+        for (field, value) in [("tester_id", testerTwo.uuidString as Any), ("run_id", runTwo.uuidString as Any),
+                               ("record_id", runTwo.uuidString as Any), ("name", "GitHub" as Any),
+                               ("issuer_domain", "other.example" as Any), ("expected_team", "Another Team" as Any),
+                               ("observed_at", 1469 as Any), ("observed_at", 1506 as Any)] {
+            var wrong = object; wrong[field] = value
+            rejects { _ = try AuthN8ProvisioningClient.decodeRecordObservation(data(wrong), target: target, enrollment: enrollment, now: now) }
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProvisioningAPIFixture.self]
+        let client = AuthN8ProvisioningClient(endpoint: try ProvisioningEndpoint(URL(string: "https://broker.example.invalid/test")!),
+                                               configuration: configuration, clock: { now })
+        ProvisioningAPIFixture.status = 200; ProvisioningAPIFixture.body = golden
+        let done = DispatchSemaphore(value: 0)
+        var observed: AuthN8RecordObservation?
+        client.observeRecord(target, enrollment: enrollment) {
+            if case .success(let value) = $0 { observed = value }
+            done.signal()
+        }
+        precondition(done.wait(timeout: .now() + 5) == .success && observed?.target == target)
+        let request = ProvisioningAPIFixture.observed.last!
+        precondition(request.url?.absoluteString == "https://broker.example.invalid/test/v1/authn8/record-observation")
+        precondition(request.value(forHTTPHeaderField: "Cookie") == nil && request.url?.query == nil)
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + publicToken)
+        var body = request.httpBody ?? Data()
+        if body.isEmpty, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 512)
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                precondition(count >= 0)
+                if count == 0 { break }
+                body.append(contentsOf: buffer.prefix(count))
+            }
+        }
+        let fields = try JSONSerialization.jsonObject(with: body) as! [String: String]
+        precondition(Set(fields.keys) == ["run_id", "record_id", "name", "issuer_domain"])
+        precondition(fields["record_id"] == target.id.uuidString.lowercased() && fields["name"] == target.name)
+        ProvisioningAPIFixture.status = 409
+        var mismatch = false
+        client.observeRecord(target, enrollment: enrollment) {
+            if case .failure(.recordMismatch) = $0 { mismatch = true }
+            done.signal()
+        }
+        precondition(done.wait(timeout: .now() + 5) == .success && mismatch)
+        ProvisioningAPIFixture.status = 200
+        let noDomain = try AuthN8RecordTarget(id: target.id, name: target.name, issuerDomain: nil)
+        object["issuer_domain"] = NSNull()
+        ProvisioningAPIFixture.body = data(object)
+        var nullableRoundTrip = false
+        client.observeRecord(noDomain, enrollment: enrollment) {
+            if case .success(let value) = $0 { nullableRoundTrip = value.target.issuerDomain == nil && !value.present }
+            done.signal()
+        }
+        precondition(done.wait(timeout: .now() + 5) == .success && nullableRoundTrip)
+        rejects { _ = try AuthN8RecordTarget(id: target.id, name: " invalid ", issuerDomain: nil) }
+        rejects { _ = try AuthN8RecordTarget(id: target.id, name: target.name, issuerDomain: "https://github.com") }
     }
     static func profileAccessEvidenceTests() {
         let reader = FixtureChromeProfileReader()

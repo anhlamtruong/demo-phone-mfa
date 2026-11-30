@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "tester_id": "00000000-0000-4000-8000-000000001001",
+  "expires_at": 2000,
+  "expected_team": "Public Fixture Team",
+  "record_id": "00000000-0000-4000-8000-000000000004",
+  "name": "GitHub :: fixture@example.invalid",
+  "issuer_domain": "github.com",
+  "present": true,
+  "observed_at": 1500
+}

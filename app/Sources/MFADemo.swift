@@ -479,6 +479,7 @@ class DemoViewModel: ObservableObject {
         case .invalidResponse: return "The assigned identity could not be verified. Ask the test administrator to check the assignment."
         case .keychainUnavailable: return "The saved assignment could not be read on this Mac."
         case .unavailable: return "The onboarding service is unavailable. Check the connection and try again."
+        case .recordMismatch: return "The AuthN8 record does not match the selected account. Check the import before continuing."
         }
     }
 

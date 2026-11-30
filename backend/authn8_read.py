@@ -81,7 +81,7 @@ class RecordObservation:
 
 class AuthN8ReadClient:
     def __init__(self, token, expected_business, *, expected_group_ids=None, opener=None,
-                 clock=time.time):
+                 clock=time.time, request_timeout=10):
         if not isinstance(token, str) or re.fullmatch(r"(?:ak|pat)_[A-Za-z0-9_-]{8,512}", token) is None:
             raise AuthN8ReadError("invalid_token")
         self._token = token
@@ -89,6 +89,9 @@ class AuthN8ReadClient:
         self._groups = None if expected_group_ids is None else frozenset(_uuid(x) for x in expected_group_ids)
         self._opener = opener or build_opener(NoRedirect())
         self._clock = clock
+        if not isinstance(request_timeout, (int, float)) or not 0 < request_timeout <= 10:
+            raise AuthN8ReadError("invalid_timeout")
+        self._timeout = request_timeout
 
     def __repr__(self):
         return "AuthN8ReadClient(redacted)"
@@ -102,7 +105,7 @@ class AuthN8ReadClient:
             "Authorization": "Bearer " + self._token,
             "Accept": "application/json", "Cache-Control": "no-store"}, method="GET")
         try:
-            with self._opener.open(request, timeout=10) as response:
+            with self._opener.open(request, timeout=self._timeout) as response:
                 if response.status != 200 or response.geturl() != request.full_url:
                     raise AuthN8ReadError("invalid_response")
                 body = response.read(MAX_BODY + 1)

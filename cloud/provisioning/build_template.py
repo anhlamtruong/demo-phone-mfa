@@ -14,6 +14,18 @@ from pathlib import Path
 CONTEXT = "com.aws.cloudformation.Context"
 
 
+def runtime_source():
+    root = Path(__file__).resolve().parents[2]
+    reader = (root / "backend/authn8_read.py").read_text()
+    handler = Path(__file__).with_name("handler.py").read_text()
+    import_line = "from backend.authn8_read import AuthN8ReadClient, AuthN8ReadError\n"
+    if handler.count(import_line) != 1:
+        raise ValueError("unexpected_record_reader_import")
+    # Ship one auditable stdlib-only Lambda file, with no runtime dependency
+    # on a repository checkout or an external Python package.
+    return reader + "\n\n" + handler.replace(import_line, "", 1)
+
+
 def ref(name):
     return {"Ref": name}
 
@@ -114,8 +126,8 @@ def build_template(source, generated):
     resources["BrokerIntegration"] = resource("AWS::ApiGatewayV2::Integration", {
         "ApiId": ref("ProvisioningApi"), "IntegrationType": "AWS_PROXY", "IntegrationMethod": "POST",
         "IntegrationUri": attr("BrokerFunction"), "PayloadFormatVersion": "2.0", "TimeoutInMillis": 25000},
-        "Forward only the two authenticated native requests to the broker.", ["Preserve the authorizer run/member context."])
-    for name, path in [("LoginRoute", "login-configuration"), ("OTPRoute", "otp")]:
+        "Forward the three authenticated native operations to the broker.", ["Preserve the authorizer run/member context."])
+    for name, path in [("LoginRoute", "login-configuration"), ("OTPRoute", "otp"), ("RecordObservationRoute", "record-observation")]:
         resources[name] = resource("AWS::ApiGatewayV2::Route", {
             "ApiId": ref("ProvisioningApi"), "RouteKey": "POST /v1/authn8/" + path,
             "AuthorizationType": "CUSTOM", "AuthorizerId": ref("RunAuthorizer"),
@@ -138,10 +150,10 @@ def build_template(source, generated):
             "Format": '{"requestId":"$context.requestId","routeKey":"$context.routeKey","status":"$context.status"}'}},
         "Bound low-volume tester traffic and record operational status without sensitive data.",
         ["No headers, query values, cookies, IP addresses or bodies in access logs.", "Keep throttling enabled."])
-    resources["DefaultStage"]["DependsOn"] = ["LoginRoute", "OTPRoute", "BrokerInvokePermission", "AuthorizerInvokePermission"]
+    resources["DefaultStage"]["DependsOn"] = ["LoginRoute", "OTPRoute", "RecordObservationRoute", "BrokerInvokePermission", "AuthorizerInvokePermission"]
     return {
         "AWSTemplateFormatVersion": "2010-09-09",
-        "Description": "Assigned AuthN8 login/OTP provisioning for native testers; protected API reads only its own Secrets Manager namespace.",
+        "Description": "Assigned AuthN8 login, OTP and exact record observations for native testers; protected API reads only its own Secrets Manager namespace.",
         "Metadata": {"AWSToolsMetrics": {"AWSAgentToolkit": "aws-cloudformation@3"}, CONTEXT: {
             "arch": "Native private enrollment -> HTTP API custom authorizer -> read-only Python broker -> Secrets Manager/AuthN8 API",
             "must": ["No actual credentials in template, parameters, code or logs.", "Assignments and credentials are not public installer constants."],
@@ -166,7 +178,7 @@ def main():
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    source = Path(__file__).with_name("handler.py").read_text()
+    source = runtime_source()
     template = build_template(source, json.loads(args.policy.read_text()))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(template, indent=2) + "\n"

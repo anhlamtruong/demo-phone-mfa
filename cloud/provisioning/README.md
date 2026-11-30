@@ -7,11 +7,11 @@ passwords, or API tokens. AuthN8 runs in Incognito for every migration.
 This directory contains the server-side credential/OTP broker and its authenticated
 CloudFormation stack. The native client
 receives assigned links, restores enrollment from Keychain, and requests login
-configuration/OTP. The owner-approved stack is deployed and both HTTP and native
-Swift client checks passed with a disposable public fixture. No real AuthN8
-credential has been provisioned. The native automatic password/OTP controller is
-implemented, but its real Chrome form contract and real end-to-end login have not
-been verified yet. Tester identity and extension readiness remain incomplete.
+configuration/OTP. The owner-approved login/OTP stack is deployed. The current
+one-Mac phase has restored a private real assignment and the native app completed
+a signed-out Incognito login with exact identity and Alan's Team checks.
+Extension-session, import and both-Mac acceptance remain incomplete. A third
+record-observation route is staged in source but has not been deployed yet.
 
 ## Assignment flow
 
@@ -46,7 +46,7 @@ was made. Sources: [pricing](https://authn8.com/pricing) and
 
 ## Server contract
 
-Both routes accept POST with a private `Authorization: Bearer ...` header and
+The deployed login/OTP routes accept POST with a private `Authorization: Bearer ...` header and
 JSON containing only `run_id`. The native client also sends `X-Onboarding-Run`
 for the API front-door authorizer. Run and tester IDs are canonical UUIDs.
 The integration independently requires matching authorizer context and rejects a
@@ -70,11 +70,39 @@ Each secret is a JSON record with:
 - `issued_at`, `expires_at`: UTC epoch seconds; maximum invitation lifetime 24 hours;
 - `enrollment_token_sha256`: lowercase SHA-256 of the private enrollment credential;
 - `authn8.email`, `authn8.password`;
-- optional paired `authn8.api_token`, `authn8.otp_account_id`.
+- optional paired `authn8.api_token`, `authn8.otp_account_id`;
+- optional `authn8.read_api_token`, used only by the staged record-observation
+  route and never returned to a tester. It is separate from sign-in OTP access.
 
 Actual values must be provisioned through the owner's authenticated AWS tools,
 not committed files, chat, issue comments or app binaries. Use a group-scoped
 AuthN8 API token for the bootstrap entry, with an appropriate expiry.
+
+### Staged exact-record observation
+
+`POST /v1/authn8/record-observation` uses the same current-assignment authorizer
+and requires exactly `run_id`, `record_id`, `name`, and nullable `issuer_domain`.
+The server selects the read token and expected business from the assigned
+Secrets Manager record. The client cannot select credentials or an API origin.
+It performs only bounded metadata reads: no OTP or account mutation.
+
+The response echoes the bound run/tester, assignment expiry, expected business,
+requested exact record identity, `present`, and the observation timestamp. An
+identity mismatch returns 409; unavailable configuration or upstream failures
+return sanitized errors. API accessibility is not proof of individual ownership,
+import creation, or a working factor. This route cannot mark an account Verified.
+
+The Swift client uses the same cookie-free, no-redirect transport and rejects a
+response for another run/tester/team/record, changed metadata, an expired
+assignment, or a stale observation. The Python broker and Swift decoder share
+one public JSON fixture. The import controller still needs to supply a real
+receipt and connect these observations to its subsequent verification steps.
+
+The staged template adds one authenticated route (16 resources total) and embeds
+the reviewed read client into the existing Lambda source. Runtime IAM actions,
+the secret namespace, KMS reference and invoke restrictions are unchanged.
+Account-aware validation and deployment remain pending renewed AWS access and
+explicit approval of the final change set.
 
 ## Stack and deployment
 
