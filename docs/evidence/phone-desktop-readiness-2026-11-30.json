@@ -1,0 +1,37 @@
+{
+  "checked_on": "2026-11-30",
+  "build": {
+    "revision": "e974feab87b0304defc186c3c0f45758d95f844a",
+    "bundle": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/e974feab87b0/MFA Onboarding.app",
+    "archive": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/e974feab87b0/MFA-Onboarding-e974feab87b0.zip",
+    "bundle_id": "com.demo.mfa.onboarding",
+    "url_scheme": "mfademo",
+    "preview": false,
+    "code_signing_mode": "ad-hoc",
+    "notarized": false,
+    "runtime_bundled": true,
+    "runtime_manifest_sha256": "7f64b7634ecda52228317eb9d15cf87fc469e63bd834e57aa133dcc086c59665",
+    "binary_sha256": "acb39b1c569b7cae5707c7665f86af2d05e91886274915011f2ed97a8e6198e1",
+    "archive_sha256": "3044ff80d3857b38852072f16e431cec3556a7469648c9b5baa8585fa2ed2978"
+  },
+  "python_tests": 160,
+  "swift_suites": 8,
+  "live_read_only_probe": {
+    "state": "not-visible",
+    "used_bundled_runtime": true,
+    "new_bridge_source": true,
+    "app_ui_deployed": false
+  },
+  "changes": [
+    "Require on-screen phone window on current desktop before ready",
+    "Require fresh ready phone before source/inventory scan",
+    "Keep Check Phone available during recovery",
+    "Reject source navigation when on-screen window is absent",
+    "Use private per-operation capture and helper workspace, removed on exit"
+  ],
+  "runtime_limits": [
+    "No native UI validation of this new build yet; tester desktop handoff remains pending",
+    "No completed Duo inventory or AuthN8 migration",
+    "Automatic official-extension import and two-tester isolation remain incomplete"
+  ]
+}
