@@ -38,6 +38,12 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         let publicURI = "otpauth://totp/GitHub:fixture?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub&digits=6&period=30"
         let material = try AuthenticatorMaterial(uri: publicURI, service: .github)
         precondition(material.account == "fixture" && !material.description.contains("GEZDG"))
+        let createdDigest = TransferConfirmationBinding.digest(material)
+        precondition(TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .material(material)))
+        precondition(!TransferConfirmationBinding.matches(createdDigest: nil, observed: .material(material)))
+        precondition(!TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .waiting))
+        let changed = try AuthenticatorMaterial(uri: publicURI.replacingOccurrences(of: "GEZDGNBV", with: "JBSWY3DP"), service: .github)
+        precondition(!TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .material(changed)))
         for uri in [publicURI + "&secret=OTHER", publicURI + "#unexpected", publicURI.replacingOccurrences(of: "digits=6", with: "digits=8"), publicURI.replacingOccurrences(of: "issuer=GitHub", with: "issuer=Unrelated")] {
             precondition((try? AuthenticatorMaterial(uri: uri, service: .github)) == nil)
         }

@@ -34,7 +34,7 @@ final class FlowLog {
             "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused",
             "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed",
             "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation", "record-otp",
-            "idle", "preparing", "capturing", "importing", "waitingForCode", "awaitingConfirmation", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap",
+            "idle", "preparing", "capturing", "importing", "waitingForCode", "awaitingConfirmation", "awaitingOriginalWindow", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap",
             "start", "observe", "focus", "clear", "open_import", "observe_import", "import", "open_record", "read_code", "sourceNotVisible",
             "source_open", "source_focus", "source_observe", "source_navigate", "source_submit", "source_clear", "source_authenticator", "source_next", "source_contains", "source_setup", "source_fill_confirmation"])
         if let reason = reason, reasons.contains(reason) { item["reason"] = reason }
