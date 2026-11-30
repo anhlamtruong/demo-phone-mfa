@@ -12,7 +12,7 @@ Secrets Manager and a private assignment link.
 
 | Requirement | Current evidence | Missing acceptance |
 | --- | --- | --- |
-| Native checklist and grant actions | Earlier installed UI/permission repair observed; new arm64 Preview inspected with all 12 checks visible; Chrome-folder picker/Cancel observed; safe screenshot captured | Actual grant/read success in native app and final integrated grants on both Macs |
+| Native checklist and grant actions | Updated 3c7b0d6 native Preview rendered on Mac; explicit preview label, lock/wait instructions and regular-profile mode switch observed; safe screenshot captured; earlier Chrome-folder picker/Cancel observed | Actual grant/read success in latest tester app and final integrated grants on both Macs |
 | Live phone readiness | Read-only structural-state probe; five-second checks, twenty-second freshness bound; one-time automatic Mirroring launch and inline lock/wait instructions implemented; fixed reason codes and cancellation tests pass | Render latest phone setup card; observe granted app detecting actual ready/blocked/disconnect/reconnect on each Mac |
 | Assigned credentials without tester entry | Native link/client, encrypted enrollment cache, expiry/retry/cancel tests; real owner-provided config stored privately in AWS, delivered to current Mac and restored from Keychain | Repeat private assignment/restore verification on second Mac |
 | AWS backend | Owner-approved stack reached CREATE_COMPLETE, all 15 resources stable; 10 live fixture HTTP checks and native Swift retrieval pass; lint/Guard/pre-deploy pass | Real private assignment delivery and production lifecycle controls |
@@ -98,3 +98,12 @@ This is the separate `com.demo.mfa.onboarding-preview` bundle with no real teste
 assignment or OS grants. Red checks show that actual state; they do not mean the
 existing granted MFA Demo app lost its permissions. The screenshot contains no
 private account, credential, code or QR payload. Preview was closed after capture.
+
+Latest layout, build `3c7b0d6`, rendered on this Mac with no assignment loaded:
+
+![Updated native Setup Checklist Preview](screenshots/setup-checklist-preview-3c7b0d6.jpg)
+
+The normal-profile switch was exercised and switched back to Incognito. Its
+visible mode and required checklist row changed correctly. This only verifies
+the UI transition, not a live authenticated fallback. The latest tester build
+has not replaced the session awaiting the owner's macOS authentication.
