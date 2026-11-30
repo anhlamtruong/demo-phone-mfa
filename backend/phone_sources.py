@@ -44,7 +44,7 @@ def library_header(boxes, window):
                   and normalized(b["text"]) == "recently added" and b["x"] > window["x"] + 0.55 * window["w"]), None)
     if left and right and abs(left["y"] - right["y"]) < window["h"] * 0.03 and 1.6 < window["h"] / window["w"] < 2.8:
         return {"x": window["x"] + window["w"] / 2,
-                "y": (left["y"] + right["y"]) / 2 - window["h"] * 0.24}
+                "y": (left["y"] + right["y"]) / 2 - window["h"] * 0.22}
     return None
 
 
@@ -112,13 +112,14 @@ def locked_view(boxes, window):
 def duo_list_candidate(boxes, window):
     """Only a scroll candidate; the full header still must prove identity."""
     search = any(in_band(b, window, 0.85, 0.98) and normalized(b["text"]) == "search" for b in boxes)
-    rows = sorted(b["y"] for b in boxes if in_band(b, window, 0.10, 0.90)
+    rows = sorted(b["y"] for b in boxes if 0.10 < (b["y"] - window["y"]) / window["h"] < 0.90
+                  and b.get("confidence", 0) >= 0.45
                   and re.search(r"\bthird-(?:party|darty)$", normalized(b["text"])))
     distinct = []
     for y in rows:
         if not distinct or y - distinct[-1] > 30:
             distinct.append(y)
-    return search and len(distinct) >= 2
+    return (search and len(distinct) >= 2) or len(distinct) >= 3
 
 
 class PhoneSourceDiscovery:
@@ -158,10 +159,12 @@ class PhoneSourceDiscovery:
         return {"last_step": self.last_step, "connection_kind": kind}
 
     def view(self):
+        # Capture can raise or reposition Mirroring. Read its final geometry
+        # after the capture so tap coordinates use the same window position.
+        boxes = self.call("screen")
         window = self.call("find_window")
         if not window or window.get("h", 0) <= 0:
             raise RuntimeError("phone_unavailable")
-        boxes = self.call("screen")
         return boxes, window
 
     def settle(self):
@@ -187,9 +190,18 @@ class PhoneSourceDiscovery:
             boxes, window = self.view()
             header = library_header(boxes, window)
             if header:
-                self.call("tap", header["x"], header["y"])
-                self.settle()
-                return True
+                # Raising Mirroring can consume the first pointer event or
+                # move the window. Re-read geometry before a bounded retry.
+                for _ in range(3):
+                    self.call("tap", header["x"], header["y"])
+                    self.settle()
+                    boxes, window = self.view()
+                    if any(in_band(b, window, 0.10, 0.30) and normalized(b["text"]) in {"cancel", "hủy"} for b in boxes):
+                        return True
+                    header = library_header(boxes, window)
+                    if header is None:
+                        return True
+                return False
             self.call("swipe", "left", 0.8)
             self.settle()
         return False
@@ -210,7 +222,9 @@ class PhoneSourceDiscovery:
         # Try the named installed app first. A successful launch call is not
         # evidence: the visible branded account screen must still match. Keep
         # App Library's explicit empty-state test for proving an app is absent.
-        if callable(self.api.get("open_app")):
+        # Spotlight can rank the iOS Settings page above the Duo application.
+        # App Library search is app-only, so use that for Duo's cold launch.
+        if spec["id"] != "duo" and callable(self.api.get("open_app")):
             try:
                 self.call("open_app", spec["name"])
                 self.settle()
@@ -225,6 +239,8 @@ class PhoneSourceDiscovery:
                 pass
             if not self.ready():
                 return "unavailable", "phone_not_ready"
+        if not self.ready():
+            return "unavailable", "phone_not_ready"
         if not self.open_library_search():
             return "needs_tester", "app_library_not_verified"
         # Focus came from the verified library search bar, not a guessed point.

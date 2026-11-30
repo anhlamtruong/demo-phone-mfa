@@ -108,10 +108,24 @@ class SourceEvidenceTest(unittest.TestCase):
         launches = []
         discovery = PhoneSourceDiscovery({"open_app": lambda name: launches.append(name), "connection_state": lambda: "ready", "find_window": lambda: WINDOW})
         discovery.settle = lambda: None
-        views = iter([([], WINDOW), ([box("Duo Mobile", 180), box("Accounts (2)", 230)], WINDOW)])
+        views = iter([([box("Microsoft Authenticator", 180)], WINDOW)])
         discovery.view = lambda: next(views)
-        self.assertEqual(discovery.one(SOURCES[0]), ("detected", "app_identity_verified"))
-        self.assertEqual(launches, ["Duo Mobile"])
+        self.assertEqual(discovery.one(SOURCES[1]), ("detected", "app_identity_verified"))
+        self.assertEqual(launches, ["Microsoft Authenticator"])
+
+    def test_duo_does_not_use_spotlight_settings_result(self):
+        discovery = PhoneSourceDiscovery({"open_app": lambda name: self.fail("Spotlight is ambiguous for Duo"),
+            "connection_state": lambda: "ready", "find_window": lambda: WINDOW})
+        discovery.view = lambda: ([], WINDOW)
+        discovery.open_library_search = lambda: False
+        self.assertEqual(discovery.one(SOURCES[0]), ("needs_tester", "app_library_not_verified"))
+
+    def test_capture_precedes_geometry_read(self):
+        calls = []
+        discovery = PhoneSourceDiscovery({"screen": lambda: calls.append("capture") or [],
+            "find_window": lambda: calls.append("geometry") or WINDOW})
+        discovery.view()
+        self.assertEqual(calls, ["capture", "geometry"])
 
     def test_observed_duo_image_logo_layout_requires_all_markers(self):
         header, add = box("Accounts (25)", 374), box("Add", 373)
@@ -196,6 +210,7 @@ class SourceEvidenceTest(unittest.TestCase):
 
     def test_absence_needs_two_matching_frames(self):
         discovery = PhoneSourceDiscovery({"type_text": lambda *a, **kw: None})
+        discovery.ready = lambda: True
         discovery.open_library_search = lambda: True
         discovery.settle = lambda: None
         frames = iter([([], WINDOW), (search(SOURCES[0], "No Results"), WINDOW), (search(SOURCES[0]), WINDOW)])
@@ -205,6 +220,7 @@ class SourceEvidenceTest(unittest.TestCase):
     def test_candidate_is_opened_and_identity_verified_before_detected(self):
         taps = []
         discovery = PhoneSourceDiscovery({"type_text": lambda *a, **kw: None, "tap": lambda *p: taps.append(p)})
+        discovery.ready = lambda: True
         discovery.open_library_search = lambda: True
         discovery.settle = lambda: None
         frames = iter([(search(SOURCES[2], "Authenticator"), WINDOW), ([box("Microsoft Authenticator", 180)], WINDOW)])
@@ -215,6 +231,7 @@ class SourceEvidenceTest(unittest.TestCase):
     def test_google_is_not_skipped_from_publisher_query_alone(self):
         queries = []
         discovery = PhoneSourceDiscovery({"type_text": lambda text, **kw: queries.append(text), "tap": lambda *p: None})
+        discovery.ready = lambda: True
         discovery.open_library_search = lambda: True
         discovery.settle = lambda: None
         generic = {**SOURCES[2], "query": "Authenticator"}
@@ -227,6 +244,7 @@ class SourceEvidenceTest(unittest.TestCase):
 
     def test_missing_ambiguous_authenticator_requires_generic_empty_search_too(self):
         discovery = PhoneSourceDiscovery({"type_text": lambda *a, **kw: None})
+        discovery.ready = lambda: True
         discovery.open_library_search = lambda: True
         discovery.settle = lambda: None
         generic = {**SOURCES[1], "query": "Authenticator"}

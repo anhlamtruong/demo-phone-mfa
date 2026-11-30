@@ -196,8 +196,12 @@ final class AuthenticatorTransferController {
                         guard allowed, case .success(let code) = result, code.expiresAt > Date() else { request?.cancel(); update(.failed); return }
                         values = [code.value]
                     } else { values = kind == .primary ? [credentials.username, credentials.password] : [kind == .username ? credentials.username : credentials.password] }
-                    guard allowed, source.focus(run: sourceRun, allowed: { self.allowed }),
-                          source.submit(kind, values: values, run: sourceRun, context: context, allowed: { self.allowed }) else { update(.failed); return }
+                    guard allowed else { return }
+                    // Phone Mirroring became frontmost while reading the code.
+                    // Route a lost source window through the same managed-browser
+                    // fallback as an initial focus failure.
+                    guard source.focus(run: sourceRun, allowed: { self.allowed }) else { update(.sourceNotVisible); return }
+                    guard source.submit(kind, values: values, run: sourceRun, context: context, allowed: { self.allowed }) else { update(.failed); return }
                     update(.capturing)
                 case .signIn(.needsAttention), .needsTester: update(.needsTester)
                 default:

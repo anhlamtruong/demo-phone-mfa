@@ -9,7 +9,24 @@ import re
 import sys
 import queue
 import threading
+import time
 from urllib.parse import urlsplit
+
+
+def method_picker_trace(choices, menus):
+    """Retain structural diagnostics only, never page text or field values."""
+    path = os.environ.get("MFA_FLOW_LOG_FILE") or os.path.expanduser("~/Library/Application Support/MFAOnboarding/Logs/flow.jsonl")
+    data = (json.dumps({"time": time.time(), "component": "browser", "event": "methodPicker",
+                        "counts": {"authenticator_choices": choices, "method_menus": menus}}, separators=(",", ":")) + "\n").encode()
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_size < 5_000_000:
+                os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 
 SOURCE_HOSTS = {"github": {"github.com"}, "google": {"accounts.google.com", "myaccount.google.com"},
                 "facebook": {"facebook.com", "www.facebook.com", "accountscenter.facebook.com", "m.facebook.com"}}
@@ -36,6 +53,8 @@ class AuthN8Browser:
         self.source_run = self.source_service = None
         self.source_setup_seen = False
         self.source_advanced = set()
+        self.source_submission_issue = None
+        self.source_settle_until = 0
 
     def check(self):
         if self.cancelled.is_set(): raise ValueError("paused")
@@ -231,12 +250,30 @@ class AuthN8Browser:
         page = self.source_page
         body = page.locator("body").inner_text()
         lower = body.lower()
+        if self.source_submission_issue: return {"state": "attention", "issue": self.source_submission_issue}
         if "verify you are human" in lower or "captcha" in lower: return {"state": "attention", "issue": "humanCheck"}
-        if any(x in lower for x in ("incorrect password", "wrong password", "incorrect username")): return {"state": "attention", "issue": "credentialsRejected"}
+        if any(x in lower for x in ("incorrect password", "wrong password", "incorrect username", "invalid username or password")): return {"state": "attention", "issue": "credentialsRejected"}
         if "incorrect code" in lower or "invalid authentication code" in lower: return {"state": "attention", "issue": "codeRejected"}
+        if time.monotonic() < self.source_settle_until: return {"state": "waiting"}
+        if "verify your device" in lower or "device verification" in lower: return {"state": "attention", "issue": "unsupportedStep"}
         form = self.source_form()
         if form: return {"state": "form", "kind": form[0]}
         url = urlsplit(page.url)
+        if self.source_service == "github" and (url.path.startswith("/sessions/two-factor") or "two-factor authentication" in lower or "confirm access" in lower):
+            choice_label = re.compile(r"^(?:Use (?:your |an? )?(?:authenticator|authentication) app|Authenticator app)$", re.I)
+            choices = page.get_by_role("button", name=choice_label).or_(
+                page.get_by_role("link", name=choice_label)).filter(visible=True)
+            menus = page.get_by_text(re.compile(r"^(?:Having problems\?|More options|Try another method)$", re.I)).filter(visible=True)
+            method_picker_trace(choices.count(), menus.count())
+            if choices.count() == 1 and "login-authenticator" not in self.source_advanced:
+                self.check(); choices.click(); self.source_advanced.add("login-authenticator")
+                self.source_settle_until = time.monotonic() + 1
+                return {"state": "waiting"}
+            if not choices.count() and menus.count() == 1 and "login-methods" not in self.source_advanced:
+                self.check(); menus.click(); self.source_advanced.add("login-methods")
+                self.source_settle_until = time.monotonic() + 0.5
+                return {"state": "waiting"}
+            if url.path.startswith("/sessions/two-factor"): return {"state": "waiting"}
         identity_paths = {"github": "/settings/emails" if "@" in identity else "/settings/profile", "google": "/", "facebook": "/personal_info/contact_points"}
         security_paths = {"github": "/settings/security", "google": "/signinoptions/two-step-verification", "facebook": "/password_and_security/two_factor"}
         if url.path.rstrip("/") == security_paths[self.source_service].rstrip("/"): return {"state": "mfa"}
@@ -259,6 +296,7 @@ class AuthN8Browser:
             if self.source_context: self.source_context.close()
             self.source_run, self.source_service = run, request["service"]
             self.source_setup_seen = False; self.source_advanced = set()
+            self.source_submission_issue = None; self.source_settle_until = 0
             self.source_context = self.browser.new_context(no_viewport=True, accept_downloads=False)
             self.source_page = self.source_context.new_page()
             self.source_page.set_default_timeout(7000)
@@ -284,7 +322,14 @@ class AuthN8Browser:
                 self.source_ensure(request)
                 if not isinstance(value, str) or len(value) > 4096: raise ValueError("invalid_value")
                 field.fill(value)
-            self.source_ensure(request); form[2].click(); return {"ok": True}
+            self.source_ensure(request); form[2].click()
+            body = page.locator("body").inner_text().lower()
+            if any(x in body for x in ("incorrect password", "wrong password", "incorrect username", "invalid username or password")):
+                self.source_submission_issue = "credentialsRejected"
+            elif "incorrect code" in body or "invalid authentication code" in body:
+                self.source_submission_issue = "codeRejected"
+            self.source_settle_until = time.monotonic() + 2
+            return {"ok": True}
         if op == "source_clear":
             passwords = page.locator("input[type=password]").filter(visible=True)
             if passwords.count() == 1: passwords.fill("")

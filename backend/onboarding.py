@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -232,6 +233,27 @@ def check_connection(timeout=8):
     return parse_connection(run_phone_script(script, timeout=timeout, operation="readiness"))
 
 
+def source_card_binding(request):
+    """Read only a tester-approved alias for this service/login on this Mac."""
+    path = Path.home() / "Library/Application Support/MFAOnboarding/duo-selections.json"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as stream:
+            meta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077 or meta.st_size > 16384:
+                return None
+            data = json.load(stream)
+        if data.get("version") != 1 or not isinstance(data.get("selections"), list):
+            return None
+        login_digest = hashlib.sha256(request["account"].strip().casefold().encode()).hexdigest()
+        matches = [row for row in data["selections"] if isinstance(row, dict) and row.get("service") == request["service"]
+                   and row.get("login_digest") == login_digest and row.get("position") == "first"
+                   and isinstance(row.get("duo_account_digest"), str) and re.fullmatch(r"[a-f0-9]{64}", row["duo_account_digest"])]
+        return matches[0]["duo_account_digest"] if len(matches) == 1 else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def read_source_code(request, timeout=300):
     from uuid import UUID
     if not isinstance(request, dict) or set(request) != {"request_id", "service", "account"}:
@@ -244,39 +266,22 @@ def read_source_code(request, timeout=300):
     root = Path(__file__).parent
     payload = json.dumps(request)
     script = (root / "phone_sources.py").read_text() + "\n" + (root / "duo_lister.py").read_text() + "\n" + (root / "duo_reader.py").read_text()
-    script += "\nREQUEST = json.loads(" + repr(payload) + ")\n" + '''
+    script += "\nREQUEST = json.loads(" + repr(payload) + ")\nBINDING = " + repr(source_card_binding(request)) + "\n" + '''
 if connection_state() != 'ready':
     raise ValueError('phone_not_ready')
 activate()
 state, _ = PhoneSourceDiscovery(globals()).one(SOURCES[0])
 if state != 'detected':
     raise ValueError('duo_not_ready')
-_complete_scan = scan_cards
-def scan_cards(*args, **kwargs):
-    return _complete_scan(prepared=True, emit_status=False)
-cards = scan_cards()
-_cached_cards = cards
-def scan_cards(*args, **kwargs):
-    global _cached_cards
-    if _cached_cards is not None:
-        value = _cached_cards
-        _cached_cards = None
-        return value
-    return _complete_scan(prepared=True, emit_status=False)
-expected = {'github':'github','facebook':'facebook','google':'google'}[REQUEST['service']]
-matches = [card for card in cards if re.sub(r'(?:\\s*[-–—]\\s*)?Third-Party$', '', card['label'], flags=re.I).strip().casefold() == expected
-           and card['account'].strip().casefold() == REQUEST['account'].strip().casefold()]
-if len(matches) != 1:
-    raise ValueError('source_account_ambiguous')
-target = matches[0]
-selector = target['label'] + ' :: ' + target['account']
-run_occurrence(selector)
+phone_trace('source_app_ready')
+run_target(REQUEST['service'], REQUEST['account'], BINDING)
 '''
     output = run_phone_script(script, timeout=timeout, operation="source_code")
     codes = [line[5:] for line in output.splitlines() if line.startswith("CODE:")]
     statuses = [json.loads(line[len("DUO_STATUS:"):]) for line in output.splitlines() if line.startswith("DUO_STATUS:")]
     if len(codes) != 1 or re.fullmatch(r"[0-9]{6}", codes[0]) is None or len(statuses) != 1 or statuses[0].get("fresh_cycle") is not True:
         raise ValueError("source_code_unavailable")
+    phone_trace("source_code_ready", fresh=True)
     return {"request_id": request["request_id"], "service": request["service"],
             "account_digest": hashlib.sha256(request["account"].strip().encode()).hexdigest(),
             "code": codes[0], "expires_at": int(time.time()) + 15}

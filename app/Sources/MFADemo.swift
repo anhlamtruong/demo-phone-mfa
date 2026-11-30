@@ -711,6 +711,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false) {
+        let useManaged = managed || (managedSourceActive && activeSourceService == service)
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
         guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service] else {
             sourceLoginMessage = "Complete Accessibility and Chrome profile setup, then load this service's login."
@@ -718,10 +719,10 @@ class DemoViewModel: ObservableObject {
         }
         do {
             sourceSignInController?.cancel()
-            let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory, mode: managed ? .incognito : .regularProfile)
-            let candidate: SourceSignInDriving? = managed ? managedDriver?.sourceDriver(run: run) : sourceBrowserEnvironment.driver()
+            let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory, mode: useManaged ? .incognito : .regularProfile)
+            let candidate: SourceSignInDriving? = useManaged ? managedDriver?.sourceDriver(run: run) : sourceBrowserEnvironment.driver()
             guard let driver = candidate else { throw ProvisioningClientError.unavailable }
-            if managed {
+            if useManaged {
                 managedDriver?.resumeActions(); signInController?.finishForImport()
                 sourceLoginMessage = "Using an app-managed " + service.name + " session because the existing window could not be controlled."
             }
@@ -741,9 +742,9 @@ class DemoViewModel: ObservableObject {
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
             sourceDriverForTransfer = driver as? SourceEnrollmentDriving
-            managedSourceActive = managed
+            managedSourceActive = useManaged
             screen = .serviceSignIn
-            if !managed { try sourceBrowserEnvironment.open(run) }
+            if !useManaged { try sourceBrowserEnvironment.open(run) }
             controller.tick()
         } catch {
             sourceLoginMessage = "The service browser could not be opened. Check Chrome and try again."

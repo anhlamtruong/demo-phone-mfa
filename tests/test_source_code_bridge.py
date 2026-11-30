@@ -4,9 +4,24 @@ import unittest
 from unittest.mock import patch
 
 from backend import onboarding
+from backend.duo_reader import card_account_digest, target_cards
 
 
 class SourceCodeBridgeTests(unittest.TestCase):
+    def test_target_matches_account_and_issuer_without_inventory(self):
+        rows = [{"label": "GitHub - Third-Party", "account": "Other"},
+                {"label": "GitHub - Third-Party", "account": "Tester"}]
+        self.assertEqual(target_cards(rows, "github", "tester"), [rows[1]])
+        self.assertEqual(target_cards(rows, "facebook", "tester"), [])
+
+    def test_tester_selected_top_alias_is_bound_to_label_and_position(self):
+        rows = [{"label": "GitHub - Third-Party", "account": "Phone alias"},
+                {"label": "GitHub - Third-Party", "account": "Another"}]
+        binding = card_account_digest("Phone alias")
+        self.assertEqual(target_cards(rows, "github", "Web username", binding), [rows[0]])
+        self.assertEqual(target_cards(list(reversed(rows)), "github", "Web username", binding), [])
+        self.assertEqual(target_cards(rows, "facebook", "Web username", binding), [])
+
     def request(self):
         return {'request_id':'00000000-0000-4000-8000-000000000001','service':'github','account':'fixture@example.invalid'}
 
@@ -20,7 +35,8 @@ class SourceCodeBridgeTests(unittest.TestCase):
         script=run.call_args.args[0]
         compile(script,'<source-code>','exec')
         self.assertIn("if len(matches) != 1",script)
-        self.assertIn('prepared=True, emit_status=False',script)
+        self.assertIn("run_target(REQUEST['service'], REQUEST['account'], BINDING)",script)
+        self.assertNotIn("cards = scan_cards()",script)
         self.assertEqual(run.call_args.kwargs['operation'],'source_code')
 
     def test_unfresh_ambiguous_or_missing_results_are_rejected(self):
