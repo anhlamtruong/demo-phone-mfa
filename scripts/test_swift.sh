@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+TASK_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TASK_TEST_BUILD="$(mktemp -d "${TMPDIR:-/tmp}/mfa-swift-tests.XXXXXX")"
+trap 'rm -rf "$TASK_TEST_BUILD"' EXIT
+swiftc -parse-as-library -framework AppKit -framework ApplicationServices \
+    -o "$TASK_TEST_BUILD/browser-tests" \
+    "$TASK_ROOT/app/Sources/BrowserSetup.swift" "$TASK_ROOT/tests/swift/BrowserSetupTests.swift"
+"$TASK_TEST_BUILD/browser-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics \
+    -o "$TASK_TEST_BUILD/view-model-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/OnboardingViewModelTests.swift"
+"$TASK_TEST_BUILD/view-model-tests"

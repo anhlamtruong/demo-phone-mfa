@@ -4,6 +4,7 @@ import ApplicationServices
 import CoreGraphics
 import AppKit
 
+#if !ONBOARDING_TESTS
 @main
 struct MFADemoApp: App {
     var body: some Scene {
@@ -13,6 +14,7 @@ struct MFADemoApp: App {
         .windowResizability(.contentSize)
     }
 }
+#endif
 
 // MARK: - Data Models
 
@@ -25,6 +27,8 @@ enum AppScreen {
 enum AccountStatus {
     case pending
     case running
+    case imported
+    case waiting
     case done
     case failed(String)
 
@@ -47,6 +51,7 @@ enum AccountStatus {
         switch self {
         case .pending: return "circle"
         case .running: return "circle.dotted"
+        case .imported, .waiting: return "clock"
         case .done: return "checkmark.circle.fill"
         case .failed: return "xmark.circle.fill"
         }
@@ -56,6 +61,7 @@ enum AccountStatus {
         switch self {
         case .pending: return .secondary
         case .running: return .orange
+        case .imported, .waiting: return .orange
         case .done: return .green
         case .failed: return .red
         }
@@ -126,15 +132,44 @@ class DemoViewModel: ObservableObject {
     @Published var screenRecordingOK = false
     @Published var iphoneConnected = false
     @Published var chromeRunning = false
-    @Published var extensionInstalled = false
-    @Published var authn8LoggedIn = false
+    @Published var chromeProfiles: [ChromeProfile] = []
+    @Published var selectedProfileID = "" {
+        didSet {
+            if oldValue != selectedProfileID {
+                browserRun = nil
+                authn8Observation = .unknown
+                extensionSessionVerified = false
+            }
+        }
+    }
+    @Published var browserSetupMessage = "Choose the Chrome profile for this tester."
+    @Published var authn8Observation: AuthN8WebObservation = .unknown
+    // Will be set only by an observed extension interaction in this run's
+    // Incognito context; installation and website sign-in are not substitutes.
+    @Published private(set) var extensionSessionVerified = false
+    private var browserRun: AuthN8BrowserRun?
+    private var isCheckingBrowser = false
+
+    var selectedProfile: ChromeProfile? { chromeProfiles.first { $0.id == selectedProfileID } }
+    var extensionInstalled: Bool { selectedProfile?.extensionInstalled == true }
+    var authn8LoggedIn: Bool {
+        if case .signedIn = authn8Observation { return true }
+        return false
+    }
+    var authn8Status: String {
+        switch authn8Observation {
+        case .unknown: return "Open AuthN8 in this run's Incognito window."
+        case .signInRequired: return "Complete AuthN8 sign-in in the visible Incognito window."
+        case .signedIn(let team): return "Signed in to \(team) in Incognito."
+        }
+    }
 
     private var process: Process?
     private var checkTimer: Timer?
 
     var allChecksPass: Bool {
         accessibilityOK && screenRecordingOK && iphoneConnected &&
-        chromeRunning && extensionInstalled && authn8LoggedIn
+        chromeRunning && selectedProfile?.extensionReady == true && authn8LoggedIn && extensionSessionVerified
     }
 
     var successCount: Int {
@@ -143,6 +178,10 @@ class DemoViewModel: ObservableObject {
 
     var failCount: Int {
         accounts.filter { $0.status.isFailed }.count
+    }
+
+    var allAccountsVerified: Bool {
+        !accounts.isEmpty && successCount == accounts.count
     }
 
     var isRunning: Bool {
@@ -158,6 +197,35 @@ class DemoViewModel: ObservableObject {
         screenRecordingOK = PermissionChecker.isScreenRecordingGranted()
         iphoneConnected = PermissionChecker.isIPhoneMirroringRunning()
         chromeRunning = PermissionChecker.isChromeRunning()
+        do {
+            chromeProfiles = try ChromeProfileCatalog.load()
+            browserSetupMessage = "Select the profile containing your AuthN8 extension."
+        } catch {
+            chromeProfiles = []
+            browserSetupMessage = "Chrome profile settings could not be read. Open Chrome, then refresh."
+        }
+        if let run = browserRun,
+           let chrome = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.google.Chrome" }) {
+            if !isCheckingBrowser {
+                isCheckingBrowser = true
+                let pid = chrome.processIdentifier
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    let observation = ChromeWindowObserver.observe(pid: pid, run: run)
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        self.isCheckingBrowser = false
+                        if self.browserRun == run {
+                            self.authn8Observation = observation
+                            if observation == .unknown || observation == .signInRequired {
+                                self.extensionSessionVerified = false
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            authn8Observation = .unknown
+        }
     }
 
     func startPollingChecks() {
@@ -176,10 +244,10 @@ class DemoViewModel: ObservableObject {
     }
 
     func startMigration() {
-        accounts = [
-            MigrationAccount(name: "Facebook"),
-            MigrationAccount(name: "Google"),
-        ]
+        guard allChecksPass, !accounts.isEmpty else {
+            currentStep = "Complete browser setup and select discovered accounts first."
+            return
+        }
         screen = .migrating
         currentStep = "Starting extraction..."
         stopPollingChecks()
@@ -202,7 +270,32 @@ class DemoViewModel: ObservableObject {
     }
 
     func openDashboard() {
-        NSWorkspace.shared.open(URL(string: "https://authn8.com/dashboard")!)
+        guard let profile = selectedProfile,
+              let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
+            browserSetupMessage = "Choose a Chrome profile first."
+            return
+        }
+        do {
+            let run = try browserRun ?? AuthN8BrowserRun(profileDirectory: profile.directory)
+            try run.open(chromeURL: chromeURL)
+            browserRun = run
+            browserSetupMessage = "AuthN8 opened in Incognito for the selected profile."
+        } catch {
+            browserSetupMessage = "Could not open Chrome. Check the installation and try again."
+        }
+    }
+
+    func openExtensionSetup() {
+        guard let profile = selectedProfile,
+              let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else { return }
+        let process = Process()
+        process.executableURL = chromeURL.appendingPathComponent("Contents/MacOS/Google Chrome")
+        process.arguments = ["--profile-directory=" + profile.directory,
+            "chrome://extensions/?id=" + ChromeProfileCatalog.extensionID]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() }
+        catch { browserSetupMessage = "Could not open extension settings." }
     }
 
     private func runExtraction() {
@@ -254,6 +347,7 @@ class DemoViewModel: ObservableObject {
             }
         }
         env["DO_NOT_TRACK"] = "1"
+        env["PHONE_HARNESS_TELEMETRY"] = "0"
         env["HOMEBREW_NO_ANALYTICS"] = "1"
         proc.environment = env
 
@@ -293,14 +387,17 @@ class DemoViewModel: ObservableObject {
             guard let self = self else { return }
             for i in self.accounts.indices {
                 if self.accounts[i].status.isRunning {
-                    self.accounts[i].status = proc.terminationStatus == 0 ? .done : .failed("Process ended")
+                    self.accounts[i].status = proc.terminationStatus == 0 ? .waiting : .failed("Process ended")
                 }
+            }
+            if !self.allAccountsVerified {
+                self.currentStep = "Migration is not verified. Review each account before continuing."
             }
             self.screen = .complete
         }
     }
 
-    private func parseLine(_ line: String) {
+    func parseLine(_ line: String) {
         // Match lines like "[1/2] 🔑 Facebook"
         if let range = line.range(of: #"\[(\d+)/(\d+)\]\s+.+\s+(.+)"#, options: .regularExpression) {
             let matched = String(line[range])
@@ -320,10 +417,10 @@ class DemoViewModel: ObservableObject {
             }
             for i in accounts.indices {
                 if accounts[i].status.isRunning && accounts[i].name != name {
-                    accounts[i].status = .done
+                    accounts[i].status = .waiting
                 }
             }
-            if let idx = accounts.firstIndex(where: { $0.name.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.name) }) {
+            if let idx = accounts.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
                 accounts[idx].status = .running
                 currentStep = "Processing \(accounts[idx].displayName)..."
             }
@@ -332,8 +429,8 @@ class DemoViewModel: ObservableObject {
 
         if line.contains("Secret extracted") || line.contains("secret extracted") {
             if let idx = accounts.firstIndex(where: { $0.status.isRunning }) {
-                accounts[idx].status = .done
-                currentStep = "\(accounts[idx].displayName) complete"
+                accounts[idx].status = .imported
+                currentStep = "\(accounts[idx].displayName): local extraction only, not migrated"
             }
             return
         }
@@ -344,7 +441,7 @@ class DemoViewModel: ObservableObject {
         }
 
         if line.contains("Confirmed in AuthN8") {
-            currentStep = "Verified in AuthN8 dashboard"
+            currentStep = "Found in AuthN8; service verification still required"
             return
         }
 
@@ -384,7 +481,7 @@ struct ContentView: View {
                 CompleteView(vm: vm)
             }
         }
-        .frame(width: 500, height: 600)
+        .frame(width: 560, height: 760)
         .onAppear { vm.startPollingChecks() }
         .onDisappear { vm.stopPollingChecks() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -405,12 +502,26 @@ struct SetupView: View {
                     .padding(.top, 24)
                 Text("MFA Demo")
                     .font(.system(size: 28, weight: .bold))
-                Text("Migrate Duo to AuthN8")
+                Text("Move your authenticators to AuthN8")
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
             }
             .padding(.bottom, 20)
 
+            Picker("Tester Chrome profile", selection: $vm.selectedProfileID) {
+                Text("Choose a profile…").tag("")
+                ForEach(vm.chromeProfiles) { profile in
+                    Text(profile.name).tag(profile.id)
+                }
+            }
+            .padding(.horizontal, 24)
+            Text(vm.browserSetupMessage)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 8)
+
+            ScrollView {
             VStack(spacing: 2) {
                 Text("Before we begin, verify:")
                     .font(.system(size: 13, weight: .medium))
@@ -445,29 +556,42 @@ struct SetupView: View {
                     isChecked: vm.chromeRunning,
                     autoDetected: true,
                     actionLabel: "Open Chrome",
-                    action: PermissionChecker.openChrome
+                    action: { vm.openDashboard() }
                 )
                 ChecklistRow(
-                    title: "AuthN8 Extension (confirm installed)",
-                    isChecked: vm.extensionInstalled,
-                    autoDetected: false,
-                    manualToggle: $vm.extensionInstalled
+                    title: "AuthN8 Extension Enabled",
+                    isChecked: vm.extensionInstalled && vm.selectedProfile?.extensionEnabled == true,
+                    actionLabel: "Extension Settings",
+                    action: { vm.openExtensionSetup() }
                 )
                 ChecklistRow(
-                    title: "AuthN8 Sign-in (confirm signed in)",
+                    title: "Extension Allowed in Incognito",
+                    isChecked: vm.selectedProfile?.extensionReady == true,
+                    actionLabel: "Grant Access",
+                    action: { vm.openExtensionSetup() }
+                )
+                ChecklistRow(
+                    title: "AuthN8 Signed In (Incognito)",
                     isChecked: vm.authn8LoggedIn,
-                    autoDetected: false,
-                    manualToggle: $vm.authn8LoggedIn
+                    actionLabel: "Sign In",
+                    action: { vm.openDashboard() }
                 )
+                ChecklistRow(
+                    title: "Extension Session Verified",
+                    isChecked: vm.extensionSessionVerified
+                )
+            }
             }
 
             VStack(spacing: 6) {
-                Text("Permissions and open apps refresh every 2 seconds. Confirm the two AuthN8 items manually.")
+                Text(vm.authn8Status)
+                Text("Extension sign-in must be checked separately from website sign-in.")
                 if !vm.accessibilityOK || !vm.screenRecordingOK {
                     Text("Already granted access? Quit and reopen MFA Demo if a permission stays red.")
                 }
                 Button("Refresh Checks") { vm.refreshChecks() }
-                Button("Open AuthN8 Sign-in") { vm.openDashboard() }
+                Button("Open AuthN8 Incognito") { vm.openDashboard() }
+                    .disabled(vm.selectedProfile == nil)
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
@@ -501,7 +625,6 @@ struct ChecklistRow: View {
     var autoDetected: Bool = true
     var actionLabel: String = ""
     var action: (() -> Void)? = nil
-    var manualToggle: Binding<Bool>? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -519,10 +642,6 @@ struct ChecklistRow: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
-            } else if let toggle = manualToggle {
-                Toggle("", isOn: toggle)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
             }
         }
         .padding(.horizontal, 24)
@@ -599,6 +718,14 @@ struct MigrationView: View {
             Text("In Progress")
                 .font(.system(size: 12))
                 .foregroundStyle(.orange)
+        case .imported:
+            Text("Not verified")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+        case .waiting:
+            Text("Needs review")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
         case .done:
             Text("Done")
                 .font(.system(size: 12, weight: .medium))
@@ -619,14 +746,14 @@ struct CompleteView: View {
         VStack(spacing: 20) {
             Spacer()
 
-            Image(systemName: vm.failCount == 0 ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+            Image(systemName: vm.allAccountsVerified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                 .font(.system(size: 48))
-                .foregroundStyle(vm.failCount == 0 ? .green : .orange)
+                .foregroundStyle(vm.allAccountsVerified ? .green : .orange)
 
-            Text(vm.failCount == 0 ? "Migration Complete" : "Migration Finished")
+            Text(vm.allAccountsVerified ? "Migration Complete" : "Migration Needs Review")
                 .font(.system(size: 24, weight: .bold))
 
-            Text("\(vm.successCount)/\(vm.accounts.count) accounts migrated")
+            Text("\(vm.successCount)/\(vm.accounts.count) accounts verified")
                 .font(.system(size: 15))
                 .foregroundStyle(.secondary)
 

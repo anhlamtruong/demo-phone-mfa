@@ -103,7 +103,7 @@ swiftc -parse-as-library \
     -framework SwiftUI \
     -framework AppKit \
     -target "$(uname -m)-apple-macosx13.0" \
-    "$SCRIPT_DIR/app/Sources/MFADemo.swift"
+    "$SCRIPT_DIR"/app/Sources/*.swift
 
 cp "$SCRIPT_DIR/app/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 info "MFA Demo.app → $BUILD_DIR/"
