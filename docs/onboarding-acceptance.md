@@ -8,11 +8,11 @@ Secrets Manager and a private assignment link.
 
 | Requirement | Current evidence | Missing acceptance |
 | --- | --- | --- |
-| Native checklist and grant actions | Earlier installed UI/permission repair observed; new source compiles and has state tests | Inspect final integrated UI and grant handling on both tester Macs |
+| Native checklist and grant actions | Earlier installed UI/permission repair observed; new arm64 Preview inspected with all 11 checks visible; safe screenshot captured | Final integrated grants on both Macs; explicit grant action for Chrome profile-settings access |
 | Assigned credentials without tester entry | Native link/client, encrypted enrollment cache, expiry/retry/cancel tests; tester form removed; native client retrieved a public fixture through the deployed gateway | Real private assignment delivery and observed Keychain restore on both Macs |
 | AWS backend | Owner-approved stack reached CREATE_COMPLETE, all 15 resources stable; 10 live fixture HTTP checks and native Swift retrieval pass; lint/Guard/pre-deploy pass | Real private assignment delivery and production lifecycle controls |
 | Cloud data ownership | Deployed IAM/invoke/route policies read back; run/member binding and no-cache revocation verified with a public fixture; private delivery outside runtime scope | Real separately assigned Member identities and end-to-end ownership/isolation |
-| Cold AuthN8 sign-in | Bound real-Incognito launch, documented fields, broker login/OTP contract; public Incognito navigation observed, but current page rendered blank | Resolve/observe real form; automatic native primary/OTP interaction and correct browser email/team |
+| Cold AuthN8 sign-in | Native primary/OTP AX driver and scoped controller integrated; cancellation, one-attempt and origin/run tests pass; public Incognito navigation observed but page rendered blank | Live AX form/challenge-route compatibility, profile provenance, real login and exact authenticated browser email/team |
 | API OTP bootstrap | Strict mock transport/response tests; API tokens stay server-side | Premium access, actual token/group scope, exact account ID and live API schema/acceptance |
 | Official extension | Installed-source evidence for supported in-page Save prompt; earlier manual public QR import | Actual Incognito permission/session, allowed automatic trigger/import and ownership verification |
 | Three source apps | Discovery bridge, evidence classification, cancellation and privacy tests | Reliable live installed/missing/locked classification; current Duo search remains uncertain |
@@ -20,10 +20,17 @@ Secrets Manager and a private assignment link.
 | Supported migration methods | Google export and Duo re-enrollment requirements documented | Implement and observe each supported path; distinguish Microsoft TOTP from nonportable factors |
 | Credential-change handoff | Required by goal; new incomplete readiness cannot start extraction | Working pause/continue controls and tester-performed entry/confirmation/submission |
 | Real per-account success | UI no longer promotes local extraction, record presence or exit 0 to verified | Real AuthN8 storage under intended owner and fresh AuthN8 code accepted by the exact source service |
-| Recovery/idempotence | Assignment retry/cancel and stale-response guards | Account-level checkpoint/recovery without duplicate imports or repeated credential rotation |
+| Recovery/idempotence | Assignment and sign-in retry/cancel guards; late reload cannot reopen Chrome; polling/Resume cannot resubmit password or OTP | Account-level checkpoint/recovery without duplicate imports or repeated credential rotation |
 | Privacy | No real secrets in source/env/issue artifacts; phone subprocess telemetry opt-out; broker no-store/redacted failures | Review and replace legacy unencrypted seed persistence before live use; verify extension cleanup/session isolation |
 | Two independent testers/Macs | Test fixtures exercise run/member isolation; no second-Mac runtime evidence | Execute both real observed test runs, prove visibility isolation and proper cleanup |
 
 The original installed app remains separate from the staged source while the
 integrated flow is incomplete. Do not use the old one-click Facebook login result
 as evidence of AuthN8 migration or of this expanded onboarding goal.
+
+![Native Setup Checklist Preview](screenshots/setup-checklist-onboarding-preview.png)
+
+This is the separate `com.demo.mfa.onboarding-preview` bundle with no real tester
+assignment or OS grants. Red checks show that actual state; they do not mean the
+existing granted MFA Demo app lost its permissions. The screenshot contains no
+private account, credential, code or QR payload. Preview was closed after capture.

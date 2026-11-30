@@ -22,3 +22,8 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
     -o "$TASK_TEST_BUILD/bootstrap-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/AuthN8ProvisioningTests.swift"
 "$TASK_TEST_BUILD/bootstrap-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -o "$TASK_TEST_BUILD/signin-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/AuthN8SignInTests.swift"
+"$TASK_TEST_BUILD/signin-tests"

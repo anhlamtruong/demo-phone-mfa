@@ -79,7 +79,42 @@ struct AuthN8ProvisioningTests {
         try invitationAndResponseTests()
         try transportTests()
         try lifecycleTests()
+        browserCredentialCancellationTests()
         print("PASS: enrollment links, issuer/run/member pins, cookie-free broker transport, persistence and stale/cancelled response guards")
+    }
+    static func browserCredentialCancellationTests() {
+        let client = FixtureProvisioning(), store = FixtureEnrollmentStore()
+        var opened: [AuthN8BrowserRun] = []
+        let environment = AuthN8BrowserEnvironment(open: { opened.append($0) }, signInDriver: { nil })
+        let vm = DemoViewModel(provisioningClient: client, enrollmentStore: store, clock: { now }, browserEnvironment: environment)
+        vm.acceptOnboardingURL(link())
+        client.logins[0].2(.success(login())); pump()
+        let one = ChromeProfile(directory: "Profile 7", name: "One", extensionInstalled: true,
+            extensionEnabled: true, incognitoAllowed: true, supportsIncognito: true)
+        let two = ChromeProfile(directory: "Profile 8", name: "Two", extensionInstalled: true,
+            extensionEnabled: true, incognitoAllowed: true, supportsIncognito: true)
+        vm.chromeProfiles = [one, two]
+        vm.selectedProfileID = one.id
+        vm.openDashboard()
+        precondition(client.logins.count == 2 && vm.preparingBrowserSignIn)
+        vm.openDashboard()
+        precondition(client.logins.count == 2, "Repeated Open while preparing must not duplicate the broker request")
+        vm.cancelAuthN8SignIn()
+        precondition(client.logins[1].3.cancelled && !vm.preparingBrowserSignIn)
+        client.logins[1].2(.success(login())); pump()
+        precondition(opened.isEmpty, "Cancelled preparation must not reopen Chrome from a late response")
+        vm.openDashboard()
+        precondition(client.logins.count == 3)
+        vm.selectedProfileID = two.id
+        precondition(client.logins[2].3.cancelled)
+        client.logins[2].2(.success(login())); pump()
+        precondition(opened.isEmpty, "Changing profile invalidates the prior browser intent")
+        vm.openDashboard()
+        client.logins[3].2(.success(login())); pump()
+        precondition(opened.count == 1 && opened[0].profileDirectory == two.id)
+        vm.openDashboard()
+        precondition(opened.count == 1, "Open must not create duplicate Incognito tabs in one run")
+        vm.cancelAuthN8SignIn()
     }
     static func invitationAndResponseTests() throws {
         let invitation = try OnboardingInvitation.parse(link())

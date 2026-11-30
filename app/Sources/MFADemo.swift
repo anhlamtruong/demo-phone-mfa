@@ -143,6 +143,7 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var provisioningMessage = "AuthN8 sign-in will be provisioned by your assigned onboarding link."
     private let provisioningClient: AuthN8Provisioning?
     private let enrollmentStore: EnrollmentPersistence
+    private let browserEnvironment: AuthN8BrowserEnvironment
     private let clock: () -> Date
     private var enrollment: StoredEnrollment?
     private var assignedLogin: ProvisionedAuthN8Login?
@@ -150,6 +151,9 @@ class DemoViewModel: ObservableObject {
     private var provisioningRequest: ProvisioningRequest?
     private var otpRequest: ProvisioningRequest?
     private var otpGeneration: UUID?
+    private var browserCredentialGeneration: UUID?
+    private var browserCredentialRequest: ProvisioningRequest?
+    @Published private(set) var preparingBrowserSignIn = false
     private var triedRestoringEnrollment = false
     private var pendingAssignment: (OnboardingInvitation, StoredEnrollment?)?
     private var sourceProcess: Process?
@@ -160,7 +164,7 @@ class DemoViewModel: ObservableObject {
     @Published var selectedProfileID = "" {
         didSet {
             if oldValue != selectedProfileID {
-                browserRun = nil
+                cancelAuthN8SignIn()
                 authn8Observation = .unknown
                 extensionSessionVerified = false
                 testerIdentityVerified = false
@@ -169,24 +173,26 @@ class DemoViewModel: ObservableObject {
     }
     @Published var browserSetupMessage = "Choose the Chrome profile for this tester."
     @Published var authn8Observation: AuthN8WebObservation = .unknown
+    @Published private(set) var signInState: AuthN8SignInState = .idle
     // Will be set only by an observed extension interaction in this run's
     // Incognito context; installation and website sign-in are not substitutes.
     @Published private(set) var extensionSessionVerified = false
     @Published private(set) var testerIdentityVerified = false
     private var browserRun: AuthN8BrowserRun?
-    private var isCheckingBrowser = false
+    private var signInController: AuthN8SignInController?
 
     var selectedProfile: ChromeProfile? { chromeProfiles.first { $0.id == selectedProfileID } }
     var extensionInstalled: Bool { selectedProfile?.extensionInstalled == true }
     var authn8LoggedIn: Bool {
-        if credentialsProvisioned, let assigned = assignedLogin,
-           assigned.expires_at > clock().timeIntervalSince1970,
+        if credentialsProvisioned, let assigned = enrollment,
+           assigned.expiresAt > clock().timeIntervalSince1970,
            case .signedIn(let team) = authn8Observation {
-            return team == assigned.expected_team
+            return team == assigned.expectedTeam
         }
         return false
     }
     var authn8Status: String {
+        if signInController != nil { return signInState.message }
         switch authn8Observation {
         case .unknown: return "Open AuthN8 in this run's Incognito window."
         case .signInRequired: return credentialsProvisioned ? "Assigned sign-in is ready for the visible Incognito window." : "Waiting for the assigned AuthN8 configuration."
@@ -224,7 +230,8 @@ class DemoViewModel: ObservableObject {
     }
 
     init(provisioningClient: AuthN8Provisioning? = nil,
-         enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init) {
+         enrollmentStore: EnrollmentPersistence = KeychainEnrollmentStore(), clock: @escaping () -> Date = Date.init,
+         browserEnvironment: AuthN8BrowserEnvironment = .live) {
         if let supplied = provisioningClient {
             self.provisioningClient = supplied
         } else if let endpoint = ProvisioningEndpoint.bundled() {
@@ -233,6 +240,7 @@ class DemoViewModel: ObservableObject {
             self.provisioningClient = nil
         }
         self.enrollmentStore = enrollmentStore
+        self.browserEnvironment = browserEnvironment
         self.clock = clock
         refreshChecks()
     }
@@ -355,6 +363,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func cancelProvisioning() {
+        cancelAuthN8SignIn()
         provisioningGeneration = nil
         provisioningRequest?.cancel()
         otpGeneration = nil
@@ -376,9 +385,9 @@ class DemoViewModel: ObservableObject {
         beginProvisioning(invitation: pending.0, pinned: pending.1)
     }
 
-    func fetchAssignedLoginOTP(completion: @escaping (Result<AuthN8OneTimeCode, ProvisioningClientError>) -> Void) {
+    @discardableResult func fetchAssignedLoginOTP(completion: @escaping (Result<AuthN8OneTimeCode, ProvisioningClientError>) -> Void) -> ProvisioningRequest? {
         guard let client = provisioningClient, let enrollment = enrollment, credentialsProvisioned,
-              let generation = provisioningGeneration else { completion(.failure(.unauthorized)); return }
+              let generation = provisioningGeneration else { completion(.failure(.unauthorized)); return nil }
         otpRequest?.cancel()
         let attempt = UUID()
         otpGeneration = attempt
@@ -392,10 +401,11 @@ class DemoViewModel: ObservableObject {
                 completion(result)
             }
         }
+        return otpRequest
     }
 
     func refreshChecks() {
-        if let assigned = assignedLogin, assigned.expires_at <= clock().timeIntervalSince1970 {
+        if let assigned = enrollment, assigned.expiresAt <= clock().timeIntervalSince1970 {
             cancelProvisioning()
             browserRun = nil
             authn8Observation = .unknown
@@ -419,26 +429,9 @@ class DemoViewModel: ObservableObject {
             chromeProfiles = []
             browserSetupMessage = "Chrome profile settings could not be read. Open Chrome, then refresh."
         }
-        if let run = browserRun,
-           let chrome = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.google.Chrome" }) {
-            if !isCheckingBrowser {
-                isCheckingBrowser = true
-                let pid = chrome.processIdentifier
-                DispatchQueue.global(qos: .utility).async { [weak self] in
-                    let observation = ChromeWindowObserver.observe(pid: pid, run: run)
-                    DispatchQueue.main.async {
-                        guard let self = self else { return }
-                        self.isCheckingBrowser = false
-                        if self.browserRun == run {
-                            if self.authn8Observation != observation { self.testerIdentityVerified = false }
-                            self.authn8Observation = observation
-                            if observation == .unknown || observation == .signInRequired {
-                                self.extensionSessionVerified = false
-                            }
-                        }
-                    }
-                }
-            }
+        if browserRun != nil {
+            startAssignedSignInIfReady()
+            signInController?.tick()
         } else {
             authn8Observation = .unknown
         }
@@ -559,19 +552,99 @@ class DemoViewModel: ObservableObject {
             browserSetupMessage = "Waiting for the assigned AuthN8 configuration. No AuthN8 credentials need to be typed."
             return
         }
-        guard let profile = selectedProfile,
-              let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
+        guard let profile = selectedProfile else {
             browserSetupMessage = "Choose a Chrome profile first."
             return
         }
+        if browserRun != nil {
+            browserSetupMessage = "Return to this run's existing Incognito tab. Use Resume if sign-in is paused."
+            return
+        }
+        guard assignedLogin != nil else {
+            reloadBrowserCredentials()
+            return
+        }
         do {
-            let run = try browserRun ?? AuthN8BrowserRun(profileDirectory: profile.directory)
-            try run.open(chromeURL: chromeURL)
+            let run = try AuthN8BrowserRun(profileDirectory: profile.directory)
+            try browserEnvironment.open(run)
             browserRun = run
             browserSetupMessage = "AuthN8 opened in Incognito for the selected profile."
+            signInState = .waitingForWindow
+            startAssignedSignInIfReady()
         } catch {
             browserSetupMessage = "Could not open Chrome. Check the installation and try again."
         }
+    }
+
+    private func reloadBrowserCredentials() {
+        guard !provisioningInProgress, !preparingBrowserSignIn, let client = provisioningClient, let saved = enrollment,
+              let generation = provisioningGeneration else { return }
+        let attempt = UUID()
+        browserCredentialGeneration = attempt
+        preparingBrowserSignIn = true
+        provisioningMessage = "Preparing the assigned AuthN8 sign-in again…"
+        browserCredentialRequest = client.login(invitation: saved.invitation, pinned: saved) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.provisioningGeneration == generation,
+                      self.browserCredentialGeneration == attempt, self.preparingBrowserSignIn else { return }
+                self.preparingBrowserSignIn = false
+                self.browserCredentialRequest = nil
+                self.browserCredentialGeneration = nil
+                guard case .success(let login) = result,
+                      (try? login.validate(invitation: saved.invitation, pinned: saved, now: self.clock())) != nil else {
+                    self.provisioningMessage = "The assigned sign-in could not be renewed. Open your assigned link or try again."
+                    return
+                }
+                self.assignedLogin = login
+                let updated = StoredEnrollment(invitation: saved.invitation, login: login)
+                self.enrollment = updated
+                try? self.enrollmentStore.save(updated, issuer: client.issuer)
+                self.provisioningMessage = "Assigned sign-in prepared."
+                self.openDashboard()
+            }
+        }
+    }
+
+    private func startAssignedSignInIfReady() {
+        guard signInController == nil, accessibilityOK, credentialsProvisioned,
+              let run = browserRun, run.profileDirectory == selectedProfileID, let login = assignedLogin,
+              let driver = browserEnvironment.signInDriver() else { return }
+        let controller = AuthN8SignInController(run: run, login: login,
+            driver: driver, clock: clock) { [weak self] completion in
+                guard let self = self else { completion(.failure(.unauthorized)); return nil }
+                return self.fetchAssignedLoginOTP(completion: completion)
+            }
+        signInController = controller
+        // Ownership transfers to the transient controller. Identity/expiry pins
+        // remain in enrollment; no password is needed for readiness monitoring.
+        assignedLogin = nil
+        controller.onUpdate = { [weak self, weak controller] state in
+            guard let self = self, let controller = controller,
+                  self.signInController === controller, self.browserRun == run else { return }
+            self.signInState = state
+            self.testerIdentityVerified = false
+            if case .webSignedIn(let team) = state { self.authn8Observation = .signedIn(team: team) }
+            else { self.authn8Observation = .unknown; self.extensionSessionVerified = false }
+        }
+        signInState = controller.state
+        controller.tick()
+    }
+
+    func pauseAuthN8SignIn() { signInController?.pause() }
+    func resumeAuthN8SignIn() { signInController?.resume() }
+    func cancelAuthN8SignIn() {
+        browserCredentialGeneration = nil
+        browserCredentialRequest?.cancel()
+        browserCredentialRequest = nil
+        preparingBrowserSignIn = false
+        signInController?.cancel()
+        signInController = nil
+        assignedLogin = nil
+        browserRun = nil
+        authn8Observation = .unknown
+        testerIdentityVerified = false
+        extensionSessionVerified = false
+        signInState = .idle
     }
 
     func openExtensionSetup() {
@@ -791,18 +864,22 @@ struct SetupView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 4) {
+            HStack(spacing: 12) {
                 Image(systemName: "lock.shield")
-                    .font(.system(size: 40))
+                    .font(.system(size: 32))
                     .foregroundStyle(.blue)
-                    .padding(.top, 24)
-                Text("MFA Demo")
-                    .font(.system(size: 28, weight: .bold))
-                Text("Move your authenticators to AuthN8")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("MFA Demo")
+                        .font(.system(size: 24, weight: .bold))
+                    Text("Move your authenticators to AuthN8")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
             }
-            .padding(.bottom, 20)
+            .padding(.horizontal, 24)
+            .padding(.top, 16)
+            .padding(.bottom, 16)
 
             Picker("Tester Chrome profile", selection: $vm.selectedProfileID) {
                 Text("Choose a profile…").tag("")
@@ -819,8 +896,8 @@ struct SetupView: View {
 
             ScrollView {
             VStack(spacing: 2) {
-                Text("Before we begin, verify:")
-                    .font(.system(size: 13, weight: .medium))
+                Text("Setup Checklist")
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
@@ -886,9 +963,21 @@ struct SetupView: View {
                 )
             }
             }
+            .scrollIndicators(.visible)
 
             VStack(spacing: 6) {
                 Text(vm.authn8Status)
+                if vm.preparingBrowserSignIn {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel Sign-in") { vm.cancelAuthN8SignIn() }
+                }
+                if vm.signInState.canPause || vm.signInState.canResume || vm.signInState.isStopped {
+                    HStack {
+                        if vm.signInState.canPause { Button("Pause Sign-in") { vm.pauseAuthN8SignIn() } }
+                        if vm.signInState.canResume { Button("Resume Sign-in") { vm.resumeAuthN8SignIn() } }
+                        Button("Cancel Sign-in") { vm.cancelAuthN8SignIn() }
+                    }
+                }
                 Text(vm.provisioningMessage)
                 if !vm.assignedMemberLabel.isEmpty { Text(vm.assignedMemberLabel) }
                 if vm.provisioningInProgress {
@@ -896,13 +985,15 @@ struct SetupView: View {
                     Button("Cancel Assignment Connection") { vm.cancelProvisioning() }
                 }
                 if vm.canRetryProvisioning { Button("Retry Assignment") { vm.retryAssignedProvisioning() } }
-                Text("Extension sign-in must be checked separately from website sign-in.")
                 if !vm.accessibilityOK || !vm.screenRecordingOK {
                     Text("Already granted access? Quit and reopen MFA Demo if a permission stays red.")
                 }
-                Button("Refresh Checks") { vm.refreshChecks() }
-                Button("Open AuthN8 Incognito") { vm.openDashboard() }
-                    .disabled(vm.selectedProfile == nil || !vm.credentialsProvisioned)
+                HStack {
+                    Button("Refresh Checks") { vm.refreshChecks() }
+                    Button("Open AuthN8 Incognito") { vm.openDashboard() }
+                        .disabled(vm.selectedProfile == nil || !vm.credentialsProvisioned)
+                }
+                .controlSize(.small)
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)

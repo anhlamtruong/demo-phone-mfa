@@ -9,8 +9,9 @@ CloudFormation stack. The native client
 receives assigned links, restores enrollment from Keychain, and requests login
 configuration/OTP. The owner-approved stack is deployed and both HTTP and native
 Swift client checks passed with a disposable public fixture. No real AuthN8
-credential has been provisioned. Automatic browser login and real end-to-end
-verification are not complete yet.
+credential has been provisioned. The native automatic password/OTP controller is
+implemented, but its real Chrome form contract and real end-to-end login have not
+been verified yet. Tester identity and extension readiness remain incomplete.
 
 ## Assignment flow
 
@@ -190,6 +191,38 @@ cache before a new configuration can be accepted. Restoring an assignment pins
 the original member/email/team; transient network errors offer retry without
 asking for AuthN8 credentials. Receiving configuration does not prove browser
 authentication or extension readiness.
+
+## Native sign-in controller
+
+The assigned configuration feeds one transient controller per Chrome run. The
+driver binds the real native Incognito toolbar, run-marked AuthN8 URL and native
+window/selected-tab elements. The omnibox and web-area URL must agree. Credential
+entry and submission require that exact Chrome context to be in front; every
+individual accessibility mutation rechecks its context and cancellation gate.
+It does not use the clipboard, page scripts, a debugging port, browser storage or
+extension-package pages. Only a bound dashboard can be monitored read-only while
+MFA Demo is in front.
+
+The public password form requires the Welcome Back heading, exactly one email
+field, one secure password field and one Sign In button. OTP submission requires
+an observed 2FA Verification form after this controller's primary attempt. Only
+the `/signin` path and unencoded descendants are supported for authentication;
+an actual challenge on a different route must be observed and supported before
+it can run. Settings, profile and enrollment pages cannot receive these actions.
+
+Pause/Resume/Cancel, assignment expiry and profile changes invalidate pending
+actions. Late configuration/OTP responses cannot reopen Chrome or submit a code.
+Each run permits at most one password attempt and one OTP submission, including
+uncertain partial failures; polling and Resume cannot silently retry them. Blank
+pages, rejected credentials/codes, CAPTCHA and unexpected forms stop or pause
+with a specific message. Cancelling does not sign out unrelated sessions or claim
+to erase extension storage. Password cleanup is limited to the secure field
+written by this driver when that exact form is still visible.
+
+The new sign-in tests exercise the controller and public URL policy with synthetic
+drivers. They do **not** prove live AX field compatibility, actual login, profile
+provenance, authenticated email, extension sign-in/import or service acceptance.
+Those remain in the acceptance matrix.
 
 References:
 [AWS Secrets Manager SDK retrieval](https://docs.aws.amazon.com/secretsmanager/latest/userguide/retrieving-secrets-python-sdk.html),
