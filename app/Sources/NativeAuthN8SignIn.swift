@@ -4,13 +4,41 @@ import ApplicationServices
 import CoreGraphics
 
 enum ChromeProcessLocator {
+    private static let lock = NSLock()
+    private static var activated = Set<pid_t>()
+    private static var requested = Set<pid_t>()
+    private static var terminationObserver: NSObjectProtocol?
+    static func accessibilityRoot(pid: pid_t) -> AXUIElement {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 1)
+        var role: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(root, kAXRoleAttribute as CFString, &role)
+        lock.lock(); defer { lock.unlock() }
+        if !requested.contains(pid), AXIsProcessTrusted() {
+            requested.insert(pid)
+            let status = AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            FlowLog.shared.record(.browserDriver, counts: ["process_id": Int(pid), "a11y_activated": status == .success ? 1 : 0])
+            if status == .success {
+                activated.insert(pid)
+                if terminationObserver == nil {
+                    terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+                        lock.lock(); defer { lock.unlock() }
+                        for process in activated {
+                            _ = AXUIElementSetAttributeValue(AXUIElementCreateApplication(process), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+                        }
+                        activated.removeAll()
+                    }
+                }
+            }
+        }
+        return root
+    }
     static func application() -> NSRunningApplication? {
         let candidates = NSWorkspace.shared.runningApplications.filter {
             $0.bundleIdentifier == "com.google.Chrome" && !$0.isTerminated && $0.isFinishedLaunching && $0.activationPolicy == .regular
         }
         func windows(_ app: NSRunningApplication) -> Int {
-            let element = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(element, 0.2)
+            let element = accessibilityRoot(pid: app.processIdentifier)
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value) == .success else { return 0 }
             return (value as? [AXUIElement])?.count ?? 0
@@ -57,8 +85,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
 
     init(pid: pid_t) {
         self.pid = pid
-        application = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(application, 0.3)
+        application = ChromeProcessLocator.accessibilityRoot(pid: pid)
         FlowLog.shared.record(.browserDriver, counts: ["process_id": Int(pid)])
     }
     private func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
@@ -240,8 +267,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     private func bindLaunchWindow(run: AuthN8BrowserRun) -> Bool {
         guard window == nil, AXIsProcessTrusted() else { return false }
         if let current = ChromeProcessLocator.application(), current.processIdentifier != pid {
-            pid = current.processIdentifier; application = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(application, 0.3)
+            pid = current.processIdentifier; application = ChromeProcessLocator.accessibilityRoot(pid: pid)
             FlowLog.shared.record(.browserDriver, run: run.id, counts: ["process_id": Int(pid)])
         }
         let windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []

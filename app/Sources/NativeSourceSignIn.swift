@@ -40,8 +40,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     }
     init(pid: pid_t) {
         self.pid = pid
-        application = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(application, 0.3)
+        application = ChromeProcessLocator.accessibilityRoot(pid: pid)
     }
     private func value(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
         var result: CFTypeRef?
