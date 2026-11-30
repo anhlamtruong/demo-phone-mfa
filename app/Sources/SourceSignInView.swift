@@ -64,12 +64,15 @@ struct SourceSignInView: View {
                     Text("Sign-in is complete. Prepare the authenticator in AuthN8, then confirm the change at the service.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                     Button("Prepare transfer to AuthN8") { vm.prepareAuthenticatorTransfer() }
-                        .disabled(vm.transferBusy || vm.transferState == .paused || vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .readyToConfirm || vm.transferState == .verified)
+                        .disabled(vm.transferBusy || vm.transferState == .paused || vm.transferState == .codeExpired || vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .readyToConfirm || vm.transferState == .verified)
                 }
             }
             if vm.transferState != .idle {
                 Divider()
                 Text(vm.transferMessage).font(.system(size: 12))
+                if vm.transferState == .codeExpired {
+                    Button("Refresh code") { vm.refreshTransferCode() }
+                }
                 if vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .readyToConfirm {
                     HStack {
                         if vm.transferState != .awaitingOriginalWindow { Button("Fill AuthN8 code") { vm.fillTransferCode() } }

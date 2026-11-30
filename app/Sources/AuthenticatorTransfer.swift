@@ -52,7 +52,7 @@ protocol AuthN8ImportDriving: AuthN8SignInDriving {
 
 enum TransferState: Equatable {
     case idle, preparing, readingPhone, capturing, importing, waitingForCode, awaitingConfirmation, awaitingOriginalWindow, readyToConfirm, verified, cancelled
-    case paused, needsTester, needsReconciliation, sourceNotVisible, failed
+    case paused, codeExpired, needsTester, needsReconciliation, sourceNotVisible, failed
     var message: String {
         switch self {
         case .idle: return "Ready to prepare the AuthN8 transfer."
@@ -66,6 +66,7 @@ enum TransferState: Equatable {
         case .readyToConfirm: return "Code detected: the service field contains the fresh AuthN8 code. Confirm in the service now; the app will check the result."
         case .verified: return "The service accepted the AuthN8 authenticator."
         case .paused: return "Transfer paused. Resume continues from the saved import, if one was created."
+        case .codeExpired: return "The AuthN8 code expired before it was entered. Choose Refresh code to get a new one."
         case .cancelled: return "Transfer cancelled. Any completed AuthN8 import is retained."
         case .needsTester: return "Open authenticator setup in the service window. The app will watch for its QR code."
         case .needsReconciliation: return "An earlier import may already exist. Check it in AuthN8 before creating another."
@@ -413,7 +414,7 @@ final class AuthenticatorTransferController {
             self.codeRequest = nil
             guard case .success(let code) = result else { self.update(.failed); return }
             self.codeExpiresAt = code.expiresAt; self.code = code
-            self.worker.async {
+            self.worker.async { [self] in
                 guard self.allowed, self.codeGeneration == generation else { return }
                 let focused = self.source.focus(run: self.sourceRun, allowed: { self.allowed })
                 self.confirmationIsBound = focused && TransferConfirmationBinding.matches(
@@ -422,13 +423,21 @@ final class AuthenticatorTransferController {
                     self.update(.awaitingConfirmation)
                     self.watchConfirmation(code: code, generation: generation)
                 } else { self.update(.awaitingOriginalWindow) }
+                self.worker.asyncAfter(deadline: .now() + max(0, code.expiresAt.timeIntervalSinceNow)) { [weak self] in
+                    guard let self = self, self.allowed, self.codeGeneration == generation,
+                          self.receipt?.stage == "imported", self.codeObservedAt == nil else { return }
+                    DispatchQueue.main.async { self.code = nil }
+                    self.update(.codeExpired)
+                }
             }
         }
     }
     func refreshCode() { worker.async { [weak self] in self?.freshCode() } }
     func fillCode() {
         worker.async { [weak self] in
-            guard let self = self, self.allowed, self.confirmationIsBound, let code = self.code, code.expiresAt > Date(),
+            guard let self = self, self.allowed, self.confirmationIsBound, let code = self.code else { return }
+            guard code.expiresAt > Date() else { self.update(.codeExpired); return }
+            guard
                   self.state == .awaitingConfirmation || self.state == .readyToConfirm,
                   self.source.focus(run: self.sourceRun, allowed: { self.allowed }),
                   self.source.fillConfirmationCode(code.value, run: self.sourceRun, allowed: { self.allowed && code.expiresAt > Date() }),
