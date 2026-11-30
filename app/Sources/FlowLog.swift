@@ -4,6 +4,7 @@ import Foundation
 enum FlowEvent: String {
     case sourceStart, sourceState, browserObservation, browserSubmit, browserNavigate
     case sourceLoginsLoaded, sourceLoginsRejected, bridgeStart, bridgeExit
+    case brokerRequest, brokerResponse
 }
 
 final class FlowLog {
@@ -28,9 +29,9 @@ final class FlowLog {
             "checkingIdentity", "readyForMFA", "cancelled", "notVisible", "contextChanged", "humanCheck", "unsupportedStep",
             "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused",
             "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed",
-            "read-source-code", "check-phone", "discover-sources", "inventory-duo"])
+            "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation"])
         if let reason = reason, reasons.contains(reason) { item["reason"] = reason }
-        let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes"]
+        let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes", "status", "duration_ms", "network_error"]
         item["counts"] = counts.filter { allowedCounts.contains($0.key) }
         guard var data = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys]) else { return }
         data.append(10)

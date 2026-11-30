@@ -16,6 +16,10 @@ struct SourceSignInView: View {
             Text("The app uses your supplied login, reads a phone code only when requested, and verifies the signed-in account before opening security settings.")
                 .foregroundStyle(.secondary)
             Button("Use supplied service logins") { vm.loadSourceLogins() }
+                .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
+            if vm.restoringSavedAssignment || vm.provisioningInProgress {
+                Text("Restoring your saved AuthN8 assignment…").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             Text(vm.sourceLoginMessage).font(.system(size: 12)).foregroundStyle(.secondary)
             ForEach(SourceService.allCases) { item in
                 HStack {
@@ -26,7 +30,7 @@ struct SourceSignInView: View {
                     }
                     Spacer()
                     Button("Start \(item.name)") { vm.beginSourceSignIn(item) }
-                        .disabled(vm.sourceLogins[item] == nil)
+                        .disabled(vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
                 }.padding(10).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
             }
             DisclosureGroup("Enter a service login") {
@@ -39,7 +43,7 @@ struct SourceSignInView: View {
                     vm.setSourceLogin(entry.service, username: entry.username, password: entry.password)
                     entry.username = ""; entry.password = ""
                 }.disabled(entry.username.isEmpty || entry.password.isEmpty)
-            }
+            }.disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
             if let active = vm.activeSourceService {
                 Divider()
                 Text(active.name + ": " + vm.sourceLoginState.message).fontWeight(.medium)

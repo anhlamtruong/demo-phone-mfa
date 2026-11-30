@@ -60,7 +60,7 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
         guard service.permits(a), service.permits(b), let left = URLComponents(url: a, resolvingAgainstBaseURL: false),
               let right = URLComponents(url: b, resolvingAgainstBaseURL: false) else { return false }
         return left.host == right.host && (left.path.isEmpty ? "/" : left.path) == (right.path.isEmpty ? "/" : right.path)
-            && left.queryItems == right.queryItems && left.fragment == right.fragment
+            && left.queryItems == right.queryItems
     }
     private func descendants(_ root: AXUIElement, web: Bool) -> [AXUIElement] {
         var nodes = [root], index = 0
@@ -110,7 +110,10 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
             return Page(state: .waiting)
         }
         if boundWindow == nil {
-            guard pageURL.fragment == run.marker else { diagnostic = "marker"; return Page(state: .waiting) }
+            // Facebook's accessibility URL omits the fragment. Bind using the
+            // actual address bar marker and matching document origin/path.
+            guard addressURL.fragment == run.marker,
+                  pageURL.fragment == nil || pageURL.fragment == run.marker else { diagnostic = "marker"; return Page(state: .waiting) }
             boundWindow = window; boundTab = selected
         }
         let content = descendants(webAreas[0], web: true)
@@ -242,10 +245,18 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
     }
     func navigate(to destination: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id)
-        guard run.service.permits(destination), allowed(), boundFront(), let window = boundWindow else { return false }
+        guard run.service.permits(destination), allowed(), boundFront(), let window = boundWindow else {
+            FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id, reason: "notVisible")
+            return false
+        }
         let fields = descendants(window, web: false).filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
-        guard fields.count == 1, type(destination.absoluteString, into: fields[0], allowed: { allowed() && self.boundFront() }) else { return false }
-        return allowed() && boundFront() && press(36)
+        guard fields.count == 1, type(destination.absoluteString, into: fields[0], allowed: { allowed() && self.boundFront() }) else {
+            FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id, reason: "address", counts: ["fields": fields.count])
+            return false
+        }
+        let result = allowed() && boundFront() && press(36)
+        FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id, reason: result ? "success" : "failed")
+        return result
     }
     func clearTransientPassword(run: SourceBrowserRun) {
         guard boundFront(), let window = boundWindow, let field = passwordField,

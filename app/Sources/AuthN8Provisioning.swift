@@ -245,7 +245,13 @@ final class AuthN8ProvisioningClient: AuthN8Provisioning, AuthN8DestinationObser
         request.setValue(invitation.runID.uuidString.lowercased(), forHTTPHeaderField: "X-Onboarding-Run")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let requestStarted = Date()
+        FlowLog.shared.record(.brokerRequest, run: invitation.runID, reason: path)
         let task = session.dataTask(with: request) { data, response, error in
+            FlowLog.shared.record(.brokerResponse, run: invitation.runID, reason: path, counts: [
+                "status": (response as? HTTPURLResponse)?.statusCode ?? 0,
+                "duration_ms": Int(Date().timeIntervalSince(requestStarted) * 1000),
+                "network_error": error == nil ? 0 : 1])
             guard error == nil, let response = response as? HTTPURLResponse else { completion(.failure(.unavailable)); return }
             if response.statusCode == 401 || response.statusCode == 403 { completion(.failure(.unauthorized)); return }
             if response.statusCode == 429 { completion(.failure(.rateLimited)); return }

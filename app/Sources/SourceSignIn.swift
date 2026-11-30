@@ -222,6 +222,7 @@ final class SourceSignInController {
     }
     func cancel() {
         gate.set(false); generation = UUID(); phoneRequest?.cancel(); phoneRequest = nil; credentials = nil
+        if state == .readyForMFA { return }
         update(.cancelled); worker.async { [driver, run] in driver.clearTransientPassword(run: run) }
     }
     func tick() {
@@ -237,7 +238,7 @@ final class SourceSignInController {
             }
         }
     }
-    private func action(expected: SourceSignInPage? = nil, restoreFocus: Bool = false, _ work: @escaping (SourceSignInDriving, SourceBrowserRun, @escaping () -> Bool) -> Bool) {
+    private func action(expected: SourceSignInPage? = nil, restoreFocus: Bool = true, _ work: @escaping (SourceSignInDriving, SourceBrowserRun, @escaping () -> Bool) -> Bool) {
         let stamp = generation
         inFlight = true
         worker.async { [weak self, driver, run, gate, expectedIdentity] in
