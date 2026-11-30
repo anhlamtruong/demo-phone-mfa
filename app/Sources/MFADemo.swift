@@ -166,6 +166,7 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var credentialsProvisioned = false
     @Published private(set) var assignedMemberLabel = ""
     @Published private(set) var provisioningInProgress = false
+    @Published private(set) var restoringSavedAssignment = false
     @Published private(set) var canRetryProvisioning = false
     @Published private(set) var provisioningMessage = "AuthN8 sign-in will be provisioned by your assigned onboarding link."
     private let provisioningClient: AuthN8Provisioning?
@@ -187,6 +188,8 @@ class DemoViewModel: ObservableObject {
     private var browserCredentialRequest: ProvisioningRequest?
     @Published private(set) var preparingBrowserSignIn = false
     private var triedRestoringEnrollment = false
+    private var restoreGeneration: UUID?
+    private static let restoreWorker = DispatchQueue(label: "com.demo.mfa.restore-assignment")
     private var pendingAssignment: (OnboardingInvitation, StoredEnrollment?)?
     private var assignedLinkPromptOpen = false
     private var sourceRequest: PhoneOperationRequest?
@@ -319,15 +322,31 @@ class DemoViewModel: ObservableObject {
             provisioningMessage = "The onboarding service is not configured in this build."
             return
         }
-        do {
-            if let stored = try enrollmentStore.load(issuer: client.issuer) {
-                try stored.validate(now: clock())
-                beginProvisioning(invitation: stored.invitation, pinned: stored)
+        let generation = UUID()
+        restoreGeneration = generation
+        restoringSavedAssignment = true
+        provisioningMessage = "Reading the saved assignment. Complete any macOS Keychain prompt on this Mac."
+        // Keychain can wait for OS authentication. Keep the checklist and its
+        // monitoring controls responsive while the system owns that prompt.
+        Self.restoreWorker.async { [weak self, enrollmentStore] in
+            let result = Result { try enrollmentStore.load(issuer: client.issuer) }
+            DispatchQueue.main.async {
+                guard let self = self, self.restoreGeneration == generation else { return }
+                self.restoreGeneration = nil
+                self.restoringSavedAssignment = false
+                do {
+                    if let stored = try result.get() {
+                        try stored.validate(now: self.clock())
+                        self.beginProvisioning(invitation: stored.invitation, pinned: stored)
+                    } else {
+                        self.provisioningMessage = "Open your assigned onboarding link to receive this tester's AuthN8 sign-in."
+                    }
+                } catch ProvisioningClientError.assignmentExpired {
+                    self.provisioningMessage = "This test assignment has expired. Open a renewed onboarding link."
+                } catch {
+                    self.provisioningMessage = "The saved assignment could not be read. Open your assigned onboarding link."
+                }
             }
-        } catch ProvisioningClientError.assignmentExpired {
-            provisioningMessage = "This test assignment has expired. Open a renewed onboarding link."
-        } catch {
-            provisioningMessage = "The saved assignment could not be read. Open your assigned onboarding link."
         }
     }
 
@@ -339,6 +358,8 @@ class DemoViewModel: ObservableObject {
                 return
             }
             triedRestoringEnrollment = true
+            restoreGeneration = nil
+            restoringSavedAssignment = false
             guard let client = provisioningClient else {
                 provisioningMessage = "The onboarding service is not configured in this build."
                 return
@@ -468,6 +489,8 @@ class DemoViewModel: ObservableObject {
     }
 
     func cancelProvisioning() {
+        restoreGeneration = nil
+        restoringSavedAssignment = false
         cancelAuthN8SignIn()
         provisioningGeneration = nil
         provisioningRequest?.cancel()
@@ -1173,6 +1196,7 @@ struct SetupView: View {
                     }
                 }
                 Text(vm.provisioningMessage)
+                if vm.restoringSavedAssignment { ProgressView().controlSize(.small) }
                 if !vm.assignedMemberLabel.isEmpty { Text(vm.assignedMemberLabel) }
                 if vm.provisioningInProgress {
                     ProgressView().controlSize(.small)

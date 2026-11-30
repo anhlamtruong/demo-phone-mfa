@@ -19,6 +19,11 @@ private func login(run: UUID = runOne, tester: UUID = testerOne) -> ProvisionedA
 private func invite(_ run: UUID = runOne) -> OnboardingInvitation { OnboardingInvitation(runID: run, token: publicToken) }
 private func link(_ run: UUID = runOne) -> URL { URL(string: "mfademo://enroll/" + run.uuidString.lowercased() + "#" + publicToken)! }
 private func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+private func eventually(_ condition: () -> Bool) {
+    let limit = Date().addingTimeInterval(4)
+    while !condition() && Date() < limit { pump() }
+    precondition(condition(), "Asynchronous assignment operation did not complete")
+}
 private func rejects(_ operation: () throws -> Void) {
     do { try operation(); preconditionFailure("Invalid provisioning input accepted") } catch {}
 }
@@ -50,6 +55,20 @@ final class FixtureEnrollmentStore: EnrollmentPersistence {
         if failRemove { throw ProvisioningClientError.keychainUnavailable }
         items[issuer] = nil
     }
+}
+final class DelayedEnrollmentStore: EnrollmentPersistence {
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let finished = DispatchSemaphore(value: 0)
+    func load(issuer: String) throws -> StoredEnrollment? {
+        precondition(!Thread.isMainThread, "Keychain wait must not block the UI")
+        started.signal()
+        _ = release.wait(timeout: .now() + 4)
+        defer { finished.signal() }
+        return StoredEnrollment(invitation: invite(), login: login())
+    }
+    func save(_ enrollment: StoredEnrollment, issuer: String) throws {}
+    func remove(issuer: String) throws {}
 }
 final class FixtureProvisioningRequest: ProvisioningRequest {
     var cancelled = false
@@ -101,6 +120,7 @@ struct AuthN8ProvisioningTests {
         try lifecycleTests()
         browserCredentialCancellationTests()
         profileAccessEvidenceTests()
+        nonBlockingRestoreTests()
         print("PASS: enrollment links, issuer/run/member pins, cookie-free broker transport, persistence and stale/cancelled response guards")
     }
     static func profileAccessEvidenceTests() {
@@ -267,6 +287,7 @@ struct AuthN8ProvisioningTests {
         store.items[client.issuer] = cached
         let vm = DemoViewModel(provisioningClient: client, enrollmentStore: store, clock: { now })
         vm.restoreAssignedProvisioning()
+        eventually { !vm.restoringSavedAssignment }
         precondition(client.logins.count == 1 && client.logins[0].1?.testerID == testerOne)
         vm.restoreAssignedProvisioning()
         precondition(client.logins.count == 1, "View appearances must not repeatedly fetch the assignment")
@@ -315,6 +336,7 @@ struct AuthN8ProvisioningTests {
         let expiredClient = FixtureProvisioning()
         let expired = DemoViewModel(provisioningClient: expiredClient, enrollmentStore: retryStore, clock: { testClock })
         expired.restoreAssignedProvisioning()
+        eventually { !expired.restoringSavedAssignment }
         precondition(expiredClient.logins.isEmpty && expired.provisioningMessage.contains("expired"))
 
         let lockedStore = FixtureEnrollmentStore()
@@ -326,5 +348,19 @@ struct AuthN8ProvisioningTests {
         locked.restoreAssignedProvisioning()
         precondition(lockedClient.logins.isEmpty && !locked.credentialsProvisioned,
                      "An inaccessible prior assignment must not silently restore during a tester switch")
+    }
+    static func nonBlockingRestoreTests() {
+        let client = FixtureProvisioning(), store = DelayedEnrollmentStore()
+        let vm = DemoViewModel(provisioningClient: client, enrollmentStore: store, clock: { now })
+        vm.restoreAssignedProvisioning()
+        precondition(vm.restoringSavedAssignment)
+        precondition(store.started.wait(timeout: .now() + 1) == .success)
+        // The main thread is still available to cancel and render the checklist.
+        vm.cancelProvisioning()
+        store.release.signal()
+        precondition(store.finished.wait(timeout: .now() + 1) == .success)
+        pump()
+        precondition(client.logins.isEmpty && !vm.restoringSavedAssignment && !vm.credentialsProvisioned,
+                     "A late Keychain response must not revive a cancelled assignment")
     }
 }
