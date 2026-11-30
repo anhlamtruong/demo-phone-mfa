@@ -590,7 +590,7 @@ def credential_matches_account(account_name: str, email: str) -> bool:
 # Orchestration
 # ---------------------------------------------------------------------------
 
-def extract_secrets(accounts: list[str], vault_path=None) -> dict:
+def extract_secrets(accounts: list[str], vault_path=None, show_qr: bool = True) -> dict:
     """Extract TOTP secrets from each service and store in AuthN8."""
     base_url = validate_model_url(get_env("AI_BASE_URL"))
     from authn8 import Vault, totp as generate_totp
@@ -668,6 +668,29 @@ def extract_secrets(accounts: list[str], vault_path=None) -> dict:
                     log(f"  ✅ Secret extracted and stored!")
                     log(f"  🔢 Current code: ***{code[-2:]} (generated locally)")
                     results[account] = {"status": "extracted"}
+
+                    if show_qr:
+                        issuer = account.split(" :: ")[0].strip() if " :: " in account else account.strip()
+                        account_email = account.split(" :: ")[1].strip() if " :: " in account else email
+                        try:
+                            from qr_bridge import show_qr_in_browser, verify_authn8_import
+                            show_qr_in_browser(page, issuer, account_email, secret)
+                            log(f"  📱 QR code displayed — scan with AuthN8 Extension or mobile app")
+
+                            authn8_api_key = os.environ.get("AUTHN8_API_KEY")
+                            if authn8_api_key:
+                                if verify_authn8_import(authn8_api_key, account, timeout=120):
+                                    log(f"  ✅ Confirmed in AuthN8 dashboard!")
+                                    results[account] = {"status": "extracted", "authn8_imported": True}
+                                else:
+                                    log(f"  ⚠️  Not yet confirmed in AuthN8 — QR still visible for manual scan")
+                                    results[account] = {"status": "extracted", "authn8_imported": False}
+                            else:
+                                log(f"  ℹ️  Set AUTHN8_API_KEY to auto-verify AuthN8 import")
+                        except ImportError:
+                            log(f"  ℹ️  qr_bridge not available — skip QR display")
+                        except Exception as qr_err:
+                            log(f"  ⚠️  QR display error: {qr_err}")
                 else:
                     log(f"  ❌ Could not extract secret")
                     log(f"  💡 TIP: Add manually: python authn8.py add --name '{account}' --secret <KEY>")
@@ -701,6 +724,7 @@ def main():
     parser.add_argument("--accounts", help="Comma-separated account names")
     parser.add_argument("--all", action="store_true", help="Extract for all accounts in AuthN8 vault")
     parser.add_argument("--vault", type=Path, help="Alternate vault file")
+    parser.add_argument("--no-qr", action="store_true", help="Skip QR code display for AuthN8 import")
     args = parser.parse_args()
 
     load_dotenv(Path(__file__).with_name(".env"), override=True)
@@ -719,7 +743,7 @@ def main():
         sys.exit(1)
 
     try:
-        results = extract_secrets(accounts, args.vault)
+        results = extract_secrets(accounts, args.vault, show_qr=not args.no_qr)
     except ValueError as exc:
         log(f"❌ {exc}")
         sys.exit(1)

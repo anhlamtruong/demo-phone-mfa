@@ -1,5 +1,8 @@
 import SwiftUI
 import Foundation
+import ApplicationServices
+import CoreGraphics
+import AppKit
 
 @main
 struct MFADemoApp: App {
@@ -11,142 +14,195 @@ struct MFADemoApp: App {
     }
 }
 
-enum DemoState: String {
-    case ready = "Sẵn sàng"
-    case running = "Đang chạy…"
-    case done = "Xong ✅"
-    case error = "Lỗi ❌"
+// MARK: - Data Models
+
+enum AppScreen {
+    case setup
+    case migrating
+    case complete
 }
 
+enum AccountStatus {
+    case pending
+    case running
+    case done
+    case failed(String)
+
+    var isRunning: Bool {
+        if case .running = self { return true }
+        return false
+    }
+
+    var isDone: Bool {
+        if case .done = self { return true }
+        return false
+    }
+
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    var iconName: String {
+        switch self {
+        case .pending: return "circle"
+        case .running: return "circle.dotted"
+        case .done: return "checkmark.circle.fill"
+        case .failed: return "xmark.circle.fill"
+        }
+    }
+
+    var iconColor: Color {
+        switch self {
+        case .pending: return .secondary
+        case .running: return .orange
+        case .done: return .green
+        case .failed: return .red
+        }
+    }
+}
+
+struct MigrationAccount: Identifiable {
+    let id = UUID()
+    let name: String
+    var displayName: String {
+        if let range = name.range(of: " :: ") {
+            return String(name[name.startIndex..<range.lowerBound])
+        }
+        return name
+    }
+    var status: AccountStatus = .pending
+}
+
+// MARK: - Permission Checks
+
+struct PermissionChecker {
+    static func isAccessibilityGranted() -> Bool {
+        AXIsProcessTrusted()
+    }
+
+    static func isScreenRecordingGranted() -> Bool {
+        let id = CGMainDisplayID()
+        guard let image = CGWindowListCreateImage(
+            CGRect(x: 0, y: 0, width: 1, height: 1),
+            .optionOnScreenOnly, kCGNullWindowID, .bestResolution
+        ) else { return false }
+        return image.width > 0
+    }
+
+    static func isIPhoneMirroringRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.apple.ScreenContinuity" ||
+            $0.localizedName == "iPhone Mirroring"
+        }
+    }
+
+    static func isChromeRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.google.Chrome"
+        }
+    }
+
+    static func openAccessibilitySettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+
+    static func openScreenRecordingSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    }
+
+    static func openChrome() {
+        NSWorkspace.shared.open(URL(string: "https://authn8.com")!)
+    }
+}
+
+// MARK: - ViewModel
+
 class DemoViewModel: ObservableObject {
-    @Published var logLines: [String] = []
-    @Published var state: DemoState = .ready
-    @Published var auth8Url = ""
-    @Published var migrateAccounts = ""
-    @Published var showMigrate = false
+    @Published var screen: AppScreen = .setup
+    @Published var accounts: [MigrationAccount] = []
+    @Published var currentStep: String = "Preparing..."
+    @Published var accessibilityOK = false
+    @Published var screenRecordingOK = false
+    @Published var iphoneConnected = false
+    @Published var chromeRunning = false
+    @Published var extensionInstalled = false
+    @Published var authn8LoggedIn = false
 
     private var process: Process?
+    private var checkTimer: Timer?
 
-    var isRunning: Bool { state == .running }
+    var allChecksPass: Bool {
+        accessibilityOK && screenRecordingOK && iphoneConnected &&
+        chromeRunning && extensionInstalled && authn8LoggedIn
+    }
 
-    func run(scenario: String) {
-        guard !isRunning else { return }
-        state = .running
-        logLines = []
-        addLog("Bắt đầu demo \(scenario)…")
+    var successCount: Int {
+        accounts.filter { $0.status.isDone }.count
+    }
 
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let base = appSupport.appendingPathComponent("MFADemo")
-        let venvPython = base.appendingPathComponent("venv/bin/python").path
-        let script = base.appendingPathComponent("demo.py").path
-        let envFile = base.appendingPathComponent(".env").path
+    var failCount: Int {
+        accounts.filter { $0.status.isFailed }.count
+    }
 
-        guard FileManager.default.fileExists(atPath: venvPython) else {
-            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
-            state = .error
-            return
-        }
-        guard FileManager.default.fileExists(atPath: script) else {
-            addLog("❌ Không tìm thấy demo.py.")
-            state = .error
-            return
-        }
+    var isRunning: Bool {
+        screen == .migrating
+    }
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runProcess(python: venvPython, script: script, args: ["--scenario", scenario], envFile: envFile)
+    init() {
+        refreshChecks()
+    }
+
+    func refreshChecks() {
+        accessibilityOK = PermissionChecker.isAccessibilityGranted()
+        screenRecordingOK = PermissionChecker.isScreenRecordingGranted()
+        iphoneConnected = PermissionChecker.isIPhoneMirroringRunning()
+        chromeRunning = PermissionChecker.isChromeRunning()
+    }
+
+    func startPollingChecks() {
+        checkTimer?.invalidate()
+        checkTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshChecks() }
         }
     }
 
-    func migrate(auth8Url: String, accounts: String) {
-        guard !isRunning else { return }
-        state = .running
-        logLines = []
-        addLog("Bắt đầu migration → Auth8…")
-
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let base = appSupport.appendingPathComponent("MFADemo")
-        let venvPython = base.appendingPathComponent("venv/bin/python").path
-        let script = base.appendingPathComponent("migrate.py").path
-        let envFile = base.appendingPathComponent(".env").path
-
-        guard FileManager.default.fileExists(atPath: venvPython) else {
-            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
-            state = .error
-            return
-        }
-        guard FileManager.default.fileExists(atPath: script) else {
-            addLog("❌ Không tìm thấy migrate.py.")
-            state = .error
-            return
-        }
-
-        var args = ["--auth8-url", auth8Url]
-        if !accounts.isEmpty {
-            args += ["--accounts", accounts]
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runProcess(python: venvPython, script: script, args: args, envFile: envFile)
-        }
+    func stopPollingChecks() {
+        checkTimer?.invalidate()
+        checkTimer = nil
     }
 
-    func listDuoAccounts() {
-        guard !isRunning else { return }
-        state = .running
-        logLines = []
-        addLog("📱 Đang quét Duo Mobile…")
-
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let base = appSupport.appendingPathComponent("MFADemo")
-        let venvPython = base.appendingPathComponent("venv/bin/python").path
-        let script = base.appendingPathComponent("migrate.py").path
-        let envFile = base.appendingPathComponent(".env").path
-
-        guard FileManager.default.fileExists(atPath: venvPython) else {
-            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
-            state = .error
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runProcess(python: venvPython, script: script, args: ["--list-only"], envFile: envFile)
-        }
+    func startMigration() {
+        accounts = [
+            MigrationAccount(name: "Facebook"),
+            MigrationAccount(name: "Google"),
+        ]
+        screen = .migrating
+        currentStep = "Starting extraction..."
+        stopPollingChecks()
+        runExtraction()
     }
 
-    func migrateToAuthN8(accounts: String) {
-        guard !isRunning else { return }
-        state = .running
-        logLines = []
-        addLog("📱 Scan Duo → AuthN8 vault…")
-
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let base = appSupport.appendingPathComponent("MFADemo")
-        let venvPython = base.appendingPathComponent("venv/bin/python").path
-        let script = base.appendingPathComponent("migrate.py").path
-        let envFile = base.appendingPathComponent(".env").path
-
-        guard FileManager.default.fileExists(atPath: venvPython) else {
-            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
-            state = .error
-            return
-        }
-
-        var args = ["--to-authn8"]
-        if !accounts.isEmpty {
-            args += ["--accounts", accounts]
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runProcess(python: venvPython, script: script, args: args, envFile: envFile)
-        }
+    func cancelMigration() {
+        process?.terminate()
+        process = nil
+        screen = .setup
+        currentStep = ""
+        startPollingChecks()
     }
 
-    func extractSecrets(accounts: String) {
-        guard !isRunning else { return }
-        state = .running
-        logLines = []
-        addLog("🔑 Extract TOTP secrets → AuthN8…")
+    func reset() {
+        accounts = []
+        currentStep = ""
+        screen = .setup
+        startPollingChecks()
+    }
 
+    func openDashboard() {
+        NSWorkspace.shared.open(URL(string: "https://authn8.com/dashboard")!)
+    }
+
+    private func runExtraction() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let base = appSupport.appendingPathComponent("MFADemo")
         let venvPython = base.appendingPathComponent("venv/bin/python").path
@@ -154,45 +210,48 @@ class DemoViewModel: ObservableObject {
         let envFile = base.appendingPathComponent(".env").path
 
         guard FileManager.default.fileExists(atPath: venvPython) else {
-            addLog("❌ Không tìm thấy venv. Chạy install.sh trước.")
-            state = .error
+            DispatchQueue.main.async {
+                self.currentStep = "Error: Python venv not found. Run install.sh first."
+                self.screen = .complete
+            }
+            return
+        }
+        guard FileManager.default.fileExists(atPath: script) else {
+            DispatchQueue.main.async {
+                self.currentStep = "Error: extract_secrets.py not found."
+                self.screen = .complete
+            }
             return
         }
 
-        var args: [String] = []
-        if accounts.isEmpty {
-            args = ["--all"]
-        } else {
-            args = ["--accounts", accounts]
-        }
-
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runProcess(python: venvPython, script: script, args: args, envFile: envFile)
+            self?.executeProcess(python: venvPython, script: script, envFile: envFile)
         }
     }
 
-    private func runProcess(python: String, script: String, args: [String], envFile: String) {
+    private func executeProcess(python: String, script: String, envFile: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: python)
-        proc.arguments = [script] + args
+        proc.arguments = [script, "--accounts", accounts.map(\.name).joined(separator: ",")]
 
         var env = ProcessInfo.processInfo.environment
-        if FileManager.default.fileExists(atPath: envFile) {
-            if let contents = try? String(contentsOfFile: envFile, encoding: .utf8) {
-                for line in contents.split(separator: "\n") {
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-                    if let eq = trimmed.firstIndex(of: "=") {
-                        let key = String(trimmed[trimmed.startIndex..<eq])
-                        var val = String(trimmed[trimmed.index(after: eq)...])
-                        if val.hasPrefix("\"") && val.hasSuffix("\"") && val.count >= 2 {
-                            val = String(val.dropFirst().dropLast())
-                        }
-                        env[key] = val
+        if FileManager.default.fileExists(atPath: envFile),
+           let contents = try? String(contentsOfFile: envFile, encoding: .utf8) {
+            for line in contents.split(separator: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                if let eq = trimmed.firstIndex(of: "=") {
+                    let key = String(trimmed[trimmed.startIndex..<eq])
+                    var val = String(trimmed[trimmed.index(after: eq)...])
+                    if val.hasPrefix("\"") && val.hasSuffix("\"") && val.count >= 2 {
+                        val = String(val.dropFirst().dropLast())
                     }
+                    env[key] = val
                 }
             }
         }
+        env["DO_NOT_TRACK"] = "1"
+        env["HOMEBREW_NO_ANALYTICS"] = "1"
         proc.environment = env
 
         let pipe = Pipe()
@@ -204,11 +263,10 @@ class DemoViewModel: ObservableObject {
             let data = fh.availableData
             if data.isEmpty { return }
             if let text = String(data: data, encoding: .utf8) {
-                let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-                for line in lines {
+                for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                     let s = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !s.isEmpty {
-                        DispatchQueue.main.async { self?.addLog(s) }
+                        DispatchQueue.main.async { self?.parseLine(s) }
                     }
                 }
             }
@@ -220,8 +278,8 @@ class DemoViewModel: ObservableObject {
             proc.waitUntilExit()
         } catch {
             DispatchQueue.main.async { [weak self] in
-                self?.addLog("❌ Lỗi khởi chạy: \(error.localizedDescription)")
-                self?.state = .error
+                self?.currentStep = "Failed to start backend"
+                self?.screen = .complete
             }
             return
         }
@@ -229,129 +287,366 @@ class DemoViewModel: ObservableObject {
         handle.readabilityHandler = nil
 
         DispatchQueue.main.async { [weak self] in
-            if proc.terminationStatus == 0 {
-                self?.state = .done
-            } else {
-                self?.addLog("❌ Backend thoát với mã \(proc.terminationStatus)")
-                self?.state = .error
+            guard let self = self else { return }
+            for i in self.accounts.indices {
+                if self.accounts[i].status.isRunning {
+                    self.accounts[i].status = proc.terminationStatus == 0 ? .done : .failed("Process ended")
+                }
             }
+            self.screen = .complete
         }
     }
 
-    private func addLog(_ line: String) {
-        DispatchQueue.main.async {
-            self.logLines.append(line)
+    private func parseLine(_ line: String) {
+        // Match lines like "[1/2] 🔑 Facebook"
+        if let range = line.range(of: #"\[(\d+)/(\d+)\]\s+.+\s+(.+)"#, options: .regularExpression) {
+            let matched = String(line[range])
+            let components = matched.components(separatedBy: "] ")
+            let name: String
+            if components.count >= 2 {
+                // Strip leading emoji/whitespace from the account name part
+                var raw = components.dropFirst().joined(separator: "] ")
+                // Remove leading emoji characters and spaces
+                while let first = raw.unicodeScalars.first,
+                      !first.properties.isAlphabetic && first != "_" {
+                    raw = String(raw.dropFirst())
+                }
+                name = raw.trimmingCharacters(in: .whitespaces)
+            } else {
+                return
+            }
+            for i in accounts.indices {
+                if accounts[i].status.isRunning && accounts[i].name != name {
+                    accounts[i].status = .done
+                }
+            }
+            if let idx = accounts.firstIndex(where: { $0.name.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.name) }) {
+                accounts[idx].status = .running
+                currentStep = "Processing \(accounts[idx].displayName)..."
+            }
+            return
+        }
+
+        if line.contains("Secret extracted") || line.contains("secret extracted") {
+            if let idx = accounts.firstIndex(where: { $0.status.isRunning }) {
+                accounts[idx].status = .done
+                currentStep = "\(accounts[idx].displayName) complete"
+            }
+            return
+        }
+
+        if line.contains("QR code displayed") {
+            currentStep = "QR code ready for AuthN8 scan..."
+            return
+        }
+
+        if line.contains("Confirmed in AuthN8") {
+            currentStep = "Verified in AuthN8 dashboard"
+            return
+        }
+
+        if line.contains("Could not extract") || line.contains("Error:") {
+            if let idx = accounts.firstIndex(where: { $0.status.isRunning }) {
+                accounts[idx].status = .failed("Extraction failed")
+                currentStep = "\(accounts[idx].displayName) failed"
+            }
+            return
+        }
+
+        if line.contains("Navigating") || line.contains("navigate") {
+            currentStep = "Navigating to 2FA settings..."
+        } else if line.contains("Verifying") || line.contains("verification") {
+            currentStep = "Verifying secret..."
+        } else if line.contains("login") || line.contains("Login") || line.contains("Log in") {
+            currentStep = "Logging in..."
+        } else if line.contains("Duo") || line.contains("duo") {
+            currentStep = "Reading code from Duo..."
         }
     }
 }
+
+// MARK: - Views
 
 struct ContentView: View {
     @StateObject private var vm = DemoViewModel()
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text("Demo MFA — AI + iPhone")
+        Group {
+            switch vm.screen {
+            case .setup:
+                SetupView(vm: vm)
+            case .migrating:
+                MigrationView(vm: vm)
+            case .complete:
+                CompleteView(vm: vm)
+            }
+        }
+        .frame(width: 500, height: 600)
+        .onAppear { vm.startPollingChecks() }
+        .onDisappear { vm.stopPollingChecks() }
+    }
+}
+
+struct SetupView: View {
+    @ObservedObject var vm: DemoViewModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 4) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.blue)
+                    .padding(.top, 24)
+                Text("MFA Demo")
+                    .font(.system(size: 28, weight: .bold))
+                Text("Migrate Duo to AuthN8")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.bottom, 20)
+
+            VStack(spacing: 2) {
+                Text("Before we begin, verify:")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+
+                ChecklistRow(
+                    title: "Accessibility Permission",
+                    isChecked: vm.accessibilityOK,
+                    autoDetected: true,
+                    actionLabel: "Grant Access",
+                    action: PermissionChecker.openAccessibilitySettings
+                )
+                ChecklistRow(
+                    title: "Screen Recording Permission",
+                    isChecked: vm.screenRecordingOK,
+                    autoDetected: true,
+                    actionLabel: "Grant Access",
+                    action: PermissionChecker.openScreenRecordingSettings
+                )
+                ChecklistRow(
+                    title: "iPhone Connected (Mirroring)",
+                    isChecked: vm.iphoneConnected,
+                    autoDetected: true,
+                    actionLabel: "Check",
+                    action: { vm.refreshChecks() }
+                )
+                ChecklistRow(
+                    title: "Chrome Open",
+                    isChecked: vm.chromeRunning,
+                    autoDetected: true,
+                    actionLabel: "Open Chrome",
+                    action: PermissionChecker.openChrome
+                )
+                ChecklistRow(
+                    title: "AuthN8 Extension Installed",
+                    isChecked: vm.extensionInstalled,
+                    autoDetected: false,
+                    manualToggle: $vm.extensionInstalled
+                )
+                ChecklistRow(
+                    title: "Logged into authn8.com",
+                    isChecked: vm.authn8LoggedIn,
+                    autoDetected: false,
+                    manualToggle: $vm.authn8LoggedIn
+                )
+            }
+
+            Spacer()
+
+            Button(action: { vm.startMigration() }) {
+                HStack {
+                    Text("Start Migration")
+                        .fontWeight(.semibold)
+                    Image(systemName: "arrow.right")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!vm.allChecksPass)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 24)
+        }
+    }
+}
+
+struct ChecklistRow: View {
+    let title: String
+    let isChecked: Bool
+    var autoDetected: Bool = true
+    var actionLabel: String = ""
+    var action: (() -> Void)? = nil
+    var manualToggle: Binding<Bool>? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: isChecked ? "checkmark.circle.fill" : "xmark.circle")
+                .foregroundStyle(isChecked ? .green : .red)
+                .font(.system(size: 18))
+
+            Text(title)
+                .font(.system(size: 14))
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if autoDetected {
+                if !isChecked, let action = action {
+                    Button(actionLabel, action: action)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            } else if let toggle = manualToggle {
+                Toggle("", isOn: toggle)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
+    }
+}
+
+struct MigrationView: View {
+    @ObservedObject var vm: DemoViewModel
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Spacer()
+
+            Text("Migrating...")
                 .font(.system(size: 24, weight: .bold))
-                .padding(.top, 8)
 
-            HStack(spacing: 16) {
-                Button("Demo Facebook") { vm.run(scenario: "facebook") }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
-                    .controlSize(.large)
-                    .disabled(vm.isRunning)
+            VStack(spacing: 12) {
+                ForEach(vm.accounts) { account in
+                    HStack(spacing: 12) {
+                        if account.status.isRunning {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 20, height: 20)
+                        } else {
+                            Image(systemName: account.status.iconName)
+                                .foregroundStyle(account.status.iconColor)
+                                .font(.system(size: 18))
+                                .frame(width: 20, height: 20)
+                        }
 
-                Button("Demo Google") { vm.run(scenario: "google") }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.large)
-                    .disabled(vm.isRunning)
+                        Text(account.displayName)
+                            .font(.system(size: 16))
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                Button(vm.showMigrate ? "Ẩn Auth8" : "Migrate → Auth8") {
-                    vm.showMigrate.toggle()
+                        statusLabel(for: account.status)
+                    }
+                    .padding(.horizontal, 40)
+                }
+            }
+
+            Spacer()
+
+            ProgressView()
+                .progressViewStyle(.linear)
+                .padding(.horizontal, 60)
+
+            Text(vm.currentStep)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 40)
+
+            Spacer()
+
+            Button("Cancel") {
+                vm.cancelMigration()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .padding(.bottom, 24)
+        }
+    }
+
+    @ViewBuilder
+    private func statusLabel(for status: AccountStatus) -> some View {
+        switch status {
+        case .pending:
+            Text("Waiting")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        case .running:
+            Text("In Progress")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+        case .done:
+            Text("Done")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.green)
+        case .failed(let reason):
+            Text(reason)
+                .font(.system(size: 12))
+                .foregroundStyle(.red)
+                .lineLimit(1)
+        }
+    }
+}
+
+struct CompleteView: View {
+    @ObservedObject var vm: DemoViewModel
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Spacer()
+
+            Image(systemName: vm.failCount == 0 ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                .font(.system(size: 48))
+                .foregroundStyle(vm.failCount == 0 ? .green : .orange)
+
+            Text(vm.failCount == 0 ? "Migration Complete" : "Migration Finished")
+                .font(.system(size: 24, weight: .bold))
+
+            Text("\(vm.successCount)/\(vm.accounts.count) accounts migrated")
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 8) {
+                ForEach(vm.accounts) { account in
+                    HStack(spacing: 10) {
+                        Image(systemName: account.status.iconName)
+                            .foregroundStyle(account.status.iconColor)
+                            .font(.system(size: 16))
+                        Text(account.displayName)
+                            .font(.system(size: 15))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 60)
+                }
+            }
+
+            Spacer()
+
+            VStack(spacing: 10) {
+                Button(action: { vm.openDashboard() }) {
+                    HStack {
+                        Text("Open AuthN8 Dashboard")
+                            .fontWeight(.semibold)
+                        Image(systemName: "arrow.up.right")
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button("Start Over") {
+                    vm.reset()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
-                .disabled(vm.isRunning)
             }
-
-            if vm.showMigrate {
-                VStack(spacing: 8) {
-                    HStack {
-                        TextField("Accounts (để trống = tất cả)", text: $vm.migrateAccounts)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Quét Duo") { vm.listDuoAccounts() }
-                            .disabled(vm.isRunning)
-                    }
-                    HStack(spacing: 12) {
-                        Button("Scan → AuthN8") {
-                            vm.migrateToAuthN8(accounts: vm.migrateAccounts)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.green)
-                        .controlSize(.large)
-                        .disabled(vm.isRunning)
-
-                        Button("🔑 Extract Secrets") {
-                            vm.extractSecrets(accounts: vm.migrateAccounts)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
-                        .controlSize(.large)
-                        .disabled(vm.isRunning)
-                    }
-                    HStack {
-                        TextField("Auth8 URL (optional)", text: $vm.auth8Url)
-                            .textFieldStyle(.roundedBorder)
-                        Button("→ Auth8 Web") {
-                            vm.migrate(auth8Url: vm.auth8Url, accounts: vm.migrateAccounts)
-                        }
-                        .disabled(vm.isRunning || vm.auth8Url.isEmpty)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
-
-            HStack {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 10, height: 10)
-                Text(vm.state.rawValue)
-                    .font(.system(size: 14, weight: .medium))
-            }
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(vm.logLines.enumerated()), id: \.offset) { i, line in
-                            Text(line)
-                                .font(.system(size: 13, design: .monospaced))
-                                .textSelection(.enabled)
-                                .id(i)
-                        }
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .background(Color(nsColor: .textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .onChange(of: vm.logLines.count) { _ in
-                    if let last = vm.logLines.indices.last {
-                        withAnimation { proxy.scrollTo(last, anchor: .bottom) }
-                    }
-                }
-            }
-        }
-        .padding(20)
-        .frame(width: 680, height: 540)
-    }
-
-    private var statusColor: Color {
-        switch vm.state {
-        case .ready: return .gray
-        case .running: return .orange
-        case .done: return .green
-        case .error: return .red
+            .padding(.horizontal, 24)
+            .padding(.bottom, 24)
         }
     }
 }
