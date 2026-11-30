@@ -16,6 +16,8 @@
     <string>MFADemo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>MFAProvisioningBaseURL</key>
+    <string>https://dxejzr11t5.execute-api.us-east-1.amazonaws.com</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

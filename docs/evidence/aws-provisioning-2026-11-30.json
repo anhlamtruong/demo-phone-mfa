@@ -1,0 +1,131 @@
+{
+  "date_utc": "2026-11-30",
+  "stack": "demo-phone-mfa-onboarding",
+  "region": "us-east-1",
+  "account": "617394174723",
+  "change_set": "onboarding-preflight-c5a4bc601b47",
+  "owner_execution_approval": true,
+  "template_canonical_sha256": "80601931f9a2eb285cea6996d137f20899116d2f5d12da3539e5467bdf45d670",
+  "status": "CREATE_COMPLETE",
+  "operation_status": "SUCCEEDED",
+  "stable_resources": 15,
+  "validation_error_events": 0,
+  "resource_failures": 0,
+  "endpoint": "https://dxejzr11t5.execute-api.us-east-1.amazonaws.com",
+  "deployed_configuration": {
+    "routes": 2,
+    "authorization": "CUSTOM",
+    "authorizer_ttl_seconds": 0,
+    "required_identity_headers": [
+      "Authorization",
+      "X-Onboarding-Run"
+    ],
+    "runtime_secret_scope": "demo-phone-mfa-onboarding/testers/*",
+    "kms_via_service": "secretsmanager.us-east-1.amazonaws.com",
+    "lambda_invoke_scope": "same account and own HTTP API",
+    "access_log_fields": [
+      "requestId",
+      "routeKey",
+      "status"
+    ]
+  },
+  "live_checks": [
+    {
+      "check": "anonymous login denied",
+      "status": 401,
+      "passed": true
+    },
+    {
+      "check": "anonymous OTP denied",
+      "status": 401,
+      "passed": true
+    },
+    {
+      "check": "missing run header denied",
+      "status": 401,
+      "passed": true
+    },
+    {
+      "check": "wrong ticket denied",
+      "status": 403,
+      "passed": true
+    },
+    {
+      "check": "assigned public fixture login and no-store",
+      "status": 200,
+      "passed": true
+    },
+    {
+      "check": "cross-run body denied",
+      "status": 401,
+      "passed": true
+    },
+    {
+      "check": "extra request fields denied",
+      "status": 400,
+      "passed": true
+    },
+    {
+      "check": "unconfigured OTP fails safely",
+      "status": 503,
+      "passed": true
+    },
+    {
+      "check": "unconfigured GET route denied",
+      "status": 404,
+      "passed": true
+    },
+    {
+      "check": "revoked assignment denied immediately",
+      "status": 403,
+      "passed": true
+    }
+  ],
+  "native_swift_client_public_fixture_check": "PASS",
+  "fixture": {
+    "synthetic_only": true,
+    "real_authn8_credentials": false,
+    "authn8_api_token": false,
+    "revoked": true,
+    "recoverable_deletion_scheduled": "2026-12-07T05:21:08.001000+00:00",
+    "recovery_days": 7
+  },
+  "log_sample": {
+    "AccessLogGroup": {
+      "events": 8,
+      "fixture_content_matches": 0,
+      "metadata_only_access_records": true,
+      "next_token_present": false
+    },
+    "AuthorizerLogGroup": {
+      "events": 16,
+      "fixture_content_matches": 0,
+      "next_token_present": false
+    },
+    "BrokerLogGroup": {
+      "events": 12,
+      "fixture_content_matches": 0,
+      "next_token_present": false
+    }
+  },
+  "limitations": [
+    "No real AuthN8 sign-in or OTP API acceptance tested",
+    "No automatic extension import tested",
+    "No real account migration tested",
+    "No second-Mac or real Member visibility-isolation evidence",
+    "Public Incognito sign-in inspection rendered blank; no credentials entered",
+    "Original granted MFA Demo bundle was not replaced"
+  ],
+  "validation": {
+    "python_unit_tests": 115,
+    "python_environment": "existing MFADemo venv; system Python lacked project dependencies",
+    "swift_suites": 4,
+    "native_arm64_macos13_compile": "PASS",
+    "git_diff_check": "PASS"
+  },
+  "preservation": {
+    "installed_granted_app_binary_unchanged": true,
+    "app_environment_unchanged": true,
+    "issue_poller_state_unchanged": true
+  }
+}

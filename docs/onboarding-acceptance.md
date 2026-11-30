@@ -9,10 +9,10 @@ Secrets Manager and a private assignment link.
 | Requirement | Current evidence | Missing acceptance |
 | --- | --- | --- |
 | Native checklist and grant actions | Earlier installed UI/permission repair observed; new source compiles and has state tests | Inspect final integrated UI and grant handling on both tester Macs |
-| Assigned credentials without tester entry | Native link/client, encrypted enrollment cache, expiry/retry/cancel tests; tester credential form removed | Live private assignment delivery, Keychain restore and broker integration |
-| AWS backend | Authenticated API/roles/template; lint 0 findings; six Guard controls pass; service parse and pre-deploy validation pass | Owner approval to execute the 15-Add change set; actual stabilization and API smoke tests |
-| Cloud data ownership | Runtime read namespace/key scopes; private delivery outside runtime scope; cross-run/member rejection tests | Real separately assigned Member identities and verified resource policies |
-| Cold AuthN8 sign-in | Bound real-Incognito launch, documented fields, broker login/OTP contract | Automatic native primary/OTP interaction and observed correct browser email/team |
+| Assigned credentials without tester entry | Native link/client, encrypted enrollment cache, expiry/retry/cancel tests; tester form removed; native client retrieved a public fixture through the deployed gateway | Real private assignment delivery and observed Keychain restore on both Macs |
+| AWS backend | Owner-approved stack reached CREATE_COMPLETE, all 15 resources stable; 10 live fixture HTTP checks and native Swift retrieval pass; lint/Guard/pre-deploy pass | Real private assignment delivery and production lifecycle controls |
+| Cloud data ownership | Deployed IAM/invoke/route policies read back; run/member binding and no-cache revocation verified with a public fixture; private delivery outside runtime scope | Real separately assigned Member identities and end-to-end ownership/isolation |
+| Cold AuthN8 sign-in | Bound real-Incognito launch, documented fields, broker login/OTP contract; public Incognito navigation observed, but current page rendered blank | Resolve/observe real form; automatic native primary/OTP interaction and correct browser email/team |
 | API OTP bootstrap | Strict mock transport/response tests; API tokens stay server-side | Premium access, actual token/group scope, exact account ID and live API schema/acceptance |
 | Official extension | Installed-source evidence for supported in-page Save prompt; earlier manual public QR import | Actual Incognito permission/session, allowed automatic trigger/import and ownership verification |
 | Three source apps | Discovery bridge, evidence classification, cancellation and privacy tests | Reliable live installed/missing/locked classification; current Duo search remains uncertain |

@@ -7,10 +7,10 @@ passwords, or API tokens. AuthN8 runs in Incognito for every migration.
 This directory contains the server-side credential/OTP broker and its authenticated
 CloudFormation stack. The native client
 receives assigned links, restores enrollment from Keychain, and requests login
-configuration/OTP. Automatic browser login, deployment and live end-to-end
-verification are not complete yet. No credential record, API, Lambda or role has
-been provisioned. A review-only stack/change-set container exists for the validated
-deployment plan.
+configuration/OTP. The owner-approved stack is deployed and both HTTP and native
+Swift client checks passed with a disposable public fixture. No real AuthN8
+credential has been provisioned. Automatic browser login and real end-to-end
+verification are not complete yet.
 
 ## Assignment flow
 
@@ -33,6 +33,15 @@ deployment plan.
 The AuthN8 read API requires Premium or above. This is independent from the AWS
 provisioning service. Buying a plan or creating a real authentication credential
 remains an owner/admin action. Keep independent recovery access to AuthN8.
+
+Public plan preflight checked on 2026-11-30: the current Premium tier is
+USD 44.99/month for up to 25 team members and 500 accounts and includes REST API.
+That published tier covers the proposed owner plus two individual Member testers.
+Older plans may retain API access, so inspect the team's entitlement before any
+purchase. The current browser session redirected the Subscription page to sign-in;
+the team's actual plan and remaining seats have **not** been verified. No purchase
+was made. Sources: [pricing](https://authn8.com/pricing) and
+[API entitlement](https://authn8.com/knowledge-base/how-to-create-an-api-token).
 
 ## Server contract
 
@@ -101,20 +110,33 @@ separate from the app venv. The Guard release checksum was verified. An existing
 logging multi-region CloudTrail with management-event coverage was confirmed;
 audit logging was not changed.
 
-The new stack name is `demo-phone-mfa-onboarding` in `us-east-1`. It is still
-`REVIEW_IN_PROGRESS`: no change set has been executed. Deployment remains a
-separate owner approval step. A later deployment must recheck the change set,
-template fingerprint, account and any validation findings before execution.
+The owner explicitly approved change set `onboarding-preflight-c5a4bc601b47`.
+After rechecking its canonical template hash, account, parameters and 15 Add
+actions, it was executed on 2026-11-30. Stack `demo-phone-mfa-onboarding` in
+`us-east-1` reached `CREATE_COMPLETE`; `DescribeEvents` reports `SUCCEEDED` with
+no failed resources. All 15 resources stabilized. The packaged public endpoint is
+`https://dxejzr11t5.execute-api.us-east-1.amazonaws.com`.
+
+Deployed configuration was read back: both routes use the expected custom
+authorizer, both identity headers are required, authorizer TTL is zero, runtime
+roles can read only assigned secrets and decrypt through Secrets Manager with
+the specified key, and Lambda invocation is scoped to this API/account.
+
+Nine live HTTP checks passed using a short-lived public synthetic assignment:
+anonymous/missing-header/wrong-ticket denial, exact assigned login response with
+`no-store`, cross-run rejection, extra-field rejection, safe unconfigured-OTP
+failure and GET-route rejection. The native Swift client also retrieved and
+validated that same fixture through the actual gateway. After revocation, a tenth
+HTTP check confirmed immediate denial. The fixture contains no real AuthN8
+identity or API token and has been scheduled for recoverable deletion.
+
+The sampled access logs contained only request ID, route and status; access and
+Lambda logs contained no fixture password, email or ticket. This is evidence for
+the fixture run, not a claim about untested real migration paths. See
+[`aws-provisioning-2026-11-30.json`](../../docs/evidence/aws-provisioning-2026-11-30.json).
 
 ### Remaining deployment/acceptance work
 
-- The AWS connection has been restored and its identity verified. Initial
-  metadata inspection in the planned `us-east-1` region found no matching
-  AuthN8/project secret names or `demo-phone-mfa-onboarding` stack. Verify the
-  exact secret resources/configuration before deployment; no secret values
-  were read during that inspection.
-- Execute the approved change set, wait for actual stabilization, then verify the
-  deployed API, IAM scopes, metadata-only logs and authorization behavior.
 - Use the scoped runtime policy generation command
   `bash scripts/generate_provisioning_policy.sh`; no policy is uploaded by it.
 - Provision the real member assignments privately using the administrator helper
@@ -136,7 +158,21 @@ bash scripts/test_swift.sh
 ```
 
 These tests use public fixtures and mocked AWS/HTTP clients. They are not evidence
-of deployment, real secret access or completed migration.
+of deployment or completed migration. The separately recorded live checks above
+exercise deployed Secrets Manager access and the HTTP authorizer with synthetic
+data only.
+
+For a future owner-provisioned **public fixture only**, the live checker is:
+
+```sh
+python -m cloud.provisioning.smoke_http --endpoint <deployed-public-endpoint> \
+  --public-fixture-run <run-uuid> --public-fixture-tester <tester-uuid>
+# Revoke that disposable fixture through the owner's AWS tools, then add --revoked.
+```
+
+The checker derives a deliberately public fixture ticket; it cannot test a real
+private assignment. Never use its ticket convention for real credentials. It
+suppresses response bodies and never signs in to AuthN8.
 
 ## Native invitation contract
 
