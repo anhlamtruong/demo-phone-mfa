@@ -52,7 +52,7 @@ enum PhoneBridgeFailure: Error, Equatable { case componentUnavailable, operation
 protocol PhoneOperationRequest: AnyObject { func cancel() }
 protocol PhoneOnboarding {
     @discardableResult func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
-    @discardableResult func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
+    @discardableResult func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
     @discardableResult func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest
 }
 private final class UnavailablePhoneRequest: PhoneOperationRequest { func cancel() {} }
@@ -109,7 +109,7 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
             self.scriptRoot = packaged
         } else { self.scriptRoot = base }
     }
-    private func run<T>(argument: String, parse: @escaping (Data) throws -> T,
+    private func run<T>(argument: String, extraArguments: [String] = [], parse: @escaping (Data) throws -> T,
                         completion: @escaping (Result<T, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         let request = NativePhoneRequest()
         let base = base, scriptRoot = scriptRoot, runtimeRoot = runtimeRoot
@@ -123,6 +123,7 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
                 let process = Process(), pipe = Pipe()
                 process.executableURL = python
                 process.arguments = runtimeRoot == nil ? ["-u", script.path, argument] : ["-I", "-B", "-u", script.path, argument]
+                process.arguments?.append(contentsOf: extraArguments)
                 process.environment = ProcessInfo.processInfo.environment.merging([
                     "PHONE_HARNESS_PLATFORM": "ios", "PHONE_HARNESS_BACKGROUND": "0",
                     "DO_NOT_TRACK": "1", "PHONE_HARNESS_TELEMETRY": "0"
@@ -177,8 +178,10 @@ final class NativePhoneOnboardingClient: PhoneOnboarding {
     @discardableResult func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         run(argument: "--check-phone", parse: PhoneConnectionReport.parse, completion: completion)
     }
-    @discardableResult func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
-        run(argument: "--discover-sources", parse: SourceDiscoveryReport.parse, completion: completion)
+    @discardableResult func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+        let arguments = AuthenticatorSource.allCases.filter { skipping.contains($0) }.flatMap { ["--skip-source", $0.rawValue] }
+        return run(argument: "--discover-sources", extraArguments: arguments,
+                   parse: { try SourceDiscoveryReport.parse($0, skipped: skipping) }, completion: completion)
     }
     @discardableResult func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         guard source == .duo else {

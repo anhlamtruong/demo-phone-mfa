@@ -27,6 +27,13 @@ struct SourceDiscoveryTests {
         let disconnected = try SourceDiscoveryReport.parse(bytes(lost))
         precondition(!disconnected.phoneReady && disconnected.sources[0].status == .unavailable)
         precondition(disconnected.sources.allSatisfy { $0.status == .unavailable })
+        var skipped = lost
+        var chosenSources = skipped["sources"] as! [[String: String]]
+        chosenSources[1] = ["id": "microsoft", "status": "skipped", "reason": "tester_skipped"]
+        skipped["sources"] = chosenSources
+        rejects(try bytes(skipped))
+        let chosen = try SourceDiscoveryReport.parse(bytes(skipped), skipped: [.microsoft])
+        precondition(chosen.sources[1].status == .skipped && chosen.sources[0].status == .unavailable)
         rejects(valid + valid)
         rejects(Data("ONBOARDING_EVENT:{\"type\":\"error\",\"code\":\"discovery_timeout\"}\n".utf8))
         rejects(Data("ACCOUNTS:[\"untrusted\"]".utf8))
@@ -42,10 +49,17 @@ struct SourceDiscoveryTests {
             rejects(try bytes(invalid))
         }
         let vm = DemoViewModel()
+        vm.toggleSourceSkipped(.microsoft)
+        precondition(vm.skippedSources == [.microsoft] && vm.sourceResults[0].status == .skipped)
         vm.sourceScanRunning = true
+        vm.toggleSourceSkipped(.microsoft)
+        precondition(vm.skippedSources == [.microsoft], "Cannot change selection during a scan")
         vm.cancelSourceScan()
         precondition(!vm.sourceScanRunning && !vm.iphoneConnected)
         precondition(vm.sourceScanMessage.contains("cancelled"))
+        precondition(vm.sourceResults[0].status == .skipped, "Connection invalidation must preserve tester choices")
+        vm.toggleSourceSkipped(.microsoft)
+        precondition(vm.skippedSources.isEmpty && vm.sourceResults.isEmpty)
         print("PASS: native discovery protocol, disconnect, missing/error distinction and cancellation state")
     }
 }

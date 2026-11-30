@@ -189,16 +189,23 @@ class PhoneSourceDiscovery:
             return "detected", "app_identity_verified"
         return "needs_tester", "app_identity_not_verified"
 
-    def discover(self):
+    def discover(self, skipped=()):
+        skipped = set(skipped)
+        if not skipped.issubset({s["id"] for s in SOURCES}):
+            raise ValueError("invalid_source_selection")
         ready = self.call("connection_state")
         if ready != "ready":
             return {"phone_state": "unavailable", "sources": [
-                {"id": s["id"], "status": "unavailable", "reason": "phone_not_ready"} for s in SOURCES]}
+                {"id": s["id"], "status": "skipped" if s["id"] in skipped else "unavailable",
+                 "reason": "tester_skipped" if s["id"] in skipped else "phone_not_ready"} for s in SOURCES]}
         # Preserve the existing connection/hold. Never launch, reconnect, or
         # silently switch to a cloud phone during discovery.
         self.call("activate")
         results = []
         for spec in SOURCES:
+            if spec["id"] in skipped:
+                results.append({"id": spec["id"], "status": "skipped", "reason": "tester_skipped"})
+                continue
             if self.call("connection_state") != "ready":
                 results.append({"id": spec["id"], "status": "unavailable", "reason": "phone_not_ready"})
                 continue

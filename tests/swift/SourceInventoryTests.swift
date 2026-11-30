@@ -18,7 +18,7 @@ private final class InventoryRequest: PhoneOperationRequest {
 private final class InventoryBridge: PhoneOnboarding {
     var requests: [(InventoryRequest, (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void)] = []
     func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { InventoryRequest() }
-    func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { InventoryRequest() }
+    func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { InventoryRequest() }
     func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         let request = InventoryRequest()
         requests.append((request, completion))

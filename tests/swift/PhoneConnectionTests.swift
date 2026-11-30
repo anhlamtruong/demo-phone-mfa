@@ -20,7 +20,7 @@ private final class FakePhoneBridge: PhoneOnboarding {
     func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         let request = FakePhoneRequest(); probes.append((request, completion)); return request
     }
-    func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
+    func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         let request = FakePhoneRequest(); scans.append((request, completion)); return request
     }
     func respond(_ index: Int, _ state: PhoneConnectionState) { probes[index].1(.success(PhoneConnectionReport(state: state))) }
@@ -156,7 +156,11 @@ if sys.argv[-1] == "--check-phone":
         print('ONBOARDING_EVENT:{"type":"phone_state","state":"ready"}', flush=True)
 else:
     (root / "scan_started").touch()
-    print('ONBOARDING_EVENT:{"type":"sources","phone_state":"ready","sources":[{"id":"duo","status":"detected","reason":"app_identity_verified"},{"id":"microsoft","status":"locked","reason":"tester_unlock_required"},{"id":"google","status":"not_installed","reason":"app_library_no_results"}]}', flush=True)
+    sources = [{"id":"duo","status":"detected","reason":"app_identity_verified"},{"id":"microsoft","status":"locked","reason":"tester_unlock_required"},{"id":"google","status":"not_installed","reason":"app_library_no_results"}]
+    if mode == "skip":
+        assert sys.argv[1:] == ["--discover-sources", "--skip-source", "microsoft"]
+        sources[1].update(status="skipped", reason="tester_skipped")
+    print("ONBOARDING_EVENT:" + json.dumps({"type":"sources", "phone_state":"ready", "sources":sources}), flush=True)
 """#
         try script.write(to: root.appendingPathComponent("onboarding.py"), atomically: true, encoding: .utf8)
         try mode.write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
@@ -169,7 +173,7 @@ else:
         var probeCancelled = false, scanReady = false
         let probe = client.connection { if case .failure(.cancelled) = $0 { probeCancelled = true } }
         eventually { FileManager.default.fileExists(atPath: root.appendingPathComponent("probe_started").path) }
-        client.discover { if case .success(let report) = $0 { scanReady = report.phoneReady } }
+        client.discover(skipping: []) { if case .success(let report) = $0 { scanReady = report.phoneReady } }
         pump()
         precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("scan_started").path))
         probe.cancel()
@@ -181,7 +185,7 @@ else:
         var ready = false, cancelled = false
         queuedClient.connection { if case .success(let value) = $0 { ready = value.state == .ready } }
         eventually { FileManager.default.fileExists(atPath: queuedRoot.appendingPathComponent("probe_started").path) }
-        let queued = queuedClient.discover { if case .failure(.cancelled) = $0 { cancelled = true } }
+        let queued = queuedClient.discover(skipping: []) { if case .failure(.cancelled) = $0 { cancelled = true } }
         queued.cancel()
         try Data().write(to: queuedRoot.appendingPathComponent("release"))
         eventually { ready && cancelled }
@@ -216,6 +220,13 @@ else:
             if case .success(let report) = $0 { ready = report.state == .ready }
         }
         eventually { ready }
+        try "skip".write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
+        var skipped = false
+        NativePhoneOnboardingClient(base: root.appendingPathComponent("no-host-runtime"), runtimeRoot: root)
+            .discover(skipping: [.microsoft]) {
+                if case .success(let report) = $0 { skipped = report.sources[1].status == .skipped }
+            }
+        eventually { skipped }
         try FileManager.default.removeItem(at: root.appendingPathComponent("entry.py"))
         var missing = false
         NativePhoneOnboardingClient(base: root, runtimeRoot: root).connection {

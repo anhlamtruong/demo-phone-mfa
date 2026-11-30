@@ -131,6 +131,7 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var phoneLaunchMessage = ""
     @Published var mirroringOpen = false
     @Published var sourceResults: [SourceAvailability] = []
+    @Published private(set) var skippedSources: Set<AuthenticatorSource> = []
     @Published var sourceScanRunning = false
     @Published var sourceScanMessage = ""
     @Published private(set) var inventoryRunning = false
@@ -229,7 +230,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func canReadAccounts(from source: AuthenticatorSource) -> Bool {
-        source == .duo && canDiscoverSources && sourceResults.contains { $0.id == source && $0.status == .detected }
+        source == .duo && !skippedSources.contains(source) && canDiscoverSources && sourceResults.contains { $0.id == source && $0.status == .detected }
     }
 
     var phoneSetupStatus: String {
@@ -288,7 +289,7 @@ class DemoViewModel: ObservableObject {
                 self.inventoryAccounts = []
                 self.selectedSourceAccountIDs = []
                 self.sourceResults = self.sourceResults.map { source in
-                    SourceAvailability(id: source.id, status: .unavailable, reason: "phone_not_ready")
+                    self.skippedSources.contains(source.id) ? source : SourceAvailability(id: source.id, status: .unavailable, reason: "phone_not_ready")
                 }
             }
         }
@@ -649,6 +650,20 @@ class DemoViewModel: ObservableObject {
         screen = .reviewPlan
     }
 
+    func toggleSourceSkipped(_ source: AuthenticatorSource) {
+        guard !sourceScanRunning, !inventoryRunning else { return }
+        if skippedSources.remove(source) != nil {
+            sourceResults.removeAll { $0.id == source }
+        } else {
+            skippedSources.insert(source)
+            sourceResults.removeAll { $0.id == source }
+            sourceResults.append(SourceAvailability(id: source, status: .skipped, reason: "tester_skipped"))
+            let removed = Set(inventoryAccounts.filter { $0.source == source }.map(\.id))
+            inventoryAccounts.removeAll { $0.source == source }
+            selectedSourceAccountIDs.subtract(removed)
+        }
+    }
+
     func discoverSources() {
         guard canDiscoverSources else { return }
         cancelAccountInventory()
@@ -657,10 +672,12 @@ class DemoViewModel: ObservableObject {
         phoneMonitor.suspendForDiscovery()
         sourceGeneration = generation
         sourceScanRunning = true
-        sourceResults = []
+        sourceResults = AuthenticatorSource.allCases.filter { skippedSources.contains($0) }.map {
+            SourceAvailability(id: $0, status: .skipped, reason: "tester_skipped")
+        }
         sourceScanMessage = "Checking the existing phone connection and App Library."
         screen = .sources
-        sourceRequest = phoneBridge.discover { [weak self] result in
+        sourceRequest = phoneBridge.discover(skipping: skippedSources) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.sourceGeneration == generation else { return }
                 self.sourceRequest = nil
@@ -1187,9 +1204,9 @@ struct SetupView: View {
 
             Spacer()
 
-            Button(action: { vm.discoverSources() }) {
+            Button(action: { vm.screen = .sources }) {
                 HStack {
-                    Text("Discover Authenticators")
+                    Text("Choose Authenticators")
                         .fontWeight(.semibold)
                     Image(systemName: "arrow.right")
                 }
@@ -1198,7 +1215,6 @@ struct SetupView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(!vm.canDiscoverSources)
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }

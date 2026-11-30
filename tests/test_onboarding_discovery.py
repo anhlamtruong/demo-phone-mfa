@@ -26,6 +26,23 @@ def search(spec, *results):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def test_tester_skip_never_opens_that_authenticator(self):
+        visited = []
+        discovery = PhoneSourceDiscovery({"connection_state": lambda: "ready", "activate": lambda: None})
+        def inspect(spec):
+            visited.append(spec["id"])
+            return "detected", "app_identity_verified"
+        discovery.one = inspect
+        report = discovery.discover(skipped=("microsoft",))
+        self.assertEqual(visited, ["duo", "google"])
+        self.assertEqual(report["sources"][1], {"id": "microsoft", "status": "skipped", "reason": "tester_skipped"})
+
+    def test_skip_remains_a_tester_choice_when_phone_is_disconnected(self):
+        discovery = PhoneSourceDiscovery({"connection_state": lambda: "blocked"})
+        report = discovery.discover(skipped=("microsoft",))
+        self.assertEqual(report["sources"][1]["status"], "skipped")
+        self.assertEqual(report["sources"][0]["status"], "unavailable")
+
     def test_connection_diagnostic_excludes_private_labels(self):
         scanner = PhoneSourceDiscovery({"connection_state": lambda: "blocked",
             "connection_detail": lambda: "Home Screen Home Screen private@example.invalid 123456"})
@@ -168,6 +185,20 @@ def wire(data):
 
 
 class DiscoveryBridgeTest(unittest.TestCase):
+    def test_skip_must_match_the_requested_source_selection(self):
+        data = payload()
+        data["phone_state"] = "unavailable"
+        data["sources"][1] = {"id": "microsoft", "status": "skipped", "reason": "tester_skipped"}
+        with self.assertRaises(ValueError):
+            onboarding.parse_discovery(wire(data))
+        report = onboarding.parse_discovery(wire(data), skipped=("microsoft",))
+        self.assertEqual(report["sources"][1]["status"], "skipped")
+        self.assertEqual(report["sources"][0]["status"], "unavailable")
+        data["sources"][1]["status"] = "locked"
+        data["sources"][1]["reason"] = "tester_unlock_required"
+        with self.assertRaises(ValueError):
+            onboarding.parse_discovery(wire(data), skipped=("microsoft",))
+
     def test_only_fixed_diagnostic_fields_leave_the_bridge(self):
         data = payload()
         data["diagnostic"] = {"last_step": "open_app", "connection_kind": "toolbar-controls", "raw": "private 123456"}

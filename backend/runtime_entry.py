@@ -47,10 +47,10 @@ def main():
         from phone_harness.run import main as harness_main
         sys.argv = ["phone-harness"]
         return harness_main()
-    if len(sys.argv) == 2 and sys.argv[1] in {"--check-phone", "--discover-sources", "--inventory-duo"}:
+    if len(sys.argv) >= 2 and sys.argv[1] in {"--check-phone", "--discover-sources", "--inventory-duo"}:
         script = root.parent / "PhoneBridge" / "onboarding.py"
         sys.path.insert(0, str(script.parent))
-        sys.argv = [str(script), sys.argv[1]]
+        sys.argv = [str(script), *sys.argv[1:]]
         runpy.run_path(str(script), run_name="__main__")
         return 0
     return 2

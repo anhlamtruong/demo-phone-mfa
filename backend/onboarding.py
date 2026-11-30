@@ -13,22 +13,26 @@ import tempfile
 import time
 
 SOURCE_IDS = ("duo", "microsoft", "google")
-SOURCE_STATES = {"detected", "not_installed", "needs_tester", "locked", "unavailable"}
+SOURCE_STATES = {"detected", "not_installed", "needs_tester", "locked", "unavailable", "skipped"}
 REASONS = {"app_library_not_verified", "app_library_no_results", "search_changed", "search_result_uncertain",
            "tester_unlock_required", "app_identity_verified", "app_identity_not_verified", "phone_not_ready",
-           "phone_observation_failed"}
+           "phone_observation_failed", "tester_skipped"}
 STATE_REASONS = {
     "detected": {"app_identity_verified"},
     "not_installed": {"app_library_no_results"},
     "locked": {"tester_unlock_required"},
     "unavailable": {"phone_not_ready"},
-    "needs_tester": REASONS - {"app_identity_verified", "app_library_no_results", "tester_unlock_required", "phone_not_ready"},
+    "skipped": {"tester_skipped"},
+    "needs_tester": REASONS - {"app_identity_verified", "app_library_no_results", "tester_unlock_required", "phone_not_ready", "tester_skipped"},
 }
 CONNECTION_STATES = {"ready", "blocked", "no-window", "not-running", "unavailable",
                      "iphone-in-use", "connecting", "authentication-required"}
 
 
-def parse_discovery(stdout):
+def parse_discovery(stdout, skipped=()):
+    skipped = set(skipped)
+    if not skipped.issubset(SOURCE_IDS):
+        raise ValueError("invalid_discovery")
     lines = [line[len("PHONE_SOURCES:"):] for line in stdout.splitlines() if line.startswith("PHONE_SOURCES:")]
     if len(lines) != 1:
         raise ValueError("invalid_discovery")
@@ -47,7 +51,9 @@ def parse_discovery(stdout):
             raise ValueError("invalid_discovery")
         if source["reason"] not in STATE_REASONS[source["status"]]:
             raise ValueError("invalid_discovery")
-        if data["phone_state"] == "unavailable":
+        if (source["status"] == "skipped") != (expected in skipped):
+            raise ValueError("invalid_discovery")
+        if data["phone_state"] == "unavailable" and expected not in skipped:
             # Lost observations cannot justify either detection or a missing-app
             # skip on a phone that may have changed before resumption.
             cleaned.append({"id": expected, "status": "unavailable", "reason": "phone_not_ready"})
@@ -177,12 +183,16 @@ def run_phone_script(script, *, timeout, operation):
                 process.wait()
 
 
-def discover_sources(timeout=180):
+def discover_sources(timeout=180, skipped=()):
+    skipped = tuple(sorted(set(skipped)))
+    if not set(skipped).issubset(SOURCE_IDS):
+        raise ValueError("invalid_discovery")
     library = Path(__file__).with_name("phone_sources.py").read_text()
     script = ("# task: Discover the tester's installed authenticator apps\n"
               "# step: Verify existing connection and inspect App Library searches\n"
-              + library + '\nimport json\nprint("PHONE_SOURCES:" + json.dumps(PhoneSourceDiscovery(globals()).discover()), flush=True)\n')
-    return parse_discovery(run_phone_script(script, timeout=timeout, operation="discovery"))
+              + library + '\nimport json\nprint("PHONE_SOURCES:" + json.dumps(PhoneSourceDiscovery(globals()).discover('
+              + repr(skipped) + ')), flush=True)\n')
+    return parse_discovery(run_phone_script(script, timeout=timeout, operation="discovery"), skipped=skipped)
 
 
 def inventory_source(timeout=240):
@@ -212,9 +222,12 @@ def main():
     operations.add_argument("--discover-sources", action="store_true")
     operations.add_argument("--check-phone", action="store_true")
     operations.add_argument("--inventory-duo", action="store_true")
+    parser.add_argument("--skip-source", action="append", choices=SOURCE_IDS, default=[])
     args = parser.parse_args()
+    if args.skip_source and not args.discover_sources:
+        parser.error("--skip-source requires --discover-sources")
     try:
-        result = inventory_source() if args.inventory_duo else discover_sources() if args.discover_sources else check_connection()
+        result = inventory_source() if args.inventory_duo else discover_sources(skipped=args.skip_source) if args.discover_sources else check_connection()
         kind = "inventory" if args.inventory_duo else "sources" if args.discover_sources else "phone_state"
         diagnostic_path = os.environ.get("MFA_ONBOARDING_DIAGNOSTIC_FILE") if args.discover_sources else None
         if diagnostic_path:

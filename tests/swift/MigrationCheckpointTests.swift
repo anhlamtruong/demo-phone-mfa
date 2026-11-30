@@ -40,7 +40,7 @@ private final class FixtureClient: AuthN8Provisioning {
 }
 private final class FixturePhone: PhoneOnboarding {
     func connection(completion: @escaping (Result<PhoneConnectionReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { FixtureRequest() }
-    func discover(completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { FixtureRequest() }
+    func discover(skipping: Set<AuthenticatorSource>, completion: @escaping (Result<SourceDiscoveryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest { FixtureRequest() }
     func inventory(source: AuthenticatorSource, completion: @escaping (Result<SourceInventoryReport, PhoneBridgeFailure>) -> Void) -> PhoneOperationRequest {
         completion(.success(SourceInventoryReport(source: .duo, phoneReady: true, status: .ready, accounts: [account()])))
         return FixtureRequest()
