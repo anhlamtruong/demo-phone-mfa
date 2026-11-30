@@ -256,7 +256,11 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     }
     private func clickCenter(_ node: AXUIElement) -> Bool {
         guard boundFront(), let window = boundWindow else { return false }
-        _ = AXUIElementPerformAction(node, kAXScrollToVisibleAction as CFString)
+        var supportedActions: CFArray?
+        if AXUIElementCopyActionNames(node, &supportedActions) == .success,
+           (supportedActions as? [String])?.contains("AXScrollToVisible") == true {
+            _ = AXUIElementPerformAction(node, "AXScrollToVisible" as CFString)
+        }
         guard let rp = value(node, kAXPositionAttribute), CFGetTypeID(rp) == AXValueGetTypeID(),
               let rs = value(node, kAXSizeAttribute), CFGetTypeID(rs) == AXValueGetTypeID(),
               let wp = value(window, kAXPositionAttribute), CFGetTypeID(wp) == AXValueGetTypeID(),

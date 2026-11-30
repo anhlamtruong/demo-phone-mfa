@@ -274,7 +274,11 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     private func clickCenter(_ node: AXUIElement) -> Bool {
         guard let window = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               same(element(application, kAXFocusedWindowAttribute), window) else { return false }
-        _ = AXUIElementPerformAction(node, kAXScrollToVisibleAction as CFString)
+        var supportedActions: CFArray?
+        if AXUIElementCopyActionNames(node, &supportedActions) == .success,
+           (supportedActions as? [String])?.contains("AXScrollToVisible") == true {
+            _ = AXUIElementPerformAction(node, "AXScrollToVisible" as CFString)
+        }
         guard let rawPoint = value(node, kAXPositionAttribute), CFGetTypeID(rawPoint) == AXValueGetTypeID(),
               let rawSize = value(node, kAXSizeAttribute), CFGetTypeID(rawSize) == AXValueGetTypeID(),
               let wp = value(window, kAXPositionAttribute), CFGetTypeID(wp) == AXValueGetTypeID(),
