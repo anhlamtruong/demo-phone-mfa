@@ -1,8 +1,11 @@
 # Onboarding acceptance evidence
 
 This matrix tracks the full owner goal. Source increments, fixtures and a green
-checklist are not completed real migration. AuthN8 must use Chrome Incognito for
-every migration; existing sessions may be reused only for source services.
+checklist are not completed real migration. AuthN8 defaults to Chrome Incognito;
+the owner has also authorized an explicitly labelled normal-profile fallback
+when Incognito cannot work. That fallback still requires exact assigned identity
+verification and is not implemented yet. Existing sessions may be reused for
+source services.
 Testers do not enter AuthN8 credentials: an administrator provisions them through
 Secrets Manager and a private assignment link.
 
@@ -16,7 +19,8 @@ Secrets Manager and a private assignment link.
 | Automatic Member provisioning | Owner requested automatic Member creation for later onboarding; live AuthN8 MCP exposes only whoami/list_accounts/get_otp | Supported Admin provisioning path and required invitation/activation handoff; first phase uses existing account |
 | Cold AuthN8 sign-in | Real credentials accepted in a diagnostic CUA keyboard/click login in the owned Incognito window; old AX-only app attempt did not complete; native keyboard path implemented and compiled | Prove the app itself completes cold login; validate challenge routes, profile provenance and exact authenticated email/team |
 | API OTP bootstrap | Strict mock transport/response tests; API tokens stay server-side | Premium access, actual token/group scope, exact account ID and live API schema/acceptance |
-| Official extension | Installed-source evidence for supported in-page Save prompt; earlier manual public QR import; browser policy blocks chrome://extensions and chrome-extension surfaces, so permission step handed to owner | Owner returns control after Incognito grant; prove extension session, allowed automatic trigger/import and ownership |
+| Official extension | Installed-source evidence for supported in-page Save prompt; earlier manual public QR import; owner reports enabling Allow in Incognito and returned control; browser policy still blocks settings/package surfaces | Positively verify readiness and session, allowed automatic trigger/import and ownership; missing legacy metadata is not proof of disablement |
+| Fresh-Mac route | Three research tracks confirm web import without extension is supported; [implementation plan](fresh-mac-onboarding.md) records self-contained runtime, private assignment and guided setup | Build runtime-inclusive app; implement web-import route and explicit normal-profile fallback; verify on a fresh macOS user with no old runtime/tools/cookies |
 | Three source apps | Discovery bridge, evidence classification, cancellation and privacy tests | Reliable live installed/missing/locked classification; current Duo search remains uncertain |
 | Selected source accounts | Hardcoded Facebook/Google plan removed | Live inventory/selectors for all supported installed adapters and tester selection |
 | Supported migration methods | Google export and Duo re-enrollment requirements documented | Implement and observe each supported path; distinguish Microsoft TOTP from nonportable factors |
@@ -57,6 +61,13 @@ entry/confirmation still requires a tester handoff. Automatic AuthN8 Member
 creation is a requested follow-up; an internal tester UUID is not a created
 AuthN8 Member. Multi-Mac isolation remains unproven and is not covered by this
 one-Mac phase.
+
+The latest research targets **no developer preparation** on a fresh tester Mac,
+not zero OS or account confirmations. The public AuthN8 MCP has read/OTP tools
+only and cannot import Duo. The supported reduced-setup route is source-service
+re-enrollment followed by AuthN8 web import and a fresh-code acceptance check.
+Its implementation and acceptance gaps are recorded in
+[the fresh-Mac plan](fresh-mac-onboarding.md).
 
 Explain the needed preparation before asking the owner/tester to perform a real
 step. Wait for readiness on the dependent live operations; independent code and

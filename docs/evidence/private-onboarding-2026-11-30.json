@@ -25,7 +25,8 @@
     "diagnostic_cua_keyboard_click_login_completed": true,
     "diagnostic_session_owned_incognito": true,
     "diagnostic_window_closed": true,
-    "native_7fa55c0_keyboard_path_live_verified": false
+    "native_7fa55c0_keyboard_path_live_verified": false,
+    "latest_native_observation": "app reported a team mismatch and stopped; exact identity not verified"
   },
   "authn8_api": {
     "me_status": 200,
@@ -52,7 +53,19 @@
       "chrome-extension"
     ],
     "workarounds_used": false,
-    "manual_incognito_permission_handoff_pending": true
+    "manual_incognito_permission_handoff_pending": false,
+    "owner_reports_incognito_enabled": true,
+    "extension_readiness_positively_verified": false,
+    "normal_profile_fallback_authorized": true,
+    "normal_profile_fallback_implemented": false
+  },
+  "fresh_mac_research": {
+    "parallel_tracks": 3,
+    "public_mcp_import_tool": false,
+    "supported_web_import_without_extension": true,
+    "runtime_bundled": false,
+    "fresh_mac_run_performed": false,
+    "plan": "docs/fresh-mac-onboarding.md"
   },
   "required_remaining": [
     "native app cold-login proof",
