@@ -477,7 +477,7 @@ class DemoViewModel: ObservableObject {
                         self.assignedMemberLabel = login.authn8.email + " • " + login.expected_team
                         self.credentialsProvisioned = true
                         do {
-                            try self.enrollmentStore.save(stored, issuer: client.issuer)
+                            if stored != pinned { try self.enrollmentStore.save(stored, issuer: client.issuer) }
                             self.provisioningMessage = "AuthN8 login assigned. No AuthN8 credentials need to be entered."
                         } catch {
                             self.provisioningMessage = "Assignment received. This Mac could not remember it for reopening."
@@ -1039,7 +1039,7 @@ class DemoViewModel: ObservableObject {
                 self.assignedLogin = login
                 let updated = StoredEnrollment(invitation: saved.invitation, login: login)
                 self.enrollment = updated
-                try? self.enrollmentStore.save(updated, issuer: client.issuer)
+                if updated != saved { try? self.enrollmentStore.save(updated, issuer: client.issuer) }
                 self.provisioningMessage = "Assigned sign-in prepared."
                 self.openDashboard()
             }

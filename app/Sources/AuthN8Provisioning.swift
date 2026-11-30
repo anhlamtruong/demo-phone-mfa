@@ -100,7 +100,7 @@ struct ProvisionedAuthN8Login: Decodable, CustomStringConvertible, CustomDebugSt
 
 // Persistence contains the assigned enrollment credential and identity pins,
 // never the AuthN8 password, OTP, API token, AWS key or browser cookies.
-struct StoredEnrollment: Codable, CustomStringConvertible, CustomDebugStringConvertible {
+struct StoredEnrollment: Codable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     let invitation: OnboardingInvitation
     let testerID: UUID
     let expectedTeam: String

@@ -13,7 +13,7 @@ struct SourceBrowserEnvironment {
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else { throw ChromeSetupError.chromeMissing }
             try run.open(chromeURL: url)
         }, driver: {
-            guard let process = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.google.Chrome" }) else { return nil }
+            guard let process = ChromeProcessLocator.application() else { return nil }
             return NativeSourceSignInDriver(pid: process.processIdentifier)
         })
     }

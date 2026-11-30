@@ -3,6 +3,22 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 
+enum ChromeProcessLocator {
+    static func application() -> NSRunningApplication? {
+        let candidates = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier == "com.google.Chrome" && !$0.isTerminated && $0.isFinishedLaunching && $0.activationPolicy == .regular
+        }
+        func windows(_ app: NSRunningApplication) -> Int {
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value) == .success else { return 0 }
+            return (value as? [AXUIElement])?.count ?? 0
+        }
+        return candidates.max { windows($0) < windows($1) }
+    }
+}
+
 struct AuthN8BrowserEnvironment {
     let open: (AuthN8BrowserRun) throws -> Void
     let signInDriver: () -> AuthN8SignInDriving?
@@ -13,7 +29,7 @@ struct AuthN8BrowserEnvironment {
             }
             try run.open(chromeURL: url)
         }, signInDriver: {
-            guard let chrome = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.google.Chrome" }) else { return nil }
+            guard let chrome = ChromeProcessLocator.application() else { return nil }
             return NativeAuthN8SignInDriver(pid: chrome.processIdentifier)
         })
     }
@@ -22,8 +38,8 @@ struct AuthN8BrowserEnvironment {
 // Public HTTPS sign-in forms only. Never opens extension-package surfaces,
 // reads browser storage, executes page scripts, or uses the clipboard.
 final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
-    private let pid: pid_t
-    private let application: AXUIElement
+    private var pid: pid_t
+    private var application: AXUIElement
     private var window: AXUIElement?
     private var tab: AXUIElement?
     private var writtenPasswordField: AXUIElement?
@@ -43,6 +59,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
         self.pid = pid
         application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.3)
+        FlowLog.shared.record(.browserDriver, counts: ["process_id": Int(pid)])
     }
     private func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var result: CFTypeRef?
@@ -219,13 +236,18 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     }
     private func bindLaunchWindow(run: AuthN8BrowserRun) -> Bool {
         guard window == nil, AXIsProcessTrusted() else { return false }
+        if let current = ChromeProcessLocator.application(), current.processIdentifier != pid {
+            pid = current.processIdentifier; application = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(application, 0.3)
+            FlowLog.shared.record(.browserDriver, run: run.id, counts: ["process_id": Int(pid)])
+        }
         let windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
         FlowLog.shared.record(.browserObservation, run: run.id, reason: "bootstrap", counts: ["windows": windows.count])
         for candidate in windows {
             let native = nodes(candidate, webContent: false)
             let fields = native.filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
             let pages = native.filter { role($0) == "AXWebArea" }
-            guard fields.count == 1, pages.count == 1, let page = pageURL(pages[0]),
+            guard fields.count == 1, pages.count == 1, let page = pageURL(pages[0]) ?? pageURL(candidate),
                   AuthN8SignInURLPolicy.trustedOrigin(page), page.path == "/robots.txt" else { continue }
             let rawAddress = text(fields[0], kAXValueAttribute)
             guard let address = URL(string: rawAddress.contains("://") ? rawAddress : "https://" + rawAddress),

@@ -7,6 +7,7 @@ enum FlowEvent: String {
     case brokerRequest, brokerResponse
     case transferState
     case authSignInState
+    case browserDriver
 }
 
 final class FlowLog {
@@ -34,7 +35,7 @@ final class FlowLog {
             "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation",
             "idle", "preparing", "capturing", "importing", "waitingForCode", "awaitingConfirmation", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap"])
         if let reason = reason, reasons.contains(reason) { item["reason"] = reason }
-        let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes", "status", "duration_ms", "network_error", "windows", "matches"]
+        let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes", "status", "duration_ms", "network_error", "windows", "matches", "process_id"]
         item["counts"] = counts.filter { allowedCounts.contains($0.key) }
         guard var data = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys]) else { return }
         data.append(10)
