@@ -48,7 +48,7 @@ protocol AuthN8ImportDriving: AuthN8SignInDriving {
 
 enum TransferState: Equatable {
     case idle, preparing, readingPhone, capturing, importing, waitingForCode, awaitingConfirmation, readyToConfirm, verified, cancelled
-    case needsTester, needsReconciliation, sourceNotVisible, failed
+    case paused, needsTester, needsReconciliation, sourceNotVisible, failed
     var message: String {
         switch self {
         case .idle: return "Ready to prepare the AuthN8 transfer."
@@ -60,7 +60,8 @@ enum TransferState: Equatable {
         case .awaitingConfirmation: return "Paste the fresh AuthN8 code into the service's confirmation field. Wait for Code detected before confirming there."
         case .readyToConfirm: return "Code detected: the service field contains the fresh AuthN8 code. Confirm in the service now; the app will check the result."
         case .verified: return "The service confirmed the authenticator change."
-        case .cancelled: return "Transfer paused. Any completed AuthN8 import is retained."
+        case .paused: return "Transfer paused. Resume continues from the saved import, if one was created."
+        case .cancelled: return "Transfer cancelled. Any completed AuthN8 import is retained."
         case .needsTester: return "Open authenticator setup in the service window. The app will watch for its QR code."
         case .needsReconciliation: return "An earlier import may already exist. Check it in AuthN8 before creating another."
         case .failed: return "The last step could not be verified. Review the current browser window before continuing."
@@ -136,6 +137,9 @@ final class AuthenticatorTransferController {
     private let enrollment: StoredEnrollment
     private let store = TransferReceiptStore()
     private let gate = AuthN8SignInGate()
+    private let lifecycleLock = NSLock()
+    private var paused = false
+    private var resumeTicket: UUID?
     private let worker = DispatchQueue(label: "com.demo.mfa.transfer")
     private let readPhone: SourceSignInController.ReadPhone
     private var receipt: TransferReceipt?
@@ -153,21 +157,60 @@ final class AuthenticatorTransferController {
     }
     private var allowed: Bool { gate.allowed && Date().timeIntervalSince1970 < enrollment.expiresAt }
     private func update(_ state: TransferState) {
+        guard gate.allowed || state == .paused || state == .cancelled else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.gate.allowed || state == .cancelled else { return }
+            guard let self = self, self.gate.allowed || state == .paused || state == .cancelled else { return }
             self.state = state
             FlowLog.shared.record(.transferState, service: self.sourceRun.service, run: self.sourceRun.id,
                                   reason: String(describing: state))
             self.onUpdate?(state)
         }
     }
-    func cancel() { gate.set(false); destination.suspendActions(); code = nil; update(.cancelled) }
+    func pause() {
+        guard state != .verified && state != .cancelled else { return }
+        lifecycleLock.lock(); paused = true; resumeTicket = nil; gate.set(false); lifecycleLock.unlock()
+        source.suspendActions(); destination.suspendActions(); code = nil; update(.paused)
+    }
+    func resume() {
+        lifecycleLock.lock()
+        guard paused else { lifecycleLock.unlock(); return }
+        paused = false
+        let ticket = UUID(); resumeTicket = ticket
+        lifecycleLock.unlock()
+        // Let the stopped worker return before reopening its gate. Otherwise
+        // a fast Pause/Resume could reactivate the old run and start a second.
+        worker.async { [weak self] in
+            guard let self = self else { return }
+            self.lifecycleLock.lock()
+            let current = self.resumeTicket == ticket
+            if current { self.resumeTicket = nil; self.gate.set(true) }
+            self.lifecycleLock.unlock()
+            guard current, self.allowed else { return }
+            self.source.resumeActions(); self.run()
+        }
+    }
+    func cancel() {
+        lifecycleLock.lock(); paused = false; resumeTicket = nil; gate.set(false); lifecycleLock.unlock()
+        source.suspendActions(); destination.suspendActions(); code = nil; update(.cancelled)
+    }
     func start() { worker.async { [weak self] in self?.run() } }
     private func run() {
         do {
+            guard allowed else { return }
             destination.resumeActions()
-            if try store.load(assignment: enrollment.invitation.runID, service: sourceRun.service, identity: credentials.identity) != nil {
-                update(.needsReconciliation); return
+            if var saved = try store.load(assignment: enrollment.invitation.runID, service: sourceRun.service, identity: credentials.identity) {
+                receipt = saved
+                if saved.stage == "verified" { update(.verified); return }
+                if saved.stage == "importPending" {
+                    guard allowed, destination.openImportedRecord(run: destinationRun, name: saved.name,
+                        expectedTeam: enrollment.expectedTeam, allowed: { self.allowed }),
+                        destination.readImportedCode(run: destinationRun, name: saved.name,
+                        expectedTeam: enrollment.expectedTeam, allowed: { self.allowed }) != nil else {
+                        update(.needsReconciliation); return
+                    }
+                    saved.stage = "imported"; try store.save(saved, identity: credentials.identity); receipt = saved
+                }
+                freshCode(); return
             }
             update(.preparing)
             guard source.focus(run: sourceRun, allowed: { self.allowed }) else { update(.sourceNotVisible); return }
@@ -189,6 +232,7 @@ final class AuthenticatorTransferController {
                         var result: Result<SourcePhoneCode, PhoneBridgeFailure>?
                         var request: PhoneOperationRequest?
                         DispatchQueue.main.async {
+                            guard self.allowed else { signal.signal(); return }
                             request = self.readPhone(self.sourceRun.service, self.credentials.totpAccount ?? self.credentials.username) { value in result = value; signal.signal() }
                         }
                         let timeout = Date().addingTimeInterval(310)

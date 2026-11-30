@@ -13,11 +13,23 @@ import time
 from urllib.parse import urlsplit
 
 
-def method_picker_trace(choices, menus):
+def method_picker_trace(choices, menus, page):
     """Retain structural diagnostics only, never page text or field values."""
     path = os.environ.get("MFA_FLOW_LOG_FILE") or os.path.expanduser("~/Library/Application Support/MFAOnboarding/Logs/flow.jsonl")
+    # HTML field attributes identify a changed form without exposing values.
+    fields = []
+    for field in page.locator("input").filter(visible=True).all():
+        record = {}
+        for key in ("type", "name", "id", "autocomplete", "inputmode"):
+            value = field.get_attribute(key)
+            if value and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,39}", value):
+                record[key] = value
+        fields.append(record)
+    route = urlsplit(page.url).path
+    route = route if re.fullmatch(r"/sessions/[a-z/-]{1,70}", route) else "other"
     data = (json.dumps({"time": time.time(), "component": "browser", "event": "methodPicker",
-                        "counts": {"authenticator_choices": choices, "method_menus": menus}}, separators=(",", ":")) + "\n").encode()
+                        "counts": {"authenticator_choices": choices, "method_menus": menus},
+                        "route": route, "fields": fields}, separators=(",", ":")) + "\n").encode()
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
@@ -193,7 +205,9 @@ class AuthN8Browser:
             if "Account Setup" in self.text():
                 skip = self.page.get_by_role("button", name=re.compile(r"^Skip(?: for now)?$"))
                 if skip.count() == 1: skip.click()
-            self.page.goto("https://authn8.com/account/list", wait_until="domcontentloaded")
+            # Account management is a table of edit links. OTP cards, headings
+            # and Reveal controls are on Dashboard.
+            self.page.goto("https://authn8.com/dashboard", wait_until="domcontentloaded")
             self.page.get_by_role("heading", name=name, exact=True).wait_for(state="visible")
             return {"ok": True}
         if op == "read_code":
@@ -236,9 +250,14 @@ class AuthN8Browser:
         password = one(["input[type=password]"])
         code = one(["input[autocomplete=one-time-code]", "input[name=otp]", "input[name=app_otp]", "input[name=approvals_code]"])
         if code is None:
-            loc = page.get_by_role("textbox", name=re.compile(r"^(?:Enter the verification code|Authentication code|Verification code|Enter code|Code|Login code)$", re.I)).filter(visible=True)
+            loc = page.get_by_role("textbox", name=re.compile(r"^(?:Enter (?:the )?(?:verification )?code|Authentication code|Verification code|Code|Login code|6.digit code)$", re.I)).filter(visible=True)
             if loc.count() == 1: code = loc
-        submit = page.get_by_role("button", name=re.compile(r"^(?:Sign in|Log in|Login|Next|Continue|Verify|Confirm)$", re.I)).filter(visible=True)
+        submit_scope = page
+        anchor = code if code is not None else password if password is not None else user
+        if anchor is not None:
+            form = anchor.locator("xpath=ancestor::form[1]")
+            if form.count() == 1: submit_scope = form
+        submit = submit_scope.get_by_role("button", name=re.compile(r"^(?:Sign in|Log in|Login|Next|Continue|Verify(?: code)?|Confirm)$", re.I)).filter(visible=True)
         if submit.count() != 1: return None
         if user is not None and password is not None: return ("primary", [user, password], submit)
         if user is not None and password is None and code is None: return ("username", [user], submit)
@@ -259,12 +278,15 @@ class AuthN8Browser:
         form = self.source_form()
         if form: return {"state": "form", "kind": form[0]}
         url = urlsplit(page.url)
-        if self.source_service == "github" and (url.path.startswith("/sessions/two-factor") or "two-factor authentication" in lower or "confirm access" in lower):
-            choice_label = re.compile(r"^(?:Use (?:your |an? )?(?:authenticator|authentication) app|Authenticator app)$", re.I)
+        if self.source_service == "github" and (url.path.startswith("/sessions/two-factor") or "confirm access" in lower):
+            choice_label = re.compile(r"(?:authenticator|authentication) (?:app|code)", re.I)
             choices = page.get_by_role("button", name=choice_label).or_(
-                page.get_by_role("link", name=choice_label)).filter(visible=True)
-            menus = page.get_by_text(re.compile(r"^(?:Having problems\?|More options|Try another method)$", re.I)).filter(visible=True)
-            method_picker_trace(choices.count(), menus.count())
+                page.get_by_role("link", name=choice_label)).or_(
+                page.get_by_role("menuitem", name=choice_label)).or_(
+                page.locator('a[href="/sessions/two-factor/app"], a[href^="/sessions/two-factor/app?"]')).filter(visible=True)
+            menu_label = re.compile(r"Having problems\?|More options|Try another method|Use (?:a )?different (?:method|verification method)", re.I)
+            menus = page.get_by_role("button", name=menu_label).or_(page.locator("summary").filter(has_text=menu_label)).filter(visible=True)
+            method_picker_trace(choices.count(), menus.count(), page)
             if choices.count() == 1 and "login-authenticator" not in self.source_advanced:
                 self.check(); choices.click(); self.source_advanced.add("login-authenticator")
                 self.source_settle_until = time.monotonic() + 1
@@ -322,7 +344,18 @@ class AuthN8Browser:
                 self.source_ensure(request)
                 if not isinstance(value, str) or len(value) > 4096: raise ValueError("invalid_value")
                 field.fill(value)
-            self.source_ensure(request); form[2].click()
+            self.source_ensure(request)
+            # GitHub may submit an OTP as soon as its last digit is filled.
+            # Reacquire the form so we do not wait on its detached Verify button.
+            current = self.source_form()
+            if current is not None:
+                if current[0] != request["kind"]: return {"ok": True}
+                from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+                try:
+                    current[2].click(timeout=2000)
+                except PlaywrightTimeoutError:
+                    self.source_ensure(request)
+                    if self.source_form() is not None: raise
             body = page.locator("body").inner_text().lower()
             if any(x in body for x in ("incorrect password", "wrong password", "incorrect username", "invalid username or password")):
                 self.source_submission_issue = "credentialsRejected"
@@ -359,7 +392,7 @@ class AuthN8Browser:
             image = Foundation.NSData.dataWithBytes_length_(data, len(data))
             reader = Vision.VNDetectBarcodesRequest.alloc().init()
             reader.setSymbologies_([Vision.VNBarcodeSymbologyQR])
-            handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(image, {})
+            handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(image, None)
             ok, error = handler.performRequests_error_([reader], None)
             values = [str(v.payloadStringValue()) for v in (reader.results() or []) if str(v.payloadStringValue()).startswith("otpauth://totp/")]
             if ok and error is None and len(values) == 1:

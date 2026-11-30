@@ -132,8 +132,10 @@ class SourceEvidenceTest(unittest.TestCase):
         header["x"], add["x"] = 85, 330
         boxes = [header, add, box("Search", 844), box("GitHub - Third-Party", 430), box("Google - Third-Party", 550)]
         self.assertTrue(app_identity(boxes, WINDOW, "duo"))
-        for index in range(len(boxes)):
+        for index in range(3):
             self.assertFalse(app_identity(boxes[:index] + boxes[index + 1:], WINDOW, "duo"))
+        self.assertTrue(app_identity(boxes[:4], WINDOW, "duo"))
+        self.assertFalse(app_identity(boxes[:3], WINDOW, "duo"))
         boxes[0]["x"] = 350
         self.assertFalse(app_identity(boxes, WINDOW, "duo"))
 

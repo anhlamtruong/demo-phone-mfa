@@ -56,7 +56,7 @@ struct SourceSignInView: View {
                     Text("Sign-in is complete. Prepare the authenticator in AuthN8, then confirm the change at the service.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                     Button("Prepare transfer to AuthN8") { vm.prepareAuthenticatorTransfer() }
-                        .disabled(vm.transferBusy || vm.transferState == .awaitingConfirmation || vm.transferState == .readyToConfirm || vm.transferState == .verified)
+                        .disabled(vm.transferBusy || vm.transferState == .paused || vm.transferState == .awaitingConfirmation || vm.transferState == .readyToConfirm || vm.transferState == .verified)
                 }
             }
             if vm.transferState != .idle {
@@ -69,7 +69,17 @@ struct SourceSignInView: View {
                         Button("Check service result") { vm.checkTransferResult() }
                     }
                 }
-                Button("Pause transfer") { vm.cancelAuthenticatorTransfer() }
+                if vm.transferState == .paused {
+                    HStack {
+                        Button("Resume transfer") { vm.resumeAuthenticatorTransfer() }
+                        Button("Cancel transfer") { vm.cancelAuthenticatorTransfer() }
+                    }
+                } else if vm.transferState != .cancelled && vm.transferState != .verified {
+                    HStack {
+                        Button("Pause transfer") { vm.pauseAuthenticatorTransfer() }
+                        Button("Cancel transfer") { vm.cancelAuthenticatorTransfer() }
+                    }
+                }
             }
             Spacer()
             Button("Setup Checklist") { vm.pauseSourceSignIn(); vm.screen = .setup }

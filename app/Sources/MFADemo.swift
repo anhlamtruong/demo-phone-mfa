@@ -785,6 +785,8 @@ class DemoViewModel: ObservableObject {
         controller.start()
     }
     func cancelAuthenticatorTransfer() { pendingTransfer = false; transferController?.cancel() }
+    func pauseAuthenticatorTransfer() { transferController?.pause() }
+    func resumeAuthenticatorTransfer() { transferController?.resume() }
     func refreshTransferCode() { transferController?.refreshCode() }
     func checkTransferResult() { transferController?.checkServiceResult() }
     func copyTransferCode() {

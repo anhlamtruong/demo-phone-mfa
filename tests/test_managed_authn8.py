@@ -7,6 +7,25 @@ from backend.managed_authn8 import AuthN8Browser, main, source_url_allowed, trus
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_otp_auto_submission_does_not_click_a_detached_verify_button(self):
+        browser = AuthN8Browser()
+        class Page:
+            url = "https://github.com/sessions/two-factor/app"
+            def locator(self, selector): return self
+            def inner_text(self): return "Signed in"
+        class Field:
+            def fill(self, value):
+                browser.source_page.url = "https://github.com/"
+                browser.source_form = lambda: None
+        class DetachedButton:
+            def click(self, **kw): raise AssertionError("Clicked the completed login form")
+        browser.source_page = Page()
+        browser.source_service = "github"
+        browser.source_run = "fixture-run"
+        browser.source_form = lambda: ("totp", [Field()], DetachedButton())
+        result = browser.source_call({"op": "source_submit", "run": "fixture-run", "kind": "totp", "values": ["123456"]})
+        self.assertEqual(result, {"ok": True})
+
     def test_destination_scope(self):
         self.assertTrue(trusted("https://authn8.com/profile"))
         for value in ("http://authn8.com/profile", "https://authn8.com.attacker.invalid/", "https://user@authn8.com/", "https://authn8.com:444/"):

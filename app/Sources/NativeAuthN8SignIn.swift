@@ -515,7 +515,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             guard skip.count == 1, allowed(), clickCenter(skip[0], allowed: allowed) else { break }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        guard transferNavigate(URL(string: "https://authn8.com/account/list")!, run: run, allowed: allowed) else { return false }
+        guard transferNavigate(URL(string: "https://authn8.com/dashboard")!, run: run, allowed: allowed) else { return false }
         let deadline = Date().addingTimeInterval(20)
         while allowed() && Date() < deadline {
             if let (_, content) = transferContent(expectedTeam: expectedTeam), content.contains(where: { role($0) == "AXHeading" && labelled($0, name) }) { return true }

@@ -95,7 +95,9 @@ def app_identity(boxes, window, source_id):
         third_party = [b for b in boxes if in_band(b, window, 0.25, 0.91)
                        and b["y"] > header["y"] + 20
                        and re.search(r"\bthird-(?:party|darty)$", normalized(b["text"]))]
-        return add and search and len(third_party) >= 2
+        # An expanded first account can occupy almost the whole list. The
+        # Accounts/Add/Search signature still identifies Duo with one row.
+        return add and search and len(third_party) >= 1
     if source_id == "google":
         return "google authenticator" in top or ("google" in top and "authenticator" in top)
     if source_id == "microsoft":
@@ -214,6 +216,13 @@ class PhoneSourceDiscovery:
             try:
                 boxes, window = self.view()
                 verified = self.confirm_duo_view(boxes, window)
+                if not verified and any(re.fullmatch(r"accounts\s*\(\d+\)", normalized(b["text"])) for b in boxes):
+                    # A transition frame may contain the header before Vision
+                    # reliably reads the expanded first account. Do not leave
+                    # an already open Duo list because of that one OCR frame.
+                    self.settle()
+                    boxes, window = self.view()
+                    verified = self.confirm_duo_view(boxes, window)
                 if verified:
                     boxes, window = verified
                     return ("locked", "tester_unlock_required") if locked_view(boxes, window) else ("detected", "app_identity_verified")
