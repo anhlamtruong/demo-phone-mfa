@@ -74,7 +74,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             let node = nodes[index]; index += 1
             if role(node) == kAXTextFieldRole || role(node) == "AXSecureTextField" { continue }
             if role(node) == "AXWebArea" && !web { continue }
-            if value(node, "AXHidden") as? Bool == true { continue }
+            if web && value(node, "AXHidden") as? Bool == true { continue }
             nodes.append(contentsOf: (value(node, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(2400 - nodes.count))
         }
         return nodes

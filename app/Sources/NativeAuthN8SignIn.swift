@@ -119,7 +119,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             let node = queue[index]; index += 1
             if role(node) == kAXTextFieldRole || role(node) == "AXSecureTextField" { continue }
             if role(node) == "AXWebArea" && !webContent { continue }
-            if (value(node, "AXHidden") as? Bool) == true { continue }
+            if webContent && (value(node, "AXHidden") as? Bool) == true { continue }
             let children = value(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
             queue.append(contentsOf: children.prefix(limit - queue.count))
         }
@@ -278,12 +278,24 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             if let candidate = element(application, key), !windows.contains(where: { same($0, candidate) }) { windows.append(candidate) }
         }
         FlowLog.shared.record(.browserObservation, run: run.id, reason: "bootstrap", counts: ["windows": windows.count])
+        var fieldCount = 0, pageCount = 0, markerCount = 0
         for candidate in windows {
+            // A title can locate our public, nonce-tagged bootstrap window.
+            // It does not authorize a credential write: the real page URL is
+            // still checked after activation and before any sign-in action.
+            if allowed(), text(candidate, kAXTitleAttribute).contains(run.marker),
+               let running = NSRunningApplication(processIdentifier: pid) {
+                running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+                if allowed() { AXUIElementPerformAction(candidate, kAXRaiseAction as CFString) }
+                if allowed() { AXUIElementSetAttributeValue(candidate, kAXMainAttribute as CFString, kCFBooleanTrue) }
+            }
             let native = nodes(candidate, webContent: false)
             let fields = native.filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
             let pages = native.filter { role($0) == "AXWebArea" }
+            fieldCount += fields.count; pageCount += pages.count
             guard fields.count == 1, pages.count == 1 else { continue }
             let rawAddress = text(fields[0], kAXValueAttribute)
+            if rawAddress.contains(run.marker) { markerCount += 1 }
             guard let address = URL(string: rawAddress.contains("://") ? rawAddress : "https://" + rawAddress),
                   AuthN8SignInURLPolicy.trustedOrigin(address), address.path == "/robots.txt",
                   address.fragment == run.marker else { continue }
@@ -305,6 +317,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             launchNavigationPending = true
             return true
         }
+        FlowLog.shared.record(.browserObservation, run: run.id, reason: "bootstrap", counts: ["fields": fieldCount, "pages": pageCount, "markers": markerCount])
         if allowed(), menuFocusAttempts < 3, Date().timeIntervalSince(bootstrapStarted) > 2 {
             menuFocusAttempts += 1
             bringLaunchWindowFromMenu(run: run, allowed: allowed)
@@ -323,6 +336,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
                 title.contains("authn8.com/robots.txt") && (title.contains(run.marker) || title.lowercased().contains(suffix))
             }
         }
+        FlowLog.shared.record(.browserObservation, run: run.id, reason: "selection", counts: ["matches": targets.count])
         if targets.count == 1, allowed() { _ = AXUIElementPerformAction(targets[0], kAXPressAction as CFString) }
         else if allowed(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { _ = press(53) }
     }
