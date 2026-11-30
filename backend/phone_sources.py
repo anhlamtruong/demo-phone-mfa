@@ -108,6 +108,18 @@ def locked_view(boxes, window):
                           "mở khóa", "enter passcode"})
 
 
+def duo_list_candidate(boxes, window):
+    """Only a scroll candidate; the full header still must prove identity."""
+    search = any(in_band(b, window, 0.85, 0.98) and normalized(b["text"]) == "search" for b in boxes)
+    rows = sorted(b["y"] for b in boxes if in_band(b, window, 0.10, 0.90)
+                  and re.search(r"\bthird-(?:party|darty)$", normalized(b["text"])))
+    distinct = []
+    for y in rows:
+        if not distinct or y - distinct[-1] > 30:
+            distinct.append(y)
+    return search and len(distinct) >= 2
+
+
 class PhoneSourceDiscovery:
     def __init__(self, api):
         self.api = api
@@ -146,6 +158,19 @@ class PhoneSourceDiscovery:
     def settle(self):
         self.call("wait_stable", timeout=2, interval=0.25)
 
+    def confirm_duo_view(self, boxes, window):
+        # Duo keeps its list position across launches. A lower page is only
+        # enough to justify scrolling, never enough to claim app identity.
+        for step in range(9):
+            if app_identity(boxes, window, "duo"):
+                return boxes, window
+            if step == 8 or not duo_list_candidate(boxes, window) or not self.ready():
+                return None
+            self.call("scroll", "up", 0.5)
+            self.settle()
+            boxes, window = self.view()
+        return None
+
     def open_library_search(self):
         self.call("home")
         self.settle()
@@ -167,7 +192,9 @@ class PhoneSourceDiscovery:
         if spec["id"] == "duo":
             try:
                 boxes, window = self.view()
-                if app_identity(boxes, window, "duo"):
+                verified = self.confirm_duo_view(boxes, window)
+                if verified:
+                    boxes, window = verified
                     return ("locked", "tester_unlock_required") if locked_view(boxes, window) else ("detected", "app_identity_verified")
             except Exception:
                 pass
@@ -179,6 +206,10 @@ class PhoneSourceDiscovery:
                 self.call("open_app", spec["name"])
                 self.settle()
                 boxes, window = self.view()
+                if spec["id"] == "duo":
+                    verified = self.confirm_duo_view(boxes, window)
+                    if verified:
+                        boxes, window = verified
                 if app_identity(boxes, window, spec["id"]):
                     return ("locked", "tester_unlock_required") if locked_view(boxes, window) else ("detected", "app_identity_verified")
             except Exception:
@@ -213,6 +244,10 @@ class PhoneSourceDiscovery:
         self.call("tap", candidate["x"], candidate["y"])
         self.settle()
         boxes, window = self.view()
+        if spec["id"] == "duo":
+            verified = self.confirm_duo_view(boxes, window)
+            if verified:
+                boxes, window = verified
         if locked_view(boxes, window):
             return "locked", "tester_unlock_required"
         if app_identity(boxes, window, spec["id"]):

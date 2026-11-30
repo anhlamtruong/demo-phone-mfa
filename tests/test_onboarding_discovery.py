@@ -26,6 +26,43 @@ def search(spec, *results):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def test_scrolled_duo_is_rewound_before_identity_is_accepted(self):
+        scrolls = []
+        candidate = [box("First - Third-Party", 250), box("Second - Third-Party", 400), box("Search", 840)]
+        header = [box("Duo Mobile", 180), box("Accounts (2)", 230)]
+        views = iter([(candidate, WINDOW), (header, WINDOW)])
+        scanner = PhoneSourceDiscovery({"connection_state": lambda: "ready", "find_window": lambda: WINDOW,
+            "scroll": lambda *args: scrolls.append(args), "open_app": lambda name: self.fail("Already-open Duo was relaunched")})
+        scanner.view = lambda: next(views)
+        scanner.settle = lambda: None
+        self.assertEqual(scanner.one(SOURCES[0]), ("detected", "app_identity_verified"))
+        self.assertEqual(scrolls, [("up", 0.5)])
+
+    def test_scrolled_candidate_without_header_is_not_app_proof(self):
+        scrolls = []
+        candidate = [box("First - Third-Party", 250), box("Second - Third-Party", 400), box("Search", 840)]
+        scanner = PhoneSourceDiscovery({"connection_state": lambda: "ready", "find_window": lambda: WINDOW,
+            "scroll": lambda *args: scrolls.append(args)})
+        scanner.view = lambda: (candidate, WINDOW)
+        scanner.settle = lambda: None
+        scanner.open_library_search = lambda: False
+        self.assertEqual(scanner.one(SOURCES[0]), ("needs_tester", "app_library_not_verified"))
+        self.assertEqual(len(scrolls), 8)
+
+    def test_search_result_opens_then_rewinds_duo_before_detection(self):
+        partial = [box("First - Third-Party", 250), box("Second - Third-Party", 400), box("Search", 840)]
+        views = iter([([], WINDOW), (search(SOURCES[0], "Duo Mobile"), WINDOW), (partial, WINDOW),
+                      ([box("Duo Mobile", 180), box("Accounts (2)", 230)], WINDOW)])
+        taps, scrolls = [], []
+        scanner = PhoneSourceDiscovery({"connection_state": lambda: "ready", "find_window": lambda: WINDOW,
+            "type_text": lambda *a, **kw: None, "tap": lambda *a: taps.append(a), "scroll": lambda *a: scrolls.append(a)})
+        scanner.view = lambda: next(views)
+        scanner.settle = lambda: None
+        scanner.open_library_search = lambda: True
+        self.assertEqual(scanner.one(SOURCES[0]), ("detected", "app_identity_verified"))
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(scrolls, [("up", 0.5)])
+
     def test_off_desktop_phone_does_not_activate_or_open_any_app(self):
         discovery = PhoneSourceDiscovery({"connection_state": lambda: "ready", "find_window": lambda: None,
             "activate": lambda: self.fail("Activated a phone on another desktop"),

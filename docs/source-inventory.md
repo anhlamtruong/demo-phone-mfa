@@ -97,3 +97,10 @@ The default selection list contains only the requested GitHub, Google and
 Facebook services; other/unidentified entries are available for inspection in
 a separate disclosure. This does not claim that unidentified rows have been
 migrated or that their services have been inferred.
+
+Duo also retains its scrolled list position across launches. Discovery may now
+scroll an observed multi-row third-party list upward, with a bounded retry
+count, but it still requires the full Duo Accounts header/layout before marking
+the app Detected. The partial list is navigation evidence only, not identity
+proof. This recovery applies both to an already-open app and a verified search
+result that opens at the previous scroll position.

@@ -63,7 +63,7 @@ def parse_discovery(stdout, skipped=()):
     diagnostic = data.get("diagnostic")
     if isinstance(diagnostic, dict) and isinstance(diagnostic.get("last_step"), str) \
             and isinstance(diagnostic.get("connection_kind"), str) and diagnostic.get("last_step") in {
-            "start", "activate", "open_app", "wait_stable", "screen", "find_window", "home", "tap", "swipe", "type_text"} \
+            "start", "activate", "open_app", "wait_stable", "screen", "find_window", "home", "tap", "swipe", "scroll", "type_text"} \
             and diagnostic.get("connection_kind") in {"ready", "not-running", "no-window", "blocked-other", "iphone-in-use", "connecting", "authentication-required", "toolbar-controls"}:
         result["diagnostic"] = {k: diagnostic[k] for k in ("last_step", "connection_kind")}
     return result
