@@ -12,8 +12,9 @@ struct ChromeProfile: Identifiable, Equatable {
     let incognitoAllowed: Bool?
     let supportsIncognito: Bool
     var id: String { directory }
+    var incognitoPermissionGranted: Bool { incognitoAllowed == true && supportsIncognito }
     var extensionReady: Bool {
-        extensionInstalled && extensionEnabled == true && incognitoAllowed == true && supportsIncognito
+        extensionInstalled && extensionEnabled == true && incognitoPermissionGranted
     }
     func extensionReady(in mode: AuthN8BrowserMode) -> Bool {
         mode == .incognito ? extensionReady : extensionInstalled && extensionEnabled == true
@@ -29,6 +30,12 @@ enum ChromeSetupError: Error { case invalidProfile, invalidConfiguration, chrome
 
 struct ChromeProfileCatalog {
     static let extensionID = "ipnfemllapobjfgllefbepfiemhoaial"
+    static var installedMajorVersion: Int? {
+        let url = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.google.Chrome" })?.bundleURL
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome")
+        guard let url = url, let version = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return nil }
+        return version.split(separator: ".").first.flatMap { Int($0) }
+    }
     static var defaultRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Google/Chrome")
@@ -57,7 +64,36 @@ struct ChromeProfileCatalog {
         return settings[extensionID] as? [String: Any]
     }
 
-    static func load(root: URL = defaultRoot) throws -> [ChromeProfile] {
+    private static func integer(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, number.doubleValue.rounded() == number.doubleValue else { return nil }
+        return number as? Int
+    }
+
+    static func configuredEnabled(_ settings: [String: Any]?, chromeMajorVersion: Int?, registeredCodePresent: Bool) -> Bool? {
+        guard let settings = settings else { return nil }
+        // Nonzero or malformed blocklist metadata cannot produce a green check,
+        // including greylist states that require Chrome/user policy decisions.
+        for field in ["blacklist_state", "omaha_blocklist_state", "extension_telemetry_service_blocklist_state"] {
+            if settings[field] != nil {
+                guard let value = integer(settings[field]), value >= 0 else { return nil }
+                if value != 0 { return false }
+            }
+        }
+        if let state = settings["state"] {
+            guard let value = integer(state), (0...4).contains(value) else { return nil }
+            return value == 1
+        }
+        // Verified against Chromium 158 ExtensionPrefs: IsExtensionDisabled
+        // tests whether disable reasons are nonempty; clearing reasons removes
+        // the pref. Do not infer this schema for other unverified versions.
+        guard chromeMajorVersion == 158, registeredCodePresent else { return nil }
+        guard let raw = settings["disable_reasons"] else { return true }
+        guard let reasons = raw as? [Any], reasons.allSatisfy({ integer($0) != nil }) else { return nil }
+        return reasons.isEmpty
+    }
+
+    static func load(root: URL = defaultRoot, chromeMajorVersion: Int? = ChromeProfileCatalog.installedMajorVersion) throws -> [ChromeProfile] {
         let state = try object(at: root.appendingPathComponent("Local State"))
         guard let profile = state["profile"] as? [String: Any],
               let entries = profile["info_cache"] as? [String: Any] else {
@@ -82,8 +118,19 @@ struct ChromeProfileCatalog {
             let manifests = versions.compactMap { try? object(at: $0.appendingPathComponent("manifest.json")) }
             let installed = !manifests.isEmpty
             let supported = installed && manifests.allSatisfy { ($0["incognito"] as? String) != "not_allowed" }
-            let stateValue = preferences?["state"] as? Int
-            let enabled: Bool? = stateValue.map { $0 == 1 }
+            let registeredPath = preferences?["path"] as? String
+            let registeredVersion = (preferences?["manifest"] as? [String: Any])?["version"] as? String
+            let registeredCodePresent = registeredPath.map { path in
+                let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+                guard parts.count == 2, parts[0] == Substring(extensionID), !parts[1].isEmpty,
+                      parts[1] != ".", parts[1] != "..", !path.contains("\\"),
+                      integer(preferences?["location"]) == 1,
+                      let registeredVersion = registeredVersion else { return false }
+                let manifest = try? object(at: extensionBase.appendingPathComponent(String(parts[1])).appendingPathComponent("manifest.json"))
+                return manifest?["version"] as? String == registeredVersion
+            } ?? false
+            let enabled = configuredEnabled(preferences, chromeMajorVersion: chromeMajorVersion,
+                registeredCodePresent: installed && registeredCodePresent)
             let allowed = preferences?["incognito"] as? Bool
             let metadata = entries[directory] as? [String: Any]
             return ChromeProfile(directory: directory, name: metadata?["name"] as? String ?? directory,

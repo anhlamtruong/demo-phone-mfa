@@ -516,7 +516,9 @@ class DemoViewModel: ObservableObject {
         do {
             chromeProfiles = try chromeProfileAccess.load()
             chromeProfileAccessOK = true
-            browserSetupMessage = "Select the profile containing your AuthN8 extension."
+            browserSetupMessage = selectedProfile?.extensionInstalled == true && selectedProfile?.extensionEnabled == nil
+                ? "Chrome's extension status could not be verified. Check the selected profile in Chrome."
+                : "Select the profile containing your AuthN8 extension."
         } catch ChromeProfileAccessError.selectionRequired {
             chromeProfileAccessOK = false
             chromeProfiles = []
@@ -1086,7 +1088,7 @@ struct SetupView: View {
                 )
                 if vm.browserMode == .incognito { ChecklistRow(
                     title: "Extension Allowed in Incognito",
-                    isChecked: vm.selectedProfile?.extensionReady == true,
+                    isChecked: vm.selectedProfile?.incognitoPermissionGranted == true,
                     actionLabel: "Grant Access",
                     action: { vm.openExtensionSetup() },
                     actionEnabled: vm.selectedProfile != nil

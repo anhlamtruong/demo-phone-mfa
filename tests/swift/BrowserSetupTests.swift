@@ -45,6 +45,39 @@ struct BrowserSetupTests {
         do { _ = try access.acceptSelection(root.appendingPathComponent("Default")); check(false, "A profile subdirectory was accepted as the root") }
         catch ChromeProfileAccessError.unexpectedFolder { check(true, "Only the intended root can be selected") }
 
+        let modern: [String: Any] = ["incognito": true, "location": 1,
+            "manifest": ["version": "1.0"], "path": ChromeProfileCatalog.extensionID + "/1.0"]
+        try write(["extensions": ["settings": [ChromeProfileCatalog.extensionID: modern]]], base.appendingPathComponent("Secure Preferences"))
+        check(try ChromeProfileCatalog.load(root: root, chromeMajorVersion: 158)[1].extensionReady,
+              "Chromium 158 removes empty disable reasons instead of writing a legacy state")
+        for major in [157, 159] {
+            check(try ChromeProfileCatalog.load(root: root, chromeMajorVersion: major)[1].extensionEnabled == nil,
+                  "Do not assume an unverified Chrome version has the modern schema")
+        }
+        var escaped = modern; escaped["path"] = "../1.0"
+        try write(["extensions": ["settings": [ChromeProfileCatalog.extensionID: escaped]]], base.appendingPathComponent("Secure Preferences"))
+        check(try ChromeProfileCatalog.load(root: root, chromeMajorVersion: 158)[1].extensionEnabled == nil,
+              "Modern enabled inference requires registered code under the exact extension directory")
+        try write(settings, base.appendingPathComponent("Secure Preferences"))
+        check(ChromeProfileCatalog.configuredEnabled(["disable_reasons": []], chromeMajorVersion: 158, registeredCodePresent: true) == true,
+              "Empty reasons means configured enabled")
+        check(ChromeProfileCatalog.configuredEnabled(["disable_reasons": [1]], chromeMajorVersion: 158, registeredCodePresent: true) == false,
+              "A disable reason prevents readiness")
+        for malformed: Any in [true, "1", [true], ["1"]] {
+            check(ChromeProfileCatalog.configuredEnabled(["disable_reasons": malformed], chromeMajorVersion: 158, registeredCodePresent: true) == nil,
+                  "Malformed reasons remain unknown")
+        }
+        for field in ["blacklist_state", "omaha_blocklist_state", "extension_telemetry_service_blocklist_state"] {
+            check(ChromeProfileCatalog.configuredEnabled([field: 1, "state": 1], chromeMajorVersion: 158, registeredCodePresent: true) == false,
+                  "Blocklist metadata overrides enabled state")
+        }
+        check(ChromeProfileCatalog.configuredEnabled(["state": true], chromeMajorVersion: 158, registeredCodePresent: true) == nil,
+              "A JSON boolean is not a legacy integer state")
+        let permissionOnly = ChromeProfile(directory: "Default", name: "Fixture", extensionInstalled: true,
+            extensionEnabled: false, incognitoAllowed: true, supportsIncognito: true)
+        check(permissionOnly.incognitoPermissionGranted && !permissionOnly.extensionReady,
+              "An existing Incognito permission stays separate from extension enablement")
+
         try write(["incognito": "not_allowed"], manifestURL)
         check(try ChromeProfileCatalog.load(root: root)[1].extensionReady == false, "Manifest forbids Incognito")
         try write(["version": "1.0"], manifestURL)
