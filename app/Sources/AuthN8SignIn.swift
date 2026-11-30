@@ -83,6 +83,7 @@ enum AuthN8SignInURLPolicy {
 }
 
 protocol AuthN8SignInDriving: AnyObject {
+    func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage
     func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun,
         context: UUID, allowed: () -> Bool) -> Bool
@@ -92,6 +93,7 @@ protocol AuthN8SignInDriving: AnyObject {
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool
 }
 extension AuthN8SignInDriving {
+    func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool { allowed() }
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool { false }
 }
 
@@ -210,6 +212,7 @@ final class AuthN8SignInController {
         update(.cancelled)
         worker.async { [driver, run] in driver.clearTransientPassword(run: run) }
     }
+    func finishForImport() { gate.set(false); otpRequest?.cancel(); otpRequest = nil; credentials = nil }
     func tick() {
         guard gate.allowed, !state.isStopped, !inFlight, !requestingOTP else { return }
         guard clock().timeIntervalSince1970 < expiresAt else { stop(.expired); return }
@@ -310,7 +313,7 @@ final class AuthN8SignInController {
         inFlight = true
         worker.async { [weak self, driver, run, gate] in
             // The native driver also revalidates between field writes and Press.
-            let valid = gate.allowed && driver.observe(run: run) == expected
+            let valid = gate.allowed && driver.focus(run: run, allowed: { gate.allowed }) && driver.observe(run: run) == expected
             let performed = valid && action()
             if !performed { driver.clearTransientPassword(run: run) }
             DispatchQueue.main.async {

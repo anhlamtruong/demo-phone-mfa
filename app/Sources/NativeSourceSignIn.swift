@@ -2,6 +2,8 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import Vision
+import ScreenCaptureKit
 
 struct SourceBrowserEnvironment {
     let open: (SourceBrowserRun) throws -> Void
@@ -17,7 +19,7 @@ struct SourceBrowserEnvironment {
     }
 }
 
-final class NativeSourceSignInDriver: SourceSignInDriving {
+final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private let pid: pid_t
     private let application: AXUIElement
     private var boundWindow: AXUIElement?
@@ -28,6 +30,8 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
     private var passwordField: AXUIElement?
     private var diagnostic = "page"
     private var diagnosticCounts: [String: Int] = [:]
+    private var capturedSetup = false
+    private var advancedSetup = Set<String>()
 
     private struct Page {
         let state: SourceSignInPage
@@ -59,7 +63,10 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
     private func sameLocation(_ a: URL, _ b: URL, service: SourceService) -> Bool {
         guard service.permits(a), service.permits(b), let left = URLComponents(url: a, resolvingAgainstBaseURL: false),
               let right = URLComponents(url: b, resolvingAgainstBaseURL: false) else { return false }
-        return left.host == right.host && (left.path.isEmpty ? "/" : left.path) == (right.path.isEmpty ? "/" : right.path)
+        func host(_ value: String?) -> String? {
+            service == .facebook && value == "www.facebook.com" ? "facebook.com" : value
+        }
+        return host(left.host) == host(right.host) && (left.path.isEmpty ? "/" : left.path) == (right.path.isEmpty ? "/" : right.path)
             && left.queryItems == right.queryItems
     }
     private func descendants(_ root: AXUIElement, web: Bool) -> [AXUIElement] {
@@ -214,6 +221,10 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
     private func type(_ string: String, into field: AXUIElement, allowed: () -> Bool) -> Bool {
         guard allowed() else { return false }
         AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if !same(element(application, kAXFocusedUIElementAttribute), field) {
+            guard clickCenter(field) else { return false }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         guard same(element(application, kAXFocusedUIElementAttribute), field), press(0, flags: .maskCommand), press(51) else { return false }
         if secure(field) { passwordField = field }
         for scalar in string.unicodeScalars {
@@ -241,7 +252,17 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
         }
         for (field, string) in zip(page.fields, values) { guard type(string, into: field, allowed: unchanged) else { return false } }
         guard unchanged() else { return false }
-        return AXUIElementPerformAction(submit, kAXPressAction as CFString) == .success
+        return clickCenter(submit)
+    }
+    private func clickCenter(_ node: AXUIElement) -> Bool {
+        guard let rp = value(node, kAXPositionAttribute), CFGetTypeID(rp) == AXValueGetTypeID(),
+              let rs = value(node, kAXSizeAttribute), CFGetTypeID(rs) == AXValueGetTypeID() else { return false }
+        var p = CGPoint.zero, s = CGSize.zero
+        guard AXValueGetValue(rp as! AXValue, .cgPoint, &p), AXValueGetValue(rs as! AXValue, .cgSize, &s), s.width > 0, s.height > 0 else { return false }
+        let point = CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
+        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); return true
     }
     func navigate(to destination: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id)
@@ -262,5 +283,78 @@ final class NativeSourceSignInDriver: SourceSignInDriving {
         guard boundFront(), let window = boundWindow, let field = passwordField,
               descendants(window, web: true).contains(where: { same($0, field) && secure($0) }) else { return }
         if AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFString) == .success { passwordField = nil }
+    }
+
+    private func setupContent(run: SourceBrowserRun) -> [AXUIElement]? {
+        guard boundFront(), let window = boundWindow else { return nil }
+        let native = descendants(window, web: false)
+        let pages = native.filter { role($0) == "AXWebArea" }
+        let addresses = native.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
+        guard pages.count == 1, addresses.count == 1, let page = url(pages[0]), run.service.permits(page) else { return nil }
+        let address = text(addresses[0], kAXValueAttribute)
+        guard let visible = URL(string: address.contains("://") ? address : "https://" + address),
+              sameLocation(visible, page, service: run.service) else { return nil }
+        return descendants(pages[0], web: true)
+    }
+    func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), let content = setupContent(run: run) else { return false }
+        let labels: Set<String>
+        switch run.service {
+        case .github: labels = ["edit authenticator app"]
+        case .google: labels = ["authenticator", "authenticator app", "set up authenticator"]
+        case .facebook: labels = ["authentication app", "authenticator app"]
+        }
+        let actions = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) && labelled($0, labels) && enabled($0) }
+        guard actions.count == 1, allowed() else { return false }
+        return clickCenter(actions[0])
+    }
+    func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), let content = setupContent(run: run) else { return false }
+        let safeLabels: Set<String> = ["set up authenticator", "set up authenticator app", "add authenticator app", "change authenticator app"]
+        let actions = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) && labelled($0, safeLabels) && enabled($0) }
+        guard actions.count == 1, let label = labels(actions[0]).first(where: { safeLabels.contains(normalized($0)) }),
+              !advancedSetup.contains(label), allowed() else { return false }
+        advancedSetup.insert(label)
+        return clickCenter(actions[0])
+    }
+    func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation {
+        let page = locate(run: run, expectedIdentity: "")
+        if case .form = page.state { return .signIn(page.state) }
+        guard let content = setupContent(run: run) else { return .waiting }
+        let labels = content.filter { [kAXStaticTextRole, "AXHeading"].contains(role($0)) }.flatMap { self.labels($0) + [text($0, kAXValueAttribute)] }
+        let lower = labels.joined(separator: " ").lowercased()
+        if capturedSetup && (lower.contains("two-factor authentication updated") ||
+            (lower.contains("successfully") && (lower.contains("authenticator") || lower.contains("two-factor")))) { return .accepted }
+        guard lower.contains("qr") || lower.contains("scan") else { return .waiting }
+        guard let image = captureBoundWindow(), setupContent(run: run) != nil else { return .waiting }
+        let request = VNDetectBarcodesRequest(); request.symbologies = [.qr]
+        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return .waiting }
+        let materials = (request.results ?? []).compactMap { $0.payloadStringValue }.compactMap { try? AuthenticatorMaterial(uri: $0, service: run.service) }
+        guard materials.count == 1 else { return .waiting }
+        capturedSetup = true
+        return .material(materials[0])
+    }
+    private func captureBoundWindow() -> CGImage? {
+        guard #available(macOS 14.0, *), let window = boundWindow, boundFront(),
+              let rp = value(window, kAXPositionAttribute), let rs = value(window, kAXSizeAttribute),
+              CFGetTypeID(rp) == AXValueGetTypeID(), CFGetTypeID(rs) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero, size = CGSize.zero
+        guard AXValueGetValue(rp as! AXValue, .cgPoint, &point), AXValueGetValue(rs as! AXValue, .cgSize, &size) else { return nil }
+        let done = DispatchSemaphore(value: 0)
+        var image: CGImage?
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
+            let candidates = content?.windows.filter { candidate in
+                candidate.owningApplication?.processID == self.pid && abs(candidate.frame.minX - point.x) < 4 &&
+                    abs(candidate.frame.minY - point.y) < 4 && abs(candidate.frame.width - size.width) < 4 && abs(candidate.frame.height - size.height) < 4
+            } ?? []
+            guard candidates.count == 1 else { done.signal(); return }
+            let configuration = SCStreamConfiguration()
+            configuration.width = Int(size.width * 2); configuration.height = Int(size.height * 2); configuration.showsCursor = false
+            SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: candidates[0]), configuration: configuration) { result, _ in
+                image = result; done.signal()
+            }
+        }
+        guard done.wait(timeout: .now() + 8) == .success else { return nil }
+        return boundFront() ? image : nil
     }
 }

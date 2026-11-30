@@ -53,3 +53,8 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
     -o "$TASK_TEST_BUILD/source-code-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/SourceCodeTransportTests.swift"
 "$TASK_TEST_BUILD/source-code-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -framework Vision -framework ScreenCaptureKit -o "$TASK_TEST_BUILD/transfer-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/AuthenticatorTransferTests.swift"
+"$TASK_TEST_BUILD/transfer-tests"

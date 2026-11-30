@@ -129,6 +129,13 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var sourceLoginState: SourceSignInState = .waiting
     @Published private(set) var sourceLoginStates: [SourceService: SourceSignInState] = [:]
     private var sourceSignInController: SourceSignInController?
+    private var sourceDriverForTransfer: SourceEnrollmentDriving?
+    private var destinationDriverForTransfer: AuthN8ImportDriving?
+    private var transferController: AuthenticatorTransferController?
+    private var pendingTransfer = false
+    @Published var transferState: TransferState = .idle
+    @Published var transferMessage = ""
+    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .waitingForCode, .needsTester].contains(transferState) }
     private let sourceBrowserEnvironment: SourceBrowserEnvironment
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
@@ -187,6 +194,7 @@ class DemoViewModel: ObservableObject {
     @Published var selectedProfileID = "" {
         didSet {
             if oldValue != selectedProfileID {
+                cancelAuthenticatorTransfer()
                 sourceSignInController?.pause(.contextChanged)
                 cancelAuthN8SignIn()
                 authn8Observation = .unknown
@@ -496,6 +504,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func cancelProvisioning() {
+        cancelAuthenticatorTransfer()
         sourceSignInController?.cancel(); sourceSignInController = nil; sourceLogins = [:]
         migrationCheckpoint = nil
         checkpointMessage = ""
@@ -556,7 +565,7 @@ class DemoViewModel: ObservableObject {
         mirroringOpen = phoneMirroring.isRunning()
         if mirroringOpen { phoneLaunchMessage = "" }
         phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
-            busy: sourceScanRunning || inventoryRunning || isRunning || sourceLoginState == .readingPhone)
+            busy: sourceScanRunning || inventoryRunning || isRunning || sourceLoginState == .readingPhone || transferState == .readingPhone)
         chromeRunning = PermissionChecker.isChromeRunning()
         chromeInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") != nil
         do {
@@ -647,7 +656,7 @@ class DemoViewModel: ObservableObject {
     func checkPhoneConnection() {
         phoneMonitor.start()
         phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
-            busy: sourceScanRunning || inventoryRunning || isRunning)
+            busy: sourceScanRunning || inventoryRunning || isRunning || sourceLoginState == .readingPhone || transferState == .readingPhone)
     }
 
     func stopPollingChecks() {
@@ -696,6 +705,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func beginSourceSignIn(_ service: SourceService) {
+        transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
         guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service],
               let driver = sourceBrowserEnvironment.driver() else {
             sourceLoginMessage = "Complete Accessibility and Chrome profile setup, then load this service's login."
@@ -718,6 +728,7 @@ class DemoViewModel: ObservableObject {
                 self.sourceLoginStates[service] = state
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
+            sourceDriverForTransfer = driver as? SourceEnrollmentDriving
             screen = .serviceSignIn
             try sourceBrowserEnvironment.open(run)
             controller.tick()
@@ -729,6 +740,46 @@ class DemoViewModel: ObservableObject {
     func pauseSourceSignIn() { sourceSignInController?.pause() }
     func resumeSourceSignIn() { sourceSignInController?.resume() }
     func cancelSourceSignIn() { sourceSignInController?.cancel() }
+
+    func prepareAuthenticatorTransfer() {
+        guard let service = activeSourceService, sourceLoginState == .readyForMFA,
+              let sourceRun = sourceSignInController?.run, let credentials = sourceLogins[service],
+              let source = sourceDriverForTransfer, let enrollment = enrollment else {
+            transferMessage = "Complete the service sign-in first."; return
+        }
+        guard testerIdentityVerified, let run = browserRun, let destination = destinationDriverForTransfer else {
+            pendingTransfer = true; screen = .setup
+            transferMessage = "Verifying the assigned AuthN8 account before importing…"
+            openDashboard(); return
+        }
+        pendingTransfer = false
+        signInController?.finishForImport()
+        let controller = AuthenticatorTransferController(sourceRun: sourceRun, destinationRun: run,
+            source: source, destination: destination, credentials: credentials, enrollment: enrollment) { [weak self] service, account, completion in
+                guard let self = self, self.accessibilityOK, self.screenRecordingOK else { completion(.failure(.componentUnavailable)); return nil }
+                return self.phoneBridge.sourceCode(service: service, account: account, completion: completion)
+            }
+        transferController = controller
+        controller.onUpdate = { [weak self, weak controller] state in
+            guard let self = self, let controller = controller, self.transferController === controller else { return }
+            self.transferState = state; self.transferMessage = state.message
+        }
+        screen = .serviceSignIn; transferState = .preparing; transferMessage = TransferState.preparing.message
+        controller.start()
+    }
+    func cancelAuthenticatorTransfer() { pendingTransfer = false; transferController?.cancel() }
+    func refreshTransferCode() { transferController?.refreshCode() }
+    func checkTransferResult() { transferController?.checkServiceResult() }
+    func copyTransferCode() {
+        guard let code = transferController?.code, code.expiresAt > clock() else {
+            transferMessage = "That code expired. Request a fresh AuthN8 code."; return
+        }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code.value, forType: .string)
+        transferMessage = "Fresh AuthN8 code copied. Paste it into the service's confirmation field and confirm there."
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, code.expiresAt.timeIntervalSinceNow)) {
+            if NSPasteboard.general.string(forType: .string) == code.value { NSPasteboard.general.clearContents() }
+        }
+    }
 
     func startMigration() {
         guard allChecksPass, migrationCheckpoint != nil else {
@@ -1005,6 +1056,7 @@ class DemoViewModel: ObservableObject {
                 return self.fetchAssignedLoginOTP(completion: completion)
             }
         signInController = controller
+        destinationDriverForTransfer = driver as? AuthN8ImportDriving
         // Ownership transfers to the transient controller. Identity/expiry pins
         // remain in enrollment; no password is needed for readiness monitoring.
         assignedLogin = nil
@@ -1020,6 +1072,7 @@ class DemoViewModel: ObservableObject {
                 self.signInMethod = controller.didSubmitPassword
                     ? "Assigned credentials used in this session."
                     : "Existing browser session matched this assignment."
+                if self.pendingTransfer { DispatchQueue.main.async { self.prepareAuthenticatorTransfer() } }
             }
             else { self.authn8Observation = .unknown; self.extensionSessionVerified = false }
         }
@@ -1044,6 +1097,8 @@ class DemoViewModel: ObservableObject {
         signInController?.resume()
     }
     func cancelAuthN8SignIn() {
+        cancelAuthenticatorTransfer()
+        destinationDriverForTransfer = nil
         browserCredentialGeneration = nil
         browserCredentialRequest?.cancel()
         browserCredentialRequest = nil

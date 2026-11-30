@@ -21,7 +21,7 @@ struct AuthN8BrowserEnvironment {
 
 // Public HTTPS sign-in forms only. Never opens extension-package surfaces,
 // reads browser storage, executes page scripts, or uses the clipboard.
-final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
+final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
     private let pid: pid_t
     private let application: AXUIElement
     private var window: AXUIElement?
@@ -29,6 +29,9 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
     private var writtenPasswordField: AXUIElement?
     private var expectedIdentityEmail: String?
     private var context = UUID()
+    private func dashboard(_ url: URL, run: AuthN8BrowserRun) -> Bool {
+        AuthN8SignInURLPolicy.trustedOrigin(url) && ["/dashboard", "/dashboard/"].contains(url.path) && window != nil
+    }
 
     private struct LocatedPage {
         var observation: AuthN8SignInPage
@@ -121,7 +124,7 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
                 }
             }
         }
-        guard incognito == (run.mode == .incognito) else { return LocatedPage(observation: .paused(.contextChanged)) }
+        guard incognito == (run.mode == .incognito) else { return LocatedPage(observation: window == nil ? .waiting : .paused(.contextChanged)) }
         let selected = native.filter { role($0) == kAXTabGroupRole }.flatMap { group in
             nodes(group, webContent: false, limit: 200).filter { node in
                 [kAXRadioButtonRole, "AXTab"].contains(role(node)) &&
@@ -150,12 +153,12 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
             window = activeWindow; tab = selected[0]; context = UUID()
         }
         let isIdentityProfile = expectedIdentityEmail != nil && url.path == "/profile" && url.query == nil && url.fragment == nil
-        if !isFront && !run.matchesDashboard(url) && !isIdentityProfile { return LocatedPage(observation: .waiting) }
+        if !isFront && !dashboard(url, run: run) && !isIdentityProfile { return LocatedPage(observation: .waiting) }
         let content = nodes(pages[0], webContent: true)
         guard content.filter({ role($0) == "AXWebArea" }).count == 1 else {
             return LocatedPage(observation: .unsupported)
         }
-        if run.matchesDashboard(url) {
+        if dashboard(url, run: run) {
             writtenPasswordField = nil
             guard let team = teamName(content) else { return LocatedPage(observation: .unavailable) }
             return LocatedPage(observation: .dashboard(team: team))
@@ -201,7 +204,44 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
               emails.count == 1, passwords.count == 1, signIn.count == 1 else { return LocatedPage(observation: .unavailable) }
         return LocatedPage(observation: .primary(context: context), fields: [emails[0], passwords[0]], submit: signIn[0])
     }
-    func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { locate(run: run).observation }
+    func focus(run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), let window = window, let tab = tab, let running = NSRunningApplication(processIdentifier: pid) else { return false }
+        running.unhide(); running.activate(options: [.activateAllWindows])
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        AXUIElementPerformAction(tab, kAXPressAction as CFString)
+        let end = Date().addingTimeInterval(2)
+        while allowed() && Date() < end {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+               same(element(application, kAXFocusedWindowAttribute), window) { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
+    }
+    private func bindLaunchWindow(run: AuthN8BrowserRun) -> Bool {
+        guard window == nil, AXIsProcessTrusted() else { return false }
+        let windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        for candidate in windows {
+            let native = nodes(candidate, webContent: false)
+            let fields = native.filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
+            let pages = native.filter { role($0) == "AXWebArea" }
+            guard fields.count == 1, pages.count == 1,
+                  text(fields[0], kAXValueAttribute) == "about:blank#" + run.marker,
+                  let page = pageURL(pages[0]), page.scheme == "about", page.path == "blank" else { continue }
+            let selected = native.filter { [kAXRadioButtonRole, "AXTab"].contains(role($0)) &&
+                ((value($0, kAXValueAttribute) as? Bool) == true || (value($0, kAXSelectedAttribute) as? Bool) == true) }
+            guard selected.count == 1 else { continue }
+            window = candidate; tab = selected[0]; context = UUID()
+            guard focus(run: run, allowed: { true }) else { window = nil; tab = nil; return false }
+            func sameWindow() -> Bool { same(element(application, kAXFocusedWindowAttribute), candidate) }
+            guard typeInto(fields[0], string: run.signInURL.absoluteString, unchanged: sameWindow), sameWindow(), press(36) else { return false }
+            return true
+        }
+        return false
+    }
+    func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage {
+        if bindLaunchWindow(run: run) { return .waiting }
+        return locate(run: run).observation
+    }
 
     func openIdentityProfile(run: AuthN8BrowserRun, expectedTeam: String, expectedEmail: String, allowed: () -> Bool) -> Bool {
         guard allowed(), locate(run: run, requireFront: true).observation == .dashboard(team: expectedTeam),
@@ -298,5 +338,105 @@ final class NativeAuthN8SignInDriver: AuthN8SignInDriving {
         if AXUIElementSetAttributeValue(written, kAXValueAttribute as CFString, "" as CFString) == .success {
             writtenPasswordField = nil
         }
+    }
+
+    private func transferBound() -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let window = window, let tab = tab,
+              same(element(application, kAXFocusedWindowAttribute), window) else { return false }
+        let selected = nodes(window, webContent: false).filter { [kAXRadioButtonRole, "AXTab"].contains(role($0)) &&
+            ((value($0, kAXSelectedAttribute) as? Bool) == true || (value($0, kAXValueAttribute) as? Bool) == true) }
+        return selected.count == 1 && same(selected[0], tab)
+    }
+    private func transferContent(expectedTeam: String) -> (URL, [AXUIElement])? {
+        guard transferBound(), let window = window else { return nil }
+        let native = nodes(window, webContent: false), pages = native.filter { role($0) == "AXWebArea" }
+        let addresses = native.filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
+        guard pages.count == 1, addresses.count == 1, let url = pageURL(pages[0]), AuthN8SignInURLPolicy.trustedOrigin(url) else { return nil }
+        let raw = text(addresses[0], kAXValueAttribute)
+        guard let address = URL(string: raw.contains("://") ? raw : "https://" + raw), locationMatches(address, url) else { return nil }
+        let content = nodes(pages[0], webContent: true, limit: 5000)
+        guard teamName(content) == expectedTeam else { return nil }
+        return (url, content)
+    }
+    private func transferNavigate(_ url: URL, run: AuthN8BrowserRun, allowed: () -> Bool) -> Bool {
+        guard AuthN8SignInURLPolicy.trustedOrigin(url), allowed(), focus(run: run, allowed: allowed), let window = window else { return false }
+        let addresses = nodes(window, webContent: false).filter { role($0) == kAXTextFieldRole && labelled($0, "Address and search bar") }
+        guard addresses.count == 1, typeInto(addresses[0], string: url.absoluteString, unchanged: { allowed() && self.transferBound() }) else { return false }
+        return allowed() && transferBound() && press(36)
+    }
+    func openImport(run: AuthN8BrowserRun, expectedTeam: String, allowed: () -> Bool) -> Bool {
+        guard expectedIdentityEmail != nil, allowed(), focus(run: run, allowed: allowed) else { return false }
+        if locate(run: run).observation != .identity(team: expectedTeam, matchesAssignedEmail: true) {
+            guard transferNavigate(URL(string: "https://authn8.com/profile")!, run: run, allowed: allowed) else { return false }
+            let deadline = Date().addingTimeInterval(15)
+            while allowed() && Date() < deadline {
+                if locate(run: run).observation == .identity(team: expectedTeam, matchesAssignedEmail: true) { break }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+        guard locate(run: run).observation == .identity(team: expectedTeam, matchesAssignedEmail: true) else { return false }
+        return transferNavigate(URL(string: "https://authn8.com/account/manual-add")!, run: run, allowed: allowed)
+    }
+    func observeImport(run: AuthN8BrowserRun, name: String, expectedTeam: String) -> DestinationTransferObservation {
+        guard let (url, content) = transferContent(expectedTeam: expectedTeam) else { return .waiting }
+        let headings = content.filter { role($0) == "AXHeading" }
+        if url.path == "/account/manual-add", headings.contains(where: { labelled($0, "Add Account Manually") }) { return .form }
+        let matches = content.contains { labelled($0, name) || text($0, kAXValueAttribute) == name }
+        let accountPath = url.path.split(separator: "/").contains { UUID(uuidString: String($0)) != nil }
+        if matches && (accountPath || headings.contains(where: { labelled($0, "Account Setup") }) || url.path == "/account/list") { return .created }
+        return .waiting
+    }
+    func submitImport(run: AuthN8BrowserRun, name: String, material: AuthenticatorMaterial, expectedTeam: String, allowed: () -> Bool) -> Bool {
+        guard allowed(), case .form = observeImport(run: run, name: name, expectedTeam: expectedTeam),
+              let (_, content) = transferContent(expectedTeam: expectedTeam) else { return false }
+        let names = content.filter { role($0) == kAXTextFieldRole && labelled($0, "Account Name") }
+        let secrets = content.filter { [kAXTextFieldRole, "AXTextArea"].contains(role($0)) && labelled($0, "Secret Key or OTP URI") }
+        let submit = content.filter { role($0) == kAXButtonRole && labelled($0, "Add Account") && enabled($0) }
+        guard names.count == 1, secrets.count == 1, submit.count == 1 else { return false }
+        func unchanged() -> Bool {
+            guard allowed(), case .form = observeImport(run: run, name: name, expectedTeam: expectedTeam) else { return false }; return true
+        }
+        guard typeInto(names[0], string: name, unchanged: unchanged), typeInto(secrets[0], string: material.uri, unchanged: unchanged), unchanged() else { return false }
+        return clickCenter(submit[0])
+    }
+    func openImportedRecord(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> Bool {
+        guard allowed(), focus(run: run, allowed: allowed) else { return false }
+        // Sharing is optional. Keep this record private; do not grant team access.
+        for _ in 0..<3 {
+            guard let (_, content) = transferContent(expectedTeam: expectedTeam) else { break }
+            guard content.contains(where: { role($0) == "AXHeading" && labelled($0, "Account Setup") }) else { break }
+            let skip = content.filter { role($0) == kAXButtonRole && (labelled($0, "Skip") || labelled($0, "Skip for now")) && enabled($0) }
+            guard skip.count == 1, allowed(), clickCenter(skip[0]) else { break }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        guard transferNavigate(URL(string: "https://authn8.com/account/list")!, run: run, allowed: allowed) else { return false }
+        let deadline = Date().addingTimeInterval(20)
+        while allowed() && Date() < deadline {
+            if let (_, content) = transferContent(expectedTeam: expectedTeam), content.contains(where: { role($0) == "AXHeading" && labelled($0, name) }) { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
+    func readImportedCode(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> String? {
+        guard allowed(), let (_, content) = transferContent(expectedTeam: expectedTeam) else { return nil }
+        let headings = content.filter { role($0) == "AXHeading" && labelled($0, name) }
+        guard headings.count == 1 else { return nil }
+        var parent: AXUIElement? = headings[0]
+        for _ in 0..<8 {
+            guard let candidate = parent else { return nil }
+            let card = nodes(candidate, webContent: true, limit: 250)
+            let reveal = card.filter { role($0) == kAXButtonRole && labelled($0, "Reveal code for " + name) }
+            let hide = card.filter { role($0) == kAXButtonRole && labelled($0, "Hide code for " + name) }
+            if reveal.count + hide.count == 1 {
+                if reveal.count == 1, allowed() { _ = clickCenter(reveal[0]); Thread.sleep(forTimeInterval: 0.1) }
+                guard allowed(), transferContent(expectedTeam: expectedTeam) != nil else { return nil }
+                let values = Set(nodes(candidate, webContent: true, limit: 250).filter { role($0) == kAXStaticTextRole }.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
+                    .map { $0.replacingOccurrences(of: " ", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { $0.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil })
+                return values.count == 1 ? values.first : nil
+            }
+            parent = element(candidate, kAXParentAttribute)
+        }
+        return nil
     }
 }

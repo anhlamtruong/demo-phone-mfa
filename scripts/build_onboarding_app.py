@@ -59,7 +59,8 @@ def main():
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-module-name", "MFAOnboarding",
         "-target", platform.machine() + "-apple-macosx13.0", "-framework", "SwiftUI",
         "-framework", "AppKit", "-framework", "ApplicationServices", "-framework", "CoreGraphics",
-        "-framework", "Security", "-o", str(executable), *map(str, sources)], check=True)
+        "-framework", "Security", "-framework", "Vision", "-framework", "ScreenCaptureKit",
+        "-o", str(executable), *map(str, sources)], check=True)
     info = plistlib.loads((root / "app/Info.plist").read_bytes())
     info.update(CFBundleIdentifier="com.demo.mfa.onboarding", CFBundleName="MFA Onboarding",
         CFBundleDisplayName="MFA Onboarding", CFBundleVersion=command("git", "rev-list", "--count", "HEAD", cwd=root),

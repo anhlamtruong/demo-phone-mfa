@@ -30,7 +30,7 @@ struct SourceSignInView: View {
                     }
                     Spacer()
                     Button("Start \(item.name)") { vm.beginSourceSignIn(item) }
-                        .disabled(vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                        .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
                 }.padding(10).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
             }
             DisclosureGroup("Enter a service login") {
@@ -53,9 +53,23 @@ struct SourceSignInView: View {
                     Button("Cancel") { vm.cancelSourceSignIn() }
                 }
                 if vm.sourceLoginState == .readyForMFA {
-                    Text("Sign-in is complete. No account has been moved to AuthN8 yet.")
+                    Text("Sign-in is complete. Prepare the authenticator in AuthN8, then confirm the change at the service.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
+                    Button("Prepare transfer to AuthN8") { vm.prepareAuthenticatorTransfer() }
+                        .disabled(vm.transferBusy || vm.transferState == .awaitingConfirmation || vm.transferState == .verified)
                 }
+            }
+            if vm.transferState != .idle {
+                Divider()
+                Text(vm.transferMessage).font(.system(size: 12))
+                if vm.transferState == .awaitingConfirmation {
+                    HStack {
+                        Button("Copy fresh AuthN8 code") { vm.copyTransferCode() }
+                        Button("Refresh code") { vm.refreshTransferCode() }
+                        Button("Check service result") { vm.checkTransferResult() }
+                    }
+                }
+                Button("Pause transfer") { vm.cancelAuthenticatorTransfer() }
             }
             Spacer()
             Button("Setup Checklist") { vm.pauseSourceSignIn(); vm.screen = .setup }

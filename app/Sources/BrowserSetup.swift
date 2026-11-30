@@ -159,7 +159,7 @@ struct AuthN8BrowserRun: Equatable {
         return components.url!
     }
     var launchArguments: [String] {
-        ["--profile-directory=" + profileDirectory, mode == .incognito ? "--incognito" : "--new-window", signInURL.absoluteString]
+        ["--profile-directory=" + profileDirectory, "--new-window"] + (mode == .incognito ? ["--incognito"] : []) + ["about:blank#" + marker]
     }
     func matchesDashboard(_ url: URL) -> Bool {
         url.scheme == "https" && url.host == "authn8.com" && url.user == nil && url.password == nil
