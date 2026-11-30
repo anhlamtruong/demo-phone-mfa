@@ -82,12 +82,7 @@ struct PermissionChecker {
     }
 
     static func isScreenRecordingGranted() -> Bool {
-        let id = CGMainDisplayID()
-        guard let image = CGWindowListCreateImage(
-            CGRect(x: 0, y: 0, width: 1, height: 1),
-            .optionOnScreenOnly, kCGNullWindowID, .bestResolution
-        ) else { return false }
-        return image.width > 0
+        CGPreflightScreenCaptureAccess()
     }
 
     static func isIPhoneMirroringRunning() -> Bool {
