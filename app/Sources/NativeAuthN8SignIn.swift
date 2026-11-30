@@ -283,7 +283,7 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             // A title can locate our public, nonce-tagged bootstrap window.
             // It does not authorize a credential write: the real page URL is
             // still checked after activation and before any sign-in action.
-            if allowed(), text(candidate, kAXTitleAttribute).contains(run.marker),
+            if allowed(), text(candidate, kAXTitleAttribute).contains(run.bootstrapTitle),
                let running = NSRunningApplication(processIdentifier: pid) {
                 running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
                 if allowed() { AXUIElementPerformAction(candidate, kAXRaiseAction as CFString) }
@@ -295,17 +295,8 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             fieldCount += fields.count; pageCount += pages.count
             guard fields.count == 1, pages.count == 1 else { continue }
             let rawAddress = text(fields[0], kAXValueAttribute)
-            if rawAddress.contains(run.marker) { markerCount += 1 }
-            guard let address = URL(string: rawAddress.contains("://") ? rawAddress : "https://" + rawAddress),
-                  AuthN8SignInURLPolicy.trustedOrigin(address), address.path == "/robots.txt",
-                  address.fragment == run.marker else { continue }
-            // Plain-text documents can omit AXURL. This nonce binds only the
-            // public bootstrap navigation. Credential entry still requires
-            // matching actual web-area and omnibox HTTPS URLs in locate().
-            if let page = pageURL(pages[0]) ?? pageURL(candidate) {
-                guard AuthN8SignInURLPolicy.trustedOrigin(page), page.path == "/robots.txt",
-                      page.fragment == nil || page.fragment == run.marker else { continue }
-            }
+            if run.matchesBootstrap(rawAddress) { markerCount += 1 }
+            guard run.matchesBootstrap(rawAddress), let page = pageURL(pages[0]), run.matchesBootstrap(page.absoluteString) else { continue }
             let selected = native.filter { [kAXRadioButtonRole, "AXTab"].contains(role($0)) &&
                 ((value($0, kAXValueAttribute) as? Bool) == true || (value($0, kAXSelectedAttribute) as? Bool) == true) }
             guard selected.count == 1 else { continue }
@@ -313,7 +304,11 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
             window = candidate; tab = selected[0]; context = UUID()
             guard allowed(), focus(run: run, allowed: allowed) else { window = nil; tab = nil; return false }
             func sameWindow() -> Bool { allowed() && same(element(application, kAXFocusedWindowAttribute), candidate) }
-            guard setAddress(fields[0], url: run.signInURL, allowed: sameWindow), sameWindow(), press(36) else { return false }
+            let links = nodes(pages[0], webContent: true).filter { node in
+                role(node) == "AXLink" && labelled(node, "Continue to AuthN8") &&
+                    pageURL(node).map { AuthN8SignInURLPolicy.initialForm($0, run: run) } == true
+            }
+            guard links.count == 1, sameWindow(), NativeWebInput.click(links[0], window: candidate, allowed: sameWindow) else { return false }
             launchNavigationPending = true
             return true
         }
@@ -333,11 +328,16 @@ final class NativeAuthN8SignInDriver: AuthN8ImportDriving {
         let suffix = String(run.id.uuidString.lowercased().suffix(12))
         let targets = nodes(menuItems[0], webContent: false).filter { item in
             role(item) == "AXMenuItem" && labels(item).contains { title in
-                title.contains("authn8.com/robots.txt") && (title.contains(run.marker) || title.lowercased().contains(suffix))
+                title.contains("Opening AuthN8") && title.lowercased().contains(suffix)
             }
         }
         FlowLog.shared.record(.browserObservation, run: run.id, reason: "selection", counts: ["matches": targets.count])
-        if targets.count == 1, allowed() { _ = AXUIElementPerformAction(targets[0], kAXPressAction as CFString) }
+        if targets.count == 1, allowed() {
+            let clicked = NativeWebInput.clickMenuItem(targets[0], allowed: {
+                allowed() && NSWorkspace.shared.frontmostApplication?.processIdentifier == self.pid
+            })
+            FlowLog.shared.record(.browserObservation, run: run.id, reason: "selection", counts: ["menu_clicks": clicked ? 1 : 0])
+        }
         else if allowed(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { _ = press(53) }
     }
     func prepareLaunch(run: AuthN8BrowserRun, allowed: () -> Bool) { _ = bindLaunchWindow(run: run, allowed: allowed) }

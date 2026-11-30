@@ -178,7 +178,7 @@ final class AuthN8SignInController {
         self.worker = worker
         self.fetchOTP = fetchOTP
     }
-    deinit { gate.set(false); otpRequest?.cancel() }
+    deinit { gate.set(false); otpRequest?.cancel(); run.removeBootstrap() }
 
     private func update(_ state: AuthN8SignInState) {
         if self.state != state {

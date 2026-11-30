@@ -118,8 +118,11 @@ struct BrowserSetupTests {
         let dashboard = URL(string: "https://authn8.com/dashboard#" + run.marker)!
         check(run.launchArguments[0] == "--profile-directory=Profile 22", "Bind requested profile")
         check(run.launchArguments.contains("--incognito"), "Request actual Chrome Incognito")
-        check(run.launchArguments.count == 4 && run.launchArguments.last == "https://authn8.com/robots.txt#" + run.marker,
+        check(run.launchArguments.count == 4 && run.launchArguments.last == run.bootstrapURL.absoluteString,
               "Bind a fresh window before authentication redirects; no debug port or disabled protections")
+        check(run.matchesBootstrap(run.bootstrapURL.absoluteString), "Recognize this run's local setup page")
+        check(!run.matchesBootstrap(other.bootstrapURL.absoluteString), "Reject another run's setup page")
+        check(!run.matchesBootstrap("https://example.invalid/AuthN8%20Setup.html"), "Reject a remote bootstrap lookalike")
         let regular = try AuthN8BrowserRun(profileDirectory: "Profile 22", mode: .regularProfile)
         let regularDashboard = URL(string: "https://authn8.com/dashboard#" + regular.marker)!
         check(regular.launchArguments.contains("--new-window") && !regular.launchArguments.contains("--incognito"),

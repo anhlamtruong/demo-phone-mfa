@@ -153,13 +153,41 @@ struct AuthN8BrowserRun: Equatable {
         self.mode = mode
     }
     var marker: String { "mfa-run=" + id.uuidString.lowercased() }
+    var bootstrapTitle: String { "Opening AuthN8 · " + id.uuidString.lowercased().suffix(12) }
+    var bootstrapURL: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("mfa-onboarding-" + id.uuidString.lowercased())
+            .appendingPathComponent("AuthN8 Setup.html")
+    }
+    func matchesBootstrap(_ address: String) -> Bool {
+        let candidate: URL?
+        if address.hasPrefix("/") { candidate = URL(fileURLWithPath: address.removingPercentEncoding ?? address) }
+        else { candidate = URL(string: address) }
+        guard let candidate = candidate, candidate.isFileURL, candidate.query == nil, candidate.fragment == nil,
+              candidate.user == nil, candidate.password == nil, candidate.port == nil else { return false }
+        return candidate.standardizedFileURL.resolvingSymlinksInPath() == bootstrapURL.standardizedFileURL.resolvingSymlinksInPath()
+    }
+    func prepareBootstrap() throws {
+        let directory = bootstrapURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw ChromeSetupError.invalidProfile }
+        let link = signInURL.absoluteString.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        let html = """
+        <!doctype html><html lang="en"><meta charset="utf-8"><title>\(bootstrapTitle)</title>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0;background:#111827;color:#f9fafb;font:18px system-ui;display:grid;place-items:center;min-height:100vh}main{max-width:520px;padding:40px}p{color:#cbd5e1;line-height:1.6}a{display:inline-block;background:#6366f1;color:white;padding:12px 20px;border-radius:10px;text-decoration:none}</style>
+        <main><h1>Opening AuthN8</h1><p>MFA Onboarding is preparing your sign-in. Keep this window open.</p><p>If it does not continue automatically, use the button below.</p><a href="\(link)">Continue to AuthN8</a></main></html>
+        """
+        try Data(html.utf8).write(to: bootstrapURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bootstrapURL.path)
+    }
+    func removeBootstrap() { try? FileManager.default.removeItem(at: bootstrapURL.deletingLastPathComponent()) }
     var signInURL: URL {
         var components = URLComponents(string: "https://authn8.com/signin")!
         components.queryItems = [URLQueryItem(name: "returnUrl", value: "/dashboard#" + marker)]
         return components.url!
     }
     var launchArguments: [String] {
-        ["--profile-directory=" + profileDirectory, "--new-window"] + (mode == .incognito ? ["--incognito"] : []) + ["https://authn8.com/robots.txt#" + marker]
+        ["--profile-directory=" + profileDirectory, "--new-window"] + (mode == .incognito ? ["--incognito"] : []) + [bootstrapURL.absoluteString]
     }
     func matchesDashboard(_ url: URL) -> Bool {
         url.scheme == "https" && url.host == "authn8.com" && url.user == nil && url.password == nil
@@ -172,6 +200,7 @@ struct AuthN8BrowserRun: Equatable {
     func open(chromeURL: URL) throws {
         let executable = chromeURL.appendingPathComponent("Contents/MacOS/Google Chrome")
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { throw ChromeSetupError.chromeMissing }
+        try prepareBootstrap()
         let process = Process()
         process.executableURL = executable
         process.arguments = launchArguments

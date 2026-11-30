@@ -15,6 +15,14 @@ enum NativeWebInput {
               size.width > 0, size.height > 0 else { return nil }
         return CGRect(origin: point, size: size)
     }
+    static func clickMenuItem(_ node: AXUIElement, allowed: () -> Bool) -> Bool {
+        guard allowed(), value(node, kAXRoleAttribute) as? String == "AXMenuItem",
+              value(node, kAXEnabledAttribute) as? Bool == true, let rect = frame(node) else { return false }
+        let point = CGPoint(x: rect.midX, y: rect.midY)
+        guard allowed(), let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
+        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); return true
+    }
     static func click(_ node: AXUIElement, window: AXUIElement, allowed: () -> Bool) -> Bool {
         guard allowed() else { return false }
         var actions: CFArray?
