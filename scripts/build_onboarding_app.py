@@ -52,7 +52,6 @@ def main():
     (resources / "PhoneBridge").mkdir(parents=True)
     if runtime is not None:
         shutil.copytree(runtime, resources / "PhoneRuntime", symlinks=True)
-        verify_runtime(resources / "PhoneRuntime")
     sources = sorted((root / "app/Sources").glob("*.swift"))
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-module-name", "MFAOnboarding",
         "-target", platform.machine() + "-apple-macosx13.0", "-framework", "SwiftUI",
@@ -73,6 +72,8 @@ def main():
                                                        "phone_inventory.py", "duo_lister.py")]
     for source in phone_files:
         shutil.copyfile(source, resources / "PhoneBridge" / source.name)
+    if runtime is not None:
+        verify_runtime(resources / "PhoneRuntime")
     source_hashes = {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sources + phone_files + [root / "app/Info.plist", root / "backend/runtime_entry.py",
                                             root / "packaging/phone-runtime.json", root / "packaging/phone-requirements.txt"]}
