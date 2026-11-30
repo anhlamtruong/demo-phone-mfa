@@ -1,0 +1,19 @@
+{
+  "checked_on": "2026-11-30",
+  "previous_build": "092f41102069",
+  "current_build": "d735bfb5f34a",
+  "old_keychain_wait_resolved": true,
+  "old_onboarding_closed_through_ui": true,
+  "current_onboarding_started_through_ui": true,
+  "old_mfa_demo_preserved": true,
+  "current_checklist_responsive": true,
+  "current_assignment_restore": "waiting_for_macos_keychain",
+  "current_accessibility_probe": false,
+  "current_screen_recording_probe": false,
+  "chrome_folder_selection": "cancelled_without_grant",
+  "expected_team_still_mismatched": true,
+  "owner_questions_pending": ["destination_team", "current_build_keychain_authentication"],
+  "source_service_logout_performed": false,
+  "source_factor_changes_performed": false,
+  "real_migration_verified": false
+}
