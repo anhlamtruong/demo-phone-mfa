@@ -1,0 +1,51 @@
+{
+  "checked_on": "2026-11-30",
+  "source_commit": "46abeee",
+  "route": "POST /v1/authn8/record-observation",
+  "deployment_status": "not_deployed",
+  "change_set_status": "not_created_aws_reauthentication_required",
+  "native_build": {
+    "revision": "46abeee202ecfdab755b0198fd931b1b1d287909",
+    "bundle": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/46abeee202ec/MFA Onboarding.app",
+    "archive": "/Users/emcaemchut/demo-phone-mfa/build/onboarding/46abeee202ec/MFA-Onboarding-46abeee202ec.zip",
+    "bundle_id": "com.demo.mfa.onboarding",
+    "url_scheme": "mfademo",
+    "preview": false,
+    "code_signing_mode": "ad-hoc",
+    "notarized": false,
+    "runtime_bundled": true,
+    "runtime_manifest_sha256": "7f64b7634ecda52228317eb9d15cf87fc469e63bd834e57aa133dcc086c59665",
+    "binary_sha256": "b35f581b8092fedafe929cc3821020f8832d09f02c60f253ab8dbfb64f90785e",
+    "archive_sha256": "32fcd8a0f72a994c924560854fc2c4662310b8eabfaec3397a6533140354db17"
+  },
+  "validation": {
+    "python_tests": 175,
+    "swift_suites": 8,
+    "shared_python_swift_contract": "passed",
+    "standalone_lambda_import": "passed",
+    "cfn_lint_version": "1.61.0",
+    "cfn_lint_findings": 0,
+    "cfn_guard_version": "3.4.0",
+    "cfn_guard_controls_passed": 6,
+    "template_bytes": 42109,
+    "template_resources": 16,
+    "template_source_matches": true,
+    "template_sha256": "ee517b46b63e2075724e76615b2108dc545e76eff337d2772c88cb5cc3f3f21d"
+  },
+  "static_change_review": {
+    "added_resources": [
+      "RecordObservationRoute"
+    ],
+    "removed_resources": [],
+    "iam_roles_unchanged": true,
+    "invoke_permissions_unchanged": true,
+    "parameters_unchanged": true,
+    "outputs_unchanged": true
+  },
+  "remaining": [
+    "AWS account-aware validation and approved deployment",
+    "Native UI and real endpoint test",
+    "Real import receipt, ownership and fresh-code source acceptance",
+    "Official extension automation and both-Mac isolation"
+  ]
+}
