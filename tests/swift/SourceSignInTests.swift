@@ -18,6 +18,7 @@ private final class Driver: SourceSignInDriving {
     var focusCount = 0
     var choices: [UUID] = []
     var choiceResult: SourceSignInPage?
+    var focusAllowed = true
     func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { page }
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         guard allowed() && page == .form(kind, context: context) else { return false }
@@ -29,7 +30,7 @@ private final class Driver: SourceSignInDriving {
     }
     func clearTransientPassword(run: SourceBrowserRun) { cleared += 1 }
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
-        guard allowed() else { return false }
+        guard allowed(), focusAllowed else { return false }
         focusCount += 1
         if page == .focusRequired { page = .sessionPresent }
         return true
@@ -60,7 +61,23 @@ struct SourceSignInTests {
         try cancellationAndContext()
         try expiryAndWrongIdentity()
         try mobileChoiceAndBackgroundFocus()
+        try focusFailureDoesNotSubmit()
         print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
+    }
+    static func focusFailureDoesNotSubmit() throws {
+        let driver = Driver()
+        driver.page = .form(.totp, context: UUID())
+        var reply: ((Result<SourcePhoneCode, PhoneBridgeFailure>) -> Void)?
+        let controller = try SourceSignInController(run: SourceBrowserRun(service: .github, profileDirectory: "Default"),
+            credentials: SourceCredentials(username: "fixture", password: "public-password", identity: "fixture"),
+            expiresAt: Date().addingTimeInterval(600), driver: driver) { _, _, completion in
+                reply = completion; return Request()
+            }
+        controller.tick(); eventually { reply != nil }
+        driver.focusAllowed = false
+        reply?(.success(SourcePhoneCode(value: "123456", expiresAt: Date().addingTimeInterval(20))))
+        eventually { controller.state == .paused(.notVisible) }
+        precondition(driver.submissions.isEmpty && !controller.submittedTOTP)
     }
     static func mobileChoiceAndBackgroundFocus() throws {
         let driver = Driver(), menu = UUID(), choice = UUID(), form = UUID()

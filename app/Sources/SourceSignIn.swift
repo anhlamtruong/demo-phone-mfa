@@ -268,7 +268,10 @@ final class SourceSignInController {
             DispatchQueue.main.async {
                 guard let self = self, self.generation == stamp, self.gate.allowed else { return }
                 self.inFlight = false
-                if !success { self.pause(.actionUncertain) }
+                // Focus failure means no page action was attempted. Keep it
+                // distinct from an uncertain submission so the app can safely
+                // recover in its own visible browser instead of replaying it.
+                if !success { self.pause(focused ? .actionUncertain : .notVisible) }
                 else {
                     if case .form(.totp, _) = expected { self.submittedTOTP = true }
                     self.update(.waitingForResult)

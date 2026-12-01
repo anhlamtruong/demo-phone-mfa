@@ -907,7 +907,8 @@ class DemoViewModel: ObservableObject {
         startup.didStartService()
         if transferAfterSignIn { StartupPreferences.remember(service) }
         if recoveringFromFocusLoss {
-            guard managed, activeSourceService == service, transferState == .sourceNotVisible else { return }
+            guard managed, activeSourceService == service,
+                  transferState == .sourceNotVisible || sourceLoginState == .paused(.notVisible) else { return }
         }
         // Reading the phone moves focus to Mirroring. A missing desktop/window
         // observation at that point is not a revoked permission and must not
@@ -963,6 +964,18 @@ class DemoViewModel: ObservableObject {
                 guard let self = self, let controller = controller, self.sourceSignInController === controller else { return }
                 self.sourceLoginState = state
                 self.sourceLoginStates[service] = state
+                if state == .paused(.notVisible), !useManaged, transferAfterSignIn || verification != nil {
+                    // No submit happened: native focus restoration failed
+                    // after Mirroring took focus. Retry once in a fresh owned
+                    // browser, retaining assignment/identity/receipt pins.
+                    DispatchQueue.main.async {
+                        guard self.sourceSignInController === controller else { return }
+                        self.beginSourceSignIn(service, managed: true, transferAfterSignIn: transferAfterSignIn,
+                            saveAutomatically: saveAutomatically, verification: verification,
+                            authenticatorForSignIn: authenticatorForSignIn, recoveringFromFocusLoss: true)
+                    }
+                    return
+                }
                 if state == .readyForMFA, var saved = verification {
                     guard controller.submittedTOTP else {
                         self.sourceLoginMessage = "The account signed in without requesting the imported AuthN8 code. Its new authenticator has not been verified."
