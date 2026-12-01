@@ -1,0 +1,726 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-01",
+  "purpose": "Open implementation and acceptance-case inventory; not a claim that these features are already implemented.",
+  "service_priority": [
+    "github",
+    "slack",
+    "facebook",
+    "google"
+  ],
+  "confirmed_current_state": {
+    "installed_app": "c95aa3d",
+    "source_revision": "d326ed4",
+    "verified_live": [
+      "GitHub transfer, automatic save and fresh private login with AuthN8 code on Chrome"
+    ],
+    "partial": [
+      "Chrome native session reuse",
+      "Meta shared-account consent and email-wait handling in uninstalled d326ed4",
+      "Phone email validator/query helpers only; no Gmail/Mail reader or submit bridge"
+    ],
+    "not_implemented": [
+      "Safari/Edge/Firefox adapters",
+      "Slack adapter",
+      "SMS/push/passkey resolvers",
+      "AI fallback in current onboarding"
+    ],
+    "configuration_gaps": [
+      "AI provider configuration not present in supplied .env",
+      "No SLACK_* settings in supplied .env"
+    ]
+  },
+  "desired_flow": [
+    "Discover installed browsers and usable existing service sessions",
+    "Bind selected service/account/workspace and verify an existing session first",
+    "If sign-in is needed, use loaded credential references; popup only for missing required fields",
+    "Classify challenge by channel and purpose; resolve using authorized local adapters",
+    "Use AI only to propose bounded actions for an unknown observed screen",
+    "Verify scope and supported enrollment; capture current TOTP enrollment",
+    "Import idempotently to the assigned AuthN8 account/group and confirm at source",
+    "Verify with a genuinely fresh login that actually uses the imported AuthN8 factor"
+  ],
+  "architecture": {
+    "BrowserCandidate": [
+      "family",
+      "installation",
+      "profile_reference",
+      "capabilities"
+    ],
+    "BrowserSessionEvidence": [
+      "service",
+      "account_identity",
+      "workspace_or_tenant",
+      "process_window_tab_binding",
+      "observed_at"
+    ],
+    "Challenge": [
+      "id",
+      "channel",
+      "purpose",
+      "issuer",
+      "account_identity",
+      "workspace_or_tenant",
+      "destination",
+      "field_reference",
+      "issued_at",
+      "expires_at"
+    ],
+    "CredentialsProvider": "lazy resolution of only requested fields; validated supplied file, secure store or explicit popup",
+    "attempt_key": [
+      "run_id",
+      "challenge_id",
+      "action_id",
+      "payload_digest"
+    ],
+    "receipt_key": [
+      "assignment_id",
+      "service",
+      "workspace_or_tenant",
+      "account_identity_digest",
+      "operation_id"
+    ],
+    "ai_pipeline": [
+      "observe",
+      "classify",
+      "propose_one_action",
+      "validate_policy_and_binding",
+      "execute",
+      "verify",
+      "journal"
+    ],
+    "ai_may": [
+      "interpret a changed/localized UI",
+      "identify an observed control by reference",
+      "choose among allowed authentication alternatives",
+      "propose next navigation step"
+    ],
+    "hard_gates": [
+      "origin",
+      "account/workspace identity",
+      "shared scope confirmation",
+      "secret provenance/freshness",
+      "cancellation",
+      "retry budget",
+      "required tester presence",
+      "success postcondition"
+    ],
+    "secret_handling": "Local opaque references for passwords, OTPs, recovery data and enrollment seeds; do not send their values or raw QR payloads to the planner.",
+    "initial_limits": {
+      "ai_repair_actions_per_screen": 3,
+      "submissions_per_code_and_challenge": 1,
+      "resend_budget": "separate finite provider-specific budget"
+    },
+    "failure_mode": "Specific observable blocker + resumable checkpoint, never invented success"
+  },
+  "browser_strategy": {
+    "chrome": {
+      "existing_session": "native AX adapter; currently implemented for Chrome",
+      "isolated": "owned Playwright Chrome context"
+    },
+    "edge": {
+      "existing_session": "new Chromium-family native AX adapter and Edge profile discovery",
+      "isolated": "owned Playwright msedge context"
+    },
+    "safari": {
+      "existing_session": "new native AX adapter; Safari WebDriver cannot reuse normal session",
+      "isolated": "safaridriver automation session with its own data"
+    },
+    "firefox": {
+      "existing_session": "new native AX adapter for stock Firefox",
+      "isolated": "owned geckodriver temporary profile or Playwright patched Firefox"
+    },
+    "warning": "A new private window is not necessarily a new private session. Source session reuse and destination/final-verification isolation are separate decisions."
+  },
+  "next_implementation": [
+    "Separate browser discovery/session evidence from Chrome-only configuration",
+    "Introduce workspace-scoped service target and receipt before Slack enrollment",
+    "Introduce lazy credentials provider and per-challenge attempt ledger",
+    "Add challenge resolvers with shared device lease and exact code provenance",
+    "Connect redacted observation / bounded AI proposal gateway to existing verifier",
+    "Implement Slack local-2FA vertical slice and inspect existing-authenticator replacement separately"
+  ],
+  "sources": {
+    "playwright_browsers": "https://playwright.dev/docs/browsers",
+    "chrome_debugging": "https://developer.chrome.com/blog/remote-debugging-port",
+    "safari_webdriver": "https://developer.apple.com/documentation/safari-developer-tools/webdriver",
+    "safari_profiles": "https://support.apple.com/en-ie/105100",
+    "safari_private": "https://support.apple.com/en-gb/105028",
+    "edge_profiles": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/UserDataDir",
+    "edge_private": "https://explore.microsoft.com/en-us/edge/features/inPrivate",
+    "firefox_profiles": "https://support.mozilla.org/en-US/kb/profile-management",
+    "firefox_private": "https://support.mozilla.org/en-US/kb/private-browsing-use-firefox-without-history",
+    "geckodriver_profiles": "https://firefox-source-docs.mozilla.org/testing/geckodriver/Profiles.html",
+    "iphone_mirroring": "https://support.apple.com/en-us/120421",
+    "number_matching": "https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-mfa-number-match",
+    "passkeys": "https://fidoalliance.org/passkeys/",
+    "otp_guidance": "https://pages.nist.gov/800-63-4/sp800-63b/authenticators/",
+    "slack_signin": "https://slack.com/help/articles/212681477-Sign-in-to-Slack",
+    "slack_2fa": "https://slack.com/help/articles/204509068-Set-up-two-factor-authentication",
+    "slack_policy": "https://slack.com/help/articles/212221668-Mandatory-workspace-two-factor-authentication-",
+    "slack_updates": "https://slack.com/help/articles/115004846068-Slack-updates-and-changes",
+    "meta_scope": "https://www.meta.com/help/meta-account/876751767182450/"
+  },
+  "cases": [
+    {
+      "id": "B01",
+      "scenario": "No supported browser",
+      "detect": "Installed-browser inventory is empty",
+      "action": "Offer supported installation or tester selection",
+      "proof": "Adapter health check passes before Start",
+      "status": "planned"
+    },
+    {
+      "id": "B02",
+      "scenario": "Several browsers available",
+      "detect": "Multiple eligible installed/open browser instances",
+      "action": "Rank exact matching sessions and ask only if ambiguous",
+      "proof": "Chosen browser/process/window/tab recorded",
+      "status": "planned"
+    },
+    {
+      "id": "B03",
+      "scenario": "Several profiles or accounts",
+      "detect": "Multiple user profiles or service identities",
+      "action": "Select explicit service identity and profile",
+      "proof": "Expected account and tenant match; profile display name alone is insufficient",
+      "status": "planned"
+    },
+    {
+      "id": "B04",
+      "scenario": "Correct existing signed-in session",
+      "detect": "Authenticated service identity is visibly matched",
+      "action": "Skip credentials and continue to security settings",
+      "proof": "Service/account/tenant identity verified",
+      "status": "partial"
+    },
+    {
+      "id": "B05",
+      "scenario": "Signed out, credentials available",
+      "detect": "Login challenge plus usable supplied credential references",
+      "action": "Submit only requested slots to bound origin",
+      "proof": "Post-login account identity verified",
+      "status": "partial"
+    },
+    {
+      "id": "B06",
+      "scenario": "Signed out, credentials missing",
+      "detect": "Login challenge requires an unavailable slot",
+      "action": "Open service-specific credentials/file popup",
+      "proof": "Required fields validated; secrets remain transient",
+      "status": "partial"
+    },
+    {
+      "id": "B07",
+      "scenario": "Existing session requests step-up",
+      "detect": "Sensitive page presents another password/MFA challenge",
+      "action": "Resolve a new challenge without discarding the account binding",
+      "proof": "Fresh challenge belongs to the same account",
+      "status": "partial"
+    },
+    {
+      "id": "B08",
+      "scenario": "Private windows share state",
+      "detect": "Private windows belong to the same browser private session",
+      "action": "Use a genuinely separate verification context",
+      "proof": "Imported factor actually submitted in fresh login",
+      "status": "partial"
+    },
+    {
+      "id": "B09",
+      "scenario": "Multiple Chrome/Edge processes",
+      "detect": "Run marker appears among several browser processes",
+      "action": "Bind the unique matching process/window/tab",
+      "proof": "Origin, marker and selected tab agree",
+      "status": "partial"
+    },
+    {
+      "id": "B10",
+      "scenario": "Tab moved/closed/navigated",
+      "detect": "Bound tab or route changed",
+      "action": "Stop pending input, inspect and rebind safely",
+      "proof": "Fresh context matches before any submission",
+      "status": "partial"
+    },
+    {
+      "id": "B11",
+      "scenario": "Profile busy or locked",
+      "detect": "Automation cannot launch the selected profile",
+      "action": "Use existing native UI or separate owned context",
+      "proof": "No live-profile copy or cookie extraction",
+      "status": "planned"
+    },
+    {
+      "id": "B12",
+      "scenario": "Enterprise browser policy",
+      "detect": "Private mode, extensions or automation blocked by policy",
+      "action": "Explain actual restriction and use an allowed adapter",
+      "proof": "No policy weakening",
+      "status": "planned"
+    },
+    {
+      "id": "B13",
+      "scenario": "Safari private window locked",
+      "detect": "Safari requests device unlock",
+      "action": "Wait for tester presence",
+      "proof": "Target private tab visibly unlocked",
+      "status": "planned"
+    },
+    {
+      "id": "B14",
+      "scenario": "SSO opens another origin/window",
+      "detect": "Observed authorized IdP redirect or popup",
+      "action": "Follow scoped IdP flow and return to service",
+      "proof": "Workspace/account verified after redirect",
+      "status": "planned"
+    },
+    {
+      "id": "B15",
+      "scenario": "UI changed or localized",
+      "detect": "Known locator absent; unknown dialog/overlay",
+      "action": "Ask AI for one grounded action proposal",
+      "proof": "Observed target plus deterministic postcondition",
+      "status": "planned"
+    },
+    {
+      "id": "B16",
+      "scenario": "Extension unavailable",
+      "detect": "Missing/disabled/private-mode permission absent",
+      "action": "Use supported AuthN8 web/API adapter or explain blocker",
+      "proof": "Website sign-in never counts as extension verification",
+      "status": "partial"
+    },
+    {
+      "id": "B17",
+      "scenario": "Browser/profile changed mid-transfer",
+      "detect": "Selected profile or active binding changes",
+      "action": "Pause and discard prior binding",
+      "proof": "Reconfirm identity; retain import receipt",
+      "status": "partial"
+    },
+    {
+      "id": "B18",
+      "scenario": "Profile metadata unavailable",
+      "detect": "Missing/corrupt/moved metadata",
+      "action": "Mark unknown and allow native UI selection",
+      "proof": "Do not infer signed-out or reset data",
+      "status": "partial"
+    },
+    {
+      "id": "A01",
+      "scenario": "Existing service session",
+      "detect": "Visible authenticated account/workspace",
+      "action": "Verify identity then open security settings",
+      "proof": "Identity matched before enrollment",
+      "status": "partial"
+    },
+    {
+      "id": "A02",
+      "scenario": "Wrong service account",
+      "detect": "Observed account differs from selected target",
+      "action": "Select correct account/profile or fresh context",
+      "proof": "No mutation of unrelated account",
+      "status": "planned"
+    },
+    {
+      "id": "A03",
+      "scenario": "Credentials already loaded",
+      "detect": "Requested login slots available",
+      "action": "Fill local opaque credential references",
+      "proof": "Correct origin and post-login identity",
+      "status": "partial"
+    },
+    {
+      "id": "A04",
+      "scenario": "Credentials missing/rejected/expired",
+      "detect": "Required slot unavailable or explicit rejection",
+      "action": "Popup only missing inputs; stop rejected retries",
+      "proof": "No unlimited password attempts",
+      "status": "partial"
+    },
+    {
+      "id": "A05",
+      "scenario": "Multistep username/password",
+      "detect": "Separate identifier and password challenges",
+      "action": "Resolve each challenge ID independently",
+      "proof": "Fresh state after each submit",
+      "status": "partial"
+    },
+    {
+      "id": "A06",
+      "scenario": "Authenticator TOTP",
+      "detect": "Explicit authenticator-code challenge",
+      "action": "Read matching issuer/account through phone adapter",
+      "proof": "Valid fresh code bound to challenge",
+      "status": "partial"
+    },
+    {
+      "id": "A07",
+      "scenario": "Duplicate phone cards / ambiguous OCR",
+      "detect": "Several candidate accounts or codes",
+      "action": "Request one explicit binding; do not guess",
+      "proof": "Unique account/card/position proof",
+      "status": "partial"
+    },
+    {
+      "id": "A08",
+      "scenario": "Expired or rejected OTP",
+      "detect": "Code near expiry or server rejects it",
+      "action": "Wait for next cycle within retry budget",
+      "proof": "Never replay same code on same challenge",
+      "status": "partial"
+    },
+    {
+      "id": "A09",
+      "scenario": "Email OTP",
+      "detect": "Provider names email code and recipient",
+      "action": "Read exact mailbox/sender/recent message, submit locally",
+      "proof": "Recipient + sender + time + unique code + challenge binding",
+      "status": "partial"
+    },
+    {
+      "id": "A10",
+      "scenario": "Email magic link",
+      "detect": "Provider requests link sent by email",
+      "action": "Read current scoped message; validate destination before opening",
+      "proof": "Approved URL chain; token excluded from logs/model",
+      "status": "planned"
+    },
+    {
+      "id": "A11",
+      "scenario": "SMS OTP",
+      "detect": "Provider names phone destination",
+      "action": "Read exact number/SIM/thread/current message through phone adapter",
+      "proof": "Service, recipient, time and code matched",
+      "status": "planned"
+    },
+    {
+      "id": "A12",
+      "scenario": "Voice-call OTP",
+      "detect": "Provider calls a number",
+      "action": "Use another allowed method or tester when audio unsupported",
+      "proof": "No invented transcription or guessed code",
+      "status": "planned"
+    },
+    {
+      "id": "A13",
+      "scenario": "Push approval",
+      "detect": "Provider displays pending approve/deny request",
+      "action": "Match current request to selected account",
+      "proof": "Only the request initiated by this run is accepted",
+      "status": "planned"
+    },
+    {
+      "id": "A14",
+      "scenario": "Push number matching",
+      "detect": "Browser displays a challenge number",
+      "action": "Match browser number with exact phone request",
+      "proof": "Number matching is not classified as TOTP",
+      "status": "planned"
+    },
+    {
+      "id": "A15",
+      "scenario": "Passkey/security key",
+      "detect": "WebAuthn or device verification prompt",
+      "action": "Use supported provider flow and tester presence",
+      "proof": "RP/account verified; no TOTP import claim",
+      "status": "planned"
+    },
+    {
+      "id": "A16",
+      "scenario": "Repeated step-up",
+      "detect": "Same factor type requested later for a new purpose",
+      "action": "Create new challenge identity and independent attempt ledger",
+      "proof": "Same factor kind is not mistaken for replay",
+      "status": "partial"
+    },
+    {
+      "id": "A17",
+      "scenario": "Workspace/IdP discovery",
+      "detect": "Service redirects to organization identity provider",
+      "action": "Select authorized tenant and resolve IdP challenge",
+      "proof": "Correct organization on return",
+      "status": "planned"
+    },
+    {
+      "id": "A18",
+      "scenario": "MFA managed by organization",
+      "detect": "Local factor changes prohibited or SSO required",
+      "action": "Route to IdP/admin-managed path",
+      "proof": "Do not claim local service MFA migrated",
+      "status": "planned"
+    },
+    {
+      "id": "A19",
+      "scenario": "CAPTCHA/risk/recovery approval",
+      "detect": "Explicit human/device/account recovery challenge",
+      "action": "Bounded wait and required tester handoff",
+      "proof": "Observe provider acceptance",
+      "status": "partial"
+    },
+    {
+      "id": "A20",
+      "scenario": "Phone connection unavailable",
+      "detect": "Unpaired/in-use/locked-out/offline/other desktop",
+      "action": "Show exact physical action and resume after fresh observation",
+      "proof": "Connected personal device; no cloud substitution",
+      "status": "partial"
+    },
+    {
+      "id": "A21",
+      "scenario": "Phone app/account unavailable",
+      "detect": "App absent, locked or wrong mailbox",
+      "action": "Choose another authorized available method",
+      "proof": "No wrong-account code or silent setup",
+      "status": "partial"
+    },
+    {
+      "id": "A22",
+      "scenario": "Focus/Space changes",
+      "detect": "Phone interaction hides source browser",
+      "action": "Rebind exact target; recover only if no submission happened",
+      "proof": "No duplicate uncertain submission",
+      "status": "partial"
+    },
+    {
+      "id": "A23",
+      "scenario": "Loading/network/detached DOM",
+      "detect": "Temporary or changed page state",
+      "action": "Observe again, then bounded AI repair proposal",
+      "proof": "No blind repeated click",
+      "status": "partial"
+    },
+    {
+      "id": "A24",
+      "scenario": "Rate limit/lockout",
+      "detect": "Provider reports throttling or attempt limit",
+      "action": "Respect cooldown and stop repeated requests",
+      "proof": "No IP rotation or resend spam",
+      "status": "planned"
+    },
+    {
+      "id": "A25",
+      "scenario": "Resend creates new challenge",
+      "detect": "Provider sends replacement OTP/link",
+      "action": "Invalidate prior code/request and start new timer",
+      "proof": "Only newest bound challenge can submit",
+      "status": "planned"
+    },
+    {
+      "id": "A26",
+      "scenario": "Existing/shared authenticator",
+      "detect": "MFA exists or change affects linked profiles",
+      "action": "Inspect replace/add capability and show scope",
+      "proof": "Preserve recovery until new factor verified",
+      "status": "partial"
+    },
+    {
+      "id": "A27",
+      "scenario": "QR expired/changed/not TOTP",
+      "detect": "Enrollment QR digest or type changes",
+      "action": "Validate issuer/parameters; invalidate old import binding",
+      "proof": "Current source QR matches imported record",
+      "status": "partial"
+    },
+    {
+      "id": "A28",
+      "scenario": "Import exists, Save uncertain",
+      "detect": "Receipt is imported/savePending/saved",
+      "action": "Reconcile before any retry",
+      "proof": "No duplicate record or blind save replay",
+      "status": "partial"
+    },
+    {
+      "id": "A29",
+      "scenario": "Verification bypassed by session",
+      "detect": "Fresh login succeeds without new AuthN8 factor",
+      "action": "Keep status unverified until actual factor accepted",
+      "proof": "New AuthN8 code + correct account in fresh context",
+      "status": "partial"
+    },
+    {
+      "id": "A30",
+      "scenario": "Pause/cancel/restart/expiry",
+      "detect": "Cancellation, closed tab or expired assignment",
+      "action": "Cancel owned work and restore journal safely",
+      "proof": "No unapproved automatic mutation resume",
+      "status": "partial"
+    },
+    {
+      "id": "A31",
+      "scenario": "Concurrent testers/devices",
+      "detect": "Several jobs target same phone or context",
+      "action": "Lease device and serialize scoped operations",
+      "proof": "No cross-account clipboard/OTP/binding",
+      "status": "planned"
+    },
+    {
+      "id": "A32",
+      "scenario": "Unknown challenge",
+      "detect": "No known classifier matches",
+      "action": "AI proposes one allowed next action; otherwise precise tester fallback",
+      "proof": "Unknown never defaults to TOTP",
+      "status": "planned"
+    },
+    {
+      "id": "S01",
+      "scenario": "Slack session already signed in",
+      "detect": "Workspace and member identity visible",
+      "action": "Reuse session and open account settings",
+      "proof": "Email/member plus workspace matched",
+      "status": "planned"
+    },
+    {
+      "id": "S02",
+      "scenario": "Wrong Slack account/workspace",
+      "detect": "Visible identity differs from target",
+      "action": "Select intended workspace/account",
+      "proof": "No mutation before exact match",
+      "status": "planned"
+    },
+    {
+      "id": "S03",
+      "scenario": "Several workspaces per email",
+      "detect": "Workspace discovery returns several matches",
+      "action": "Pin chosen workspace URL/ID",
+      "proof": "Tenant included in run and receipt",
+      "status": "planned"
+    },
+    {
+      "id": "S04",
+      "scenario": "Slack credentials unavailable",
+      "detect": "Requested login fields missing",
+      "action": "Popup only necessary slots; allow passwordless",
+      "proof": "Do not require password for every login method",
+      "status": "planned"
+    },
+    {
+      "id": "S05",
+      "scenario": "Slack email confirmation",
+      "detect": "Email code requested",
+      "action": "Read current Slack mail for exact recipient",
+      "proof": "Trusted sender domain, time and challenge",
+      "status": "planned"
+    },
+    {
+      "id": "S06",
+      "scenario": "Slack password plus TOTP",
+      "detect": "Authenticator challenge after password",
+      "action": "Read matching Slack/workspace authenticator",
+      "proof": "Factor belongs to chosen workspace/member",
+      "status": "planned"
+    },
+    {
+      "id": "S07",
+      "scenario": "Slack SMS factor",
+      "detect": "SMS option permitted by workspace",
+      "action": "Read exact destination/thread/current SMS",
+      "proof": "Policy and recipient verified",
+      "status": "planned"
+    },
+    {
+      "id": "S08",
+      "scenario": "Slack Google/Apple login",
+      "detect": "Identity-provider redirect observed",
+      "action": "Use scoped provider adapter",
+      "proof": "Slack workspace/member reverified on return",
+      "status": "planned"
+    },
+    {
+      "id": "S09",
+      "scenario": "Slack passkey login",
+      "detect": "Passkey/device prompt",
+      "action": "Let required presence complete",
+      "proof": "Does not prove new TOTP works",
+      "status": "planned"
+    },
+    {
+      "id": "S10",
+      "scenario": "Slack mandatory SSO",
+      "detect": "Workspace requires IdP",
+      "action": "Route to IdP-managed MFA or explain boundary",
+      "proof": "Do not treat as local Slack TOTP migration",
+      "status": "planned"
+    },
+    {
+      "id": "S11",
+      "scenario": "Slack optional SSO/owner bypass",
+      "detect": "Multiple policy-approved login paths",
+      "action": "Use only the permitted selected path",
+      "proof": "No bind/unbind workaround",
+      "status": "planned"
+    },
+    {
+      "id": "S12",
+      "scenario": "Slack has no local 2FA",
+      "detect": "Local setup capability visible",
+      "action": "Password step-up, app QR, AuthN8, verify, fresh login",
+      "proof": "Actual AuthN8 factor accepted",
+      "status": "planned"
+    },
+    {
+      "id": "S13",
+      "scenario": "Slack already has authenticator",
+      "detect": "Local factor already enabled",
+      "action": "Inspect live replace/add flow before mutation",
+      "proof": "Never assume Disable then Enable is safe",
+      "status": "planned"
+    },
+    {
+      "id": "S14",
+      "scenario": "Slack authenticator-only policy",
+      "detect": "Workspace disallows SMS",
+      "action": "Hide unsupported alternatives",
+      "proof": "No policy weakening",
+      "status": "planned"
+    },
+    {
+      "id": "S15",
+      "scenario": "Slack fresh login skips TOTP",
+      "detect": "Email/passkey/SSO/session suffices",
+      "action": "Record login success but MFA still unverified",
+      "proof": "Imported TOTP explicitly used",
+      "status": "planned"
+    },
+    {
+      "id": "S16",
+      "scenario": "Slack OTP stale/rejected/resend",
+      "detect": "Code error or resend",
+      "action": "Bounded retry ledger and expiry",
+      "proof": "No same-code replay",
+      "status": "planned"
+    },
+    {
+      "id": "S17",
+      "scenario": "Slack desktop session only",
+      "detect": "Desktop signed in but no browser session",
+      "action": "Use native UI to identify workspace and allowed browser path",
+      "proof": "No exporting session tokens",
+      "status": "planned"
+    },
+    {
+      "id": "S18",
+      "scenario": "Slack opens desktop deep link",
+      "detect": "Login redirects to Slack application",
+      "action": "Retain intended browser workflow or explicit app adapter",
+      "proof": "App launch is not account proof",
+      "status": "planned"
+    },
+    {
+      "id": "S19",
+      "scenario": "Slack recovery code/admin reset",
+      "detect": "Recovery is requested",
+      "action": "Tester-controlled recovery path",
+      "proof": "No automatic admin 2FA disable",
+      "status": "planned"
+    },
+    {
+      "id": "S20",
+      "scenario": "Slack AuthN8 record already exists",
+      "detect": "Matching receipt/record found",
+      "action": "Match tenant, identity and operation; verify/reuse",
+      "proof": "No duplicate across workspaces",
+      "status": "planned"
+    }
+  ]
+}
