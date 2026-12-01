@@ -221,7 +221,8 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
                 }
             }
             let usernames = fields.filter { !secure($0) && labelled($0, ["email address or phone number", "email or phone", "email address", "username or email address", "email"]) }
-            let passwords = fields.filter { secure($0) && labelled($0, ["password", "enter your password"]) }
+            let slackPasswordPage = run.service == .slack && lowercase.contains { $0.contains("confirm your password") }
+            let passwords = fields.filter { secure($0) && (slackPasswordPage || labelled($0, ["password", "enter your password"])) }
             let codes = fields.filter { !secure($0) && labelled($0, ["authentication code", "verification code", "enter the verification code", "enter code", "enter the code", "code", "login code"]) }
             let submits = buttons.filter { labelled($0, ["sign in", "log in", "login", "next", "continue", "verify", "confirm", "confirm password", "sign in with email"]) }
             diagnosticCounts.merge(["usernames": usernames.count, "passwords": passwords.count, "codes": codes.count]) { _, value in value }
@@ -304,19 +305,34 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     func setPlanner(_ planner: ScenePlanning) { self.planner = planner }
     func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool {
         guard let planner = planner, allowed(), let content = setupContent(run: run) else { return false }
-        let nodes = content.filter { node in
-            [kAXButtonRole, "AXLink"].contains(role(node)) && enabled(node) &&
-                labels(node).contains(where: SceneControlPolicy.permits) &&
-                (role(node) != "AXLink" || url(node).map(run.permits) == true)
-        }.prefix(30)
-        let targets = Array(nodes)
-        let controls = targets.enumerated().map { index, node in SceneControl(id: "c\(index)", role: role(node) == "AXLink" ? "link" : "button", label: labels(node).first(where: SceneControlPolicy.permits)!) }
+        // Unknown credential forms must be classified, not worked around by
+        // clicking unrelated navigation. Never send field values to the model.
+        guard !content.contains(where: { secure($0) && enabled($0) }) else { return false }
+        var targets: [AXUIElement] = [], originals: [String] = [], controls: [SceneControl] = []
+        for node in content where [kAXButtonRole, "AXLink"].contains(role(node)) && enabled(node) {
+            guard let original = labels(node).first(where: { !$0.isEmpty }) else { continue }
+            var label = original
+            if normalized(label) == "expand" {
+                var parent = element(node, kAXParentAttribute)
+                for _ in 0..<3 {
+                    guard let scope = parent else { break }
+                    let headings = descendants(scope, web: true).filter { role($0) == "AXHeading" }.flatMap(labels).filter { !$0.isEmpty }
+                    if let heading = headings.first { label += " " + heading; break }
+                    parent = element(scope, kAXParentAttribute)
+                }
+            }
+            guard SceneControlPolicy.permits(label: label), role(node) != "AXLink" || url(node).map(run.permits) == true else { continue }
+            if run.service == .slack && label.range(of: #"authenticator|authentication|two.factor|use an app|another method|continue|next|set up"#, options: [.regularExpression,.caseInsensitive]) == nil { continue }
+            targets.append(node); originals.append(original)
+            controls.append(SceneControl(id: "c\(controls.count)", role: role(node) == "AXLink" ? "link" : "button", label: label))
+            if targets.count == 30 { break }
+        }
         let screen = UUID()
         FlowLog.shared.record(.aiPlan, service: run.service, run: run.id, reason: "start", counts: ["buttons": controls.count])
         guard let id = planner.choose(screen: screen, controls: controls, allowed: allowed),
               let index = controls.firstIndex(where: { $0.id == id }), allowed(),
               let current = setupContent(run: run), current.contains(where: { same($0, targets[index]) }),
-              labels(targets[index]).contains(controls[index].label) else { return false }
+              labels(targets[index]).contains(originals[index]) else { return false }
         let clicked = clickCenter(targets[index], allowed: allowed)
         FlowLog.shared.record(.aiPlan, service: run.service, run: run.id, reason: clicked ? "success" : "failed")
         return clicked

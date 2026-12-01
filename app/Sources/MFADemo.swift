@@ -966,6 +966,7 @@ class DemoViewModel: ObservableObject {
                            recoveringFromFocusLoss: Bool = false) {
         if service == .slack && slackWorkspaceHost.isEmpty {
             guard !slackDiscoveryRunning else { return }
+            screen = .serviceSignIn
             slackDiscoveryRunning = true
             sourceLoginMessage = "Looking for an existing Slack workspace session…"
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in

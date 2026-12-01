@@ -9,9 +9,13 @@ enum SourceSessionDiscovery {
         guard AXIsProcessTrusted() else { return [] }
         var hosts = Set<Session>()
         for app in NSWorkspace.shared.runningApplications where browserBundles.contains(app.bundleIdentifier ?? "") {
-            let root = AXUIElementCreateApplication(app.processIdentifier)
+            let root = ChromeProcessLocator.accessibilityRoot(pid: app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, 0.5)
             var queue = [root], seen = 0
+            var windows: CFTypeRef?
+            if AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &windows) == .success {
+                queue.append(contentsOf: windows as? [AXUIElement] ?? [])
+            }
             while !queue.isEmpty && seen < 3500 {
                 let node = queue.removeFirst(); seen += 1
                 var raw: CFTypeRef?

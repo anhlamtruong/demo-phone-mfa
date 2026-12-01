@@ -28,6 +28,12 @@ final class FlowLog {
                 reason: String? = nil, counts: [String: Int] = [:]) {
         #if !ONBOARDING_TESTS
         lock.lock(); defer { lock.unlock() }
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber,
+           size.intValue >= 5_000_000 {
+            let previous = url.deletingLastPathComponent().appendingPathComponent("flow.previous.jsonl")
+            try? FileManager.default.removeItem(at: previous)
+            try? FileManager.default.moveItem(at: url, to: previous)
+        }
         var item: [String: Any] = ["time": Date().timeIntervalSince1970, "component": "app", "event": event.rawValue]
         if let service = service { item["service"] = service.rawValue }
         if let run = run { item["run_id"] = run.uuidString.lowercased() }
