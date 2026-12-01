@@ -20,13 +20,16 @@ enum SlackPasswordRecoveryState: Equatable {
 }
 
 enum SlackPasswordRecoveryPolicy {
+    static func validEmail(_ email: String) -> Bool {
+        email.count <= 320 && email.range(of: #"^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+$"#, options:[.regularExpression,.caseInsensitive]) != nil
+    }
     static func permits(_ url: URL, workspace: String) -> Bool {
         guard url.scheme == "https", url.host == workspace, url.user == nil, url.password == nil,
               url.port == nil || url.port == 443 else { return false }
         return url.path.range(of: #"^/(?:x-[A-Za-z0-9-]+/)?reset/[A-Za-z0-9_-]+/?$"#, options: .regularExpression) != nil
     }
     static func query(email: String, since: Date) -> String {
-        "in:anywhere to:" + email + " {from:slack.com from:slack-mail.com} subject:\"Reset your password\" after:" + String(Int(since.timeIntervalSince1970) - 30)
+        "in:anywhere to:\"" + email + "\" {from:slack.com from:slack-mail.com} subject:\"Reset your password\" after:" + String(Int(since.timeIntervalSince1970) - 30)
     }
     static func matchesHeaders(sender: String, recipient: String, signature: String, email: String) -> Bool {
         let pattern = try! NSRegularExpression(pattern: #"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+"#, options:.caseInsensitive)
@@ -69,7 +72,7 @@ final class SlackPasswordRecovery {
         onUpdate?(value)
     }
     func start() {
-        guard state == .idle, let workspace = run.workspaceHost,
+        guard state == .idle, SlackPasswordRecoveryPolicy.validEmail(email), let workspace = run.workspaceHost,
               (try? ServiceCredentialScope(service: .slack, identity: email, workspace: workspace)) != nil else { return }
         started = Date(); searchQuery = SlackPasswordRecoveryPolicy.query(email: email, since: started)
         gate.set(true); busy = true; update(.requestingEmail)
