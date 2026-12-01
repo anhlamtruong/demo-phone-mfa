@@ -41,7 +41,7 @@ final class FlowLog {
         // URLs, form contents, usernames, passwords or OTPs in this interface.
         let reasons = Set(["opening", "waiting", "username", "password", "primary", "totp", "waitingForResult", "readingPhone", "readingAuthN8", "paused",
             "checkingIdentity", "readyForMFA", "cancelled", "notVisible", "contextChanged", "humanCheck", "unsupportedStep",
-            "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused", "emailNeeded", "sharedMetaAccount", "credentialsNeeded", "credentialsProvided", "workspaceNeeded", "workspaceDiscovery", "managedBySSO", "factorAlreadyEnabled",
+            "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused", "emailNeeded", "sharedMetaAccount", "credentialsNeeded", "credentialsProvided", "credentialsRestored", "credentialsSaved", "credentialSaveFailed", "workspaceNeeded", "workspaceDiscovery", "managedBySSO", "factorAlreadyEnabled",
             "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed", "authenticatorChoice",
             "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation", "record-otp",
             "idle", "preparing", "capturing", "importing", "assigningRecordGroup", "recordGroupUnavailable", "waitingForCode", "fillingConfirmation", "savingConfirmation", "verifyingSavedMFA", "awaitingConfirmation", "awaitingOriginalWindow", "awaitingFinalSave", "codeExpired", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap", "waitingForEmail",

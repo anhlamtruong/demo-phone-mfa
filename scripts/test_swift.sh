@@ -51,6 +51,12 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
 swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
     -framework ApplicationServices -framework CoreGraphics -framework Security \
     -framework Vision -framework ScreenCaptureKit \
+    -o "$TASK_TEST_BUILD/service-credentials-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/ServiceCredentialStoreTests.swift"
+"$TASK_TEST_BUILD/service-credentials-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -framework Vision -framework ScreenCaptureKit \
     -o "$TASK_TEST_BUILD/startup-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/StartupAutomationTests.swift"
 "$TASK_TEST_BUILD/startup-tests"

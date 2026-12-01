@@ -240,6 +240,7 @@ final class SourceSignInController {
     private var lastAIAt = Date.distantPast
     private(set) var state: SourceSignInState = .opening
     private(set) var submittedTOTP = false
+    private(set) var submittedPassword = false
     var onUpdate: ((SourceSignInState) -> Void)?
 
     init(run: SourceBrowserRun, credentials: SourceCredentials?, expiresAt: Date, driver: SourceSignInDriving,
@@ -338,6 +339,7 @@ final class SourceSignInController {
                 if !success { self.pause(focused ? .actionUncertain : .notVisible) }
                 else {
                     if case .form(.totp, _) = expected { self.submittedTOTP = true }
+                    if case .form(let kind, _) = expected, kind == .password || kind == .primary { self.submittedPassword = true }
                     self.update(.waitingForResult)
                 }
             }

@@ -81,11 +81,13 @@ struct SourceSignInTests {
         driver.page = .observedIdentity("fixture@example.invalid"); controller.tick()
         eventually { driver.destinations == [run.enrollmentURL] }; pump()
         precondition(observed == "fixture@example.invalid" && driver.submissions.isEmpty)
+        precondition(!controller.submittedPassword)
         driver.page = .form(.password, context: UUID()); controller.tick()
         eventually { controller.state == .paused(.credentialsNeeded) }
         precondition(driver.submissions.isEmpty)
         try controller.supplyCredentials(SourceCredentials(username: observed, password: "public-fixture", identity: observed, workspaceHost: "fixture.slack.com"))
         eventually { driver.submissions == [.password] }; pump()
+        precondition(controller.submittedPassword)
         driver.page = .mfaSettings; controller.tick()
         eventually { controller.state == .readyForMFA }
         precondition(!run.permits(URL(string: "https://other.slack.com/account/settings")!))

@@ -11,7 +11,7 @@ enum SourceSessionDiscovery {
         for app in NSWorkspace.shared.runningApplications where browserBundles.contains(app.bundleIdentifier ?? "") {
             let root = ChromeProcessLocator.accessibilityRoot(pid: app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, 0.5)
-            var queue = [root], seen = 0
+            var queue: [AXUIElement] = [], seen = 0
             var windows: CFTypeRef?
             if AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &windows) == .success {
                 queue.append(contentsOf: windows as? [AXUIElement] ?? [])
@@ -25,6 +25,12 @@ enum SourceSessionDiscovery {
                    !["app.slack.com", "api.slack.com", "www.slack.com", "status.slack.com"].contains(host) {
                     hosts.insert(Session(host: host, browserBundleID: app.bundleIdentifier!))
                 }
+                // Only browser chrome is needed to discover document URLs.
+                // Entering large page trees (e.g. Sheets grids) can exhaust the
+                // scan before another Slack window is reached.
+                var role: CFTypeRef?
+                if AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &role) == .success,
+                   ["AXWebArea", "AXTextField", "AXSecureTextField"].contains(role as? String ?? "") { continue }
                 if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &raw) == .success {
                     queue.append(contentsOf: (raw as? [AXUIElement] ?? []).prefix(3500 - seen))
                 }

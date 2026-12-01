@@ -15,7 +15,8 @@ private struct RequestedSourceCredentials: View {
             if vm.activeSourceService == .slack { Text(vm.slackWorkspaceHost).foregroundStyle(.secondary) }
             if vm.missingCredentialKind != .password { TextField("Email or username", text: $entry.username) }
             if vm.missingCredentialKind != .username { SecureField("Service password", text: $entry.password) }
-            Text("Only this missing sign-in step is requested. The password stays in this app session.").font(.caption)
+            Text("The app saves this login in encrypted Keychain after the service accepts it.").font(.caption)
+            if !vm.credentialStorageMessage.isEmpty { Text(vm.credentialStorageMessage).font(.caption).foregroundStyle(.secondary) }
             HStack {
                 Button("Cancel") { entry.password = ""; vm.showSourceCredentials = false; vm.cancelSourceSignIn() }
                 Button("Continue") { vm.supplyRequestedCredentials(username: entry.username, password: entry.password); entry.password = "" }
@@ -87,6 +88,9 @@ struct SourceSignInView: View {
                     if vm.completedSourceService == nil {
                         Text(vm.sourceLoginMessage).font(.system(size: 12)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !vm.credentialStorageMessage.isEmpty {
+                        Text(vm.credentialStorageMessage).font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(SourceService.allCases) { item in
                         VStack(alignment: .leading, spacing: 8) {

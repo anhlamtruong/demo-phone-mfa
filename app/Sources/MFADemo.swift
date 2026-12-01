@@ -131,6 +131,12 @@ class DemoViewModel: ObservableObject {
     @Published var showSourceCredentials = false
     @Published var showSlackWorkspace = false
     @Published private(set) var missingCredentialKind: SourceFormKind = .password
+    @Published private(set) var credentialStorageMessage = ""
+    private let serviceCredentialStore: ServiceCredentialPersisting
+    private static let credentialWorker = DispatchQueue(label: "com.demo.mfa.service-credentials")
+    private var checkedCredentialScopes = Set<String>()
+    private var restoredCredentialScopes = Set<String>()
+    private var pendingCredentialSave: [SourceService: SourceCredentials] = [:]
     @Published private(set) var slackWorkspaceHost = UserDefaults.standard.string(forKey: "SlackWorkspaceHost") ?? ""
     private var slackDiscoveryRunning = false
     private var slackBrowserBundleID = "com.google.Chrome"
@@ -318,7 +324,8 @@ class DemoViewModel: ObservableObject {
          browserEnvironment: AuthN8BrowserEnvironment = .live, sourceBrowserEnvironment: SourceBrowserEnvironment = .live,
          chromeProfileAccess: ChromeProfileReading = ChromeProfileAccess(),
          phoneBridge: PhoneOnboarding = NativePhoneOnboardingClient(), phoneMirroring: PhoneMirroringActions = .live,
-         checkpointStore: MigrationCheckpointStore = MigrationCheckpointStore(), managedDestination: Bool = false) {
+         checkpointStore: MigrationCheckpointStore = MigrationCheckpointStore(), managedDestination: Bool = false,
+         serviceCredentialStore: ServiceCredentialPersisting = ServiceCredentialStore()) {
         if let supplied = provisioningClient {
             self.provisioningClient = supplied
         } else if let endpoint = ProvisioningEndpoint.bundled() {
@@ -327,6 +334,7 @@ class DemoViewModel: ObservableObject {
             self.provisioningClient = nil
         }
         self.enrollmentStore = enrollmentStore
+        self.serviceCredentialStore = serviceCredentialStore
         self.useManagedAuthN8 = managedDestination
         self.startup = StartupAutomation(enabled: managedDestination && !ProcessInfo.processInfo.arguments.contains("--setup-only"), service: StartupPreferences.service)
         self.checkpointStore = checkpointStore
@@ -856,12 +864,14 @@ class DemoViewModel: ObservableObject {
 
     func setSourceLogin(_ service: SourceService, username: String, password: String) {
         let credentials = SourceCredentials(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password,
-                                            identity: username.trimmingCharacters(in: .whitespacesAndNewlines))
+                                            identity: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                                            workspaceHost: service == .slack && !slackWorkspaceHost.isEmpty ? slackWorkspaceHost : nil)
         do {
             try credentials.validate()
             sourceLoginGeneration = UUID(); restoringSourceLogins = false
             if activeSourceService == service { sourceSignInController?.cancel() }
             sourceLogins[service] = credentials
+            pendingCredentialSave[service] = credentials
             sourceLoginMessage = service.name + " login is ready for this app session."
             advanceStartup()
         } catch { sourceLoginMessage = "Enter the service username and password first." }
@@ -909,10 +919,54 @@ class DemoViewModel: ObservableObject {
         let identity = sourceLogins[service]?.identity ?? username.trimmingCharacters(in: .whitespacesAndNewlines)
         let value = SourceCredentials(username: identity, password: password, identity: identity, workspaceHost: service == .slack ? slackWorkspaceHost : nil)
         do {
+            if !password.isEmpty { pendingCredentialSave[service] = value }
+            else { pendingCredentialSave.removeValue(forKey: service) }
             try controller.supplyCredentials(value)
             sourceLogins[service] = value; showSourceCredentials = false
             FlowLog.shared.record(.sourceState, service: service, run: controller.run.id, reason: "credentialsProvided")
-        } catch { sourceLoginMessage = "Check the requested sign-in details and try again." }
+        } catch {
+            pendingCredentialSave.removeValue(forKey: service)
+            sourceLoginMessage = "Check the requested sign-in details and try again."
+        }
+    }
+    private func requestMissingServiceCredential(_ service: SourceService, controller: SourceSignInController) {
+        missingCredentialKind = controller.requestedForm ?? .password
+        guard let known = sourceLogins[service], let scope = try? ServiceCredentialScope(service: service, identity: known.identity, workspace: known.workspaceHost),
+              checkedCredentialScopes.insert(scope.key).inserted else { showSourceCredentials = true; return }
+        credentialStorageMessage = "Checking the saved " + service.name + " login on this Mac…"
+        let store = serviceCredentialStore
+        Self.credentialWorker.async { [weak self, weak controller] in
+            let result = Result { try store.load(scope) }
+            DispatchQueue.main.async {
+                guard let self = self, let controller = controller, self.sourceSignInController === controller,
+                      controller.state == .paused(.credentialsNeeded) else { return }
+                if case .success(let saved?) = result {
+                    do {
+                        self.sourceLogins[service] = saved
+                        self.restoredCredentialScopes.insert(scope.key)
+                        try controller.supplyCredentials(saved)
+                        self.credentialStorageMessage = "Using the saved " + service.name + " login."
+                        FlowLog.shared.record(.sourceState, service: service, run: controller.run.id, reason: "credentialsRestored")
+                        return
+                    } catch { }
+                }
+                self.credentialStorageMessage = result.isFailure ? "Saved login could not be unlocked. Enter it to continue." : ""
+                self.showSourceCredentials = true
+            }
+        }
+    }
+    private func rememberAcceptedServiceCredential(_ service: SourceService, controller: SourceSignInController) {
+        guard let accepted = pendingCredentialSave.removeValue(forKey: service), controller.submittedPassword else { return }
+        credentialStorageMessage = "Saving the accepted " + service.name + " login securely…"
+        let store = serviceCredentialStore
+        Self.credentialWorker.async { [weak self] in
+            let result = Result { try store.save(accepted, service: service) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.credentialStorageMessage = result.isFailure ? "Sign-in succeeded, but the login could not be saved on this Mac." : service.name + " login saved securely on this Mac."
+                FlowLog.shared.record(.sourceState, service: service, run: controller.run.id, reason: result.isFailure ? "credentialSaveFailed" : "credentialsSaved")
+            }
+        }
     }
     func sourceProgressMessage(_ service: SourceService) -> String {
         if service == completedSourceService || (activeSourceService != service && hasVerifiedAuthenticator(service)) {
@@ -1048,10 +1102,31 @@ class DemoViewModel: ObservableObject {
                 self.sourceLoginState = state
                 self.sourceLoginStates[service] = state
                 if state == .paused(.credentialsNeeded) {
-                    self.missingCredentialKind = controller.requestedForm ?? .password
-                    self.showSourceCredentials = true
+                    self.requestMissingServiceCredential(service, controller: controller)
                     FlowLog.shared.record(.sourceState, service: service, run: controller.run.id, reason: "credentialsNeeded")
                 }
+                if state == .stopped(.credentialsRejected) {
+                    self.pendingCredentialSave.removeValue(forKey: service)
+                    if let previous = self.sourceLogins[service], let scope = try? ServiceCredentialScope(service: service, identity: previous.identity, workspace: previous.workspaceHost) {
+                        self.checkedCredentialScopes.insert(scope.key)
+                        if self.restoredCredentialScopes.remove(scope.key) != nil {
+                            let store = self.serviceCredentialStore
+                            Self.credentialWorker.async { try? store.remove(scope) }
+                        }
+                        self.sourceLogins[service] = SourceCredentials(username: previous.username, password: "", identity: previous.identity,
+                            totpAccount: previous.totpAccount, workspaceHost: previous.workspaceHost)
+                        self.credentialStorageMessage = service.name + " rejected the password. Enter an updated password."
+                        if service == .slack {
+                            DispatchQueue.main.async {
+                                guard self.sourceSignInController === controller else { return }
+                                self.beginSourceSignIn(service, managed: useManaged, transferAfterSignIn: transferAfterSignIn,
+                                    saveAutomatically: saveAutomatically, verification: verification, authenticatorForSignIn: authenticatorForSignIn)
+                            }
+                        }
+                    }
+                    return
+                }
+                if state == .readyForMFA { self.rememberAcceptedServiceCredential(service, controller: controller) }
                 if state == .paused(.notVisible), !useManaged, transferAfterSignIn || verification != nil {
                     // No submit happened: native focus restoration failed
                     // after Mirroring took focus. Retry once in a fresh owned
@@ -1117,7 +1192,11 @@ class DemoViewModel: ObservableObject {
     func pauseSourceSignIn() { startup.stop(); sourceSignInController?.pause() }
     func resumeSourceSignIn() { sourceSignInController?.resume() }
     func approveSharedMetaAccount() { sourceSignInController?.approveSharedMetaAccount() }
-    func cancelSourceSignIn() { startup.stop(); sourceSignInController?.cancel() }
+    func cancelSourceSignIn() {
+        startup.stop()
+        if let service = activeSourceService { pendingCredentialSave.removeValue(forKey: service) }
+        sourceSignInController?.cancel()
+    }
 
     func prepareAuthenticatorTransfer() {
         guard let service = activeSourceService, sourceLoginState == .readyForMFA,
