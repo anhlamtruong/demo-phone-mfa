@@ -36,6 +36,8 @@ class SourceCodeBridgeTests(unittest.TestCase):
         compile(script,'<source-code>','exec')
         self.assertIn("if len(matches) != 1",script)
         self.assertIn("run_target(REQUEST['service'], REQUEST['account'], BINDING)",script)
+        active_script = script[script.rindex("\nREQUEST ="):]
+        self.assertLess(active_script.index("ensure_device()"), active_script.index("if connection_state() != 'ready':"))
         self.assertNotIn("cards = scan_cards()",script)
         self.assertEqual(run.call_args.kwargs['operation'],'source_code')
 

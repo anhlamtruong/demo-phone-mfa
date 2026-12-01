@@ -267,6 +267,7 @@ def read_source_code(request, timeout=300):
     payload = json.dumps(request)
     script = (root / "phone_sources.py").read_text() + "\n" + (root / "duo_lister.py").read_text() + "\n" + (root / "duo_reader.py").read_text()
     script += "\nREQUEST = json.loads(" + repr(payload) + ")\nBINDING = " + repr(source_card_binding(request)) + "\n" + '''
+ensure_device()
 if connection_state() != 'ready':
     raise ValueError('phone_not_ready')
 activate()

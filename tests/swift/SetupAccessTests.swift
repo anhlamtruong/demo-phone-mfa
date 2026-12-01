@@ -32,6 +32,9 @@ import Foundation
         var remaining: [SetupAccessStep] = []
         resumed.onRequest = { remaining.append($0) }
         resumed.start(snapshot(5))
+        precondition(snapshot(5).permissionsReady && snapshot(5).next == .phone,
+                     "A temporarily hidden phone is not a revoked permission")
+        precondition(!snapshot(2).permissionsReady, "Recovery must still enforce real permission grants")
         precondition(remaining == [.phone], "A restarted setup must skip access already granted")
         resumed.refresh(snapshot(6))
         precondition(resumed.step == .complete && !resumed.active)

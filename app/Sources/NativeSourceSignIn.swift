@@ -85,7 +85,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         return items.count == 1 ? items[0] : nil
     }
     private func boundFront() -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+        guard BrowserFocus.isFrontmost(processID: pid, application: application),
               let window = element(application, kAXFocusedWindowAttribute), same(window, boundWindow),
               let tab = nativeSelection(window), same(tab, boundTab) else { return false }
         return value(window, kAXMinimizedAttribute) as? Bool != true
@@ -93,7 +93,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private func locate(run: SourceBrowserRun, expectedIdentity: String) -> Page {
         diagnostic = "page"; diagnosticCounts = [:]
         guard AXIsProcessTrusted() else { return Page(state: .needsAttention(.notVisible)) }
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        let front = BrowserFocus.isFrontmost(processID: pid, application: application)
         guard let window = front ? element(application, kAXFocusedWindowAttribute) : boundWindow else { diagnostic = "window"; return Page(state: .waiting) }
         guard value(window, kAXMinimizedAttribute) as? Bool != true else { return Page(state: .needsAttention(.notVisible)) }
         let native = descendants(window, web: false)
@@ -203,7 +203,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let window = boundWindow, let tab = boundTab,
               let app = NSRunningApplication(processIdentifier: pid) else { return false }
-        app.unhide(); app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        app.unhide(); app.activate(options: [.activateAllWindows])
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         guard allowed() else { return false }
@@ -212,6 +212,8 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let end = Date().addingTimeInterval(2)
         while Date() < end && allowed() {
             if boundFront() { return true }
+            app.activate(options: [.activateAllWindows])
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
             Thread.sleep(forTimeInterval: 0.05)
         }
         return false

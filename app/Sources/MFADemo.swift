@@ -849,8 +849,16 @@ class DemoViewModel: ObservableObject {
     func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false,
                            saveAutomatically: Bool = false,
                            verification: TransferReceipt? = nil,
-                           authenticatorForSignIn: TransferReceipt? = nil) {
-        if transferAfterSignIn && !setupAccessReady { startAccessSetup(); return }
+                           authenticatorForSignIn: TransferReceipt? = nil,
+                           recoveringFromFocusLoss: Bool = false) {
+        if recoveringFromFocusLoss {
+            guard managed, activeSourceService == service, transferState == .sourceNotVisible else { return }
+        }
+        // Reading the phone moves focus to Mirroring. A missing desktop/window
+        // observation at that point is not a revoked permission and must not
+        // prevent the already-started transfer's managed-browser recovery.
+        let accessReady = recoveringFromFocusLoss ? setupAccessSnapshot.permissionsReady : setupAccessReady
+        if transferAfterSignIn && !accessReady { startAccessSetup(); return }
         if verification == nil, authenticatorForSignIn == nil, let enrollment = enrollment, let credentials = sourceLogins[service],
            let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
                service: service, identity: credentials.identity), ["savePending", "saved", "verified"].contains(saved.stage) {
@@ -981,7 +989,12 @@ class DemoViewModel: ObservableObject {
             self.transferState = state; self.transferMessage = state.message
             if state == .sourceNotVisible, !self.managedSourceActive, self.managedDriver != nil {
                 let saveAutomatically = self.automaticallySaveCurrentTransfer
-                DispatchQueue.main.async { self.beginSourceSignIn(service, managed: true, transferAfterSignIn: true, saveAutomatically: saveAutomatically) }
+                let existingAuthenticator = self.sourceSignInAuthenticator
+                DispatchQueue.main.async {
+                    self.beginSourceSignIn(service, managed: true, transferAfterSignIn: true,
+                        saveAutomatically: saveAutomatically, authenticatorForSignIn: existingAuthenticator,
+                        recoveringFromFocusLoss: true)
+                }
             }
             if state == .verifyingSavedMFA, self.automaticallySaveCurrentTransfer {
                 DispatchQueue.main.async { [weak self, weak controller] in

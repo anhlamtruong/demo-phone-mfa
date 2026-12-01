@@ -51,6 +51,8 @@ struct SetupAccessSnapshot {
     let keychain: Bool
     let phone: Bool
 
+    var permissionsReady: Bool { accessibility && screenRecording && appManagement && chromeProfile && keychain }
+
     var next: SetupAccessStep {
         if !accessibility { return .accessibility }
         if !screenRecording { return .screenRecording }
