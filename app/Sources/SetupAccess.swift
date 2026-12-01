@@ -36,7 +36,7 @@ enum SetupAccessStep: String, CaseIterable {
         case .screenRecording: return "Enable Screen Recording. If macOS asks to reopen the app, setup will continue afterward."
         case .appManagement: return "Enable MFA Onboarding under App Management, then return to the app."
         case .chromeProfile: return "Allow Chrome profile checks and select the tester's Chrome profile."
-        case .keychain: return "Approve the macOS Keychain prompt for the saved assignment, if one appears."
+        case .keychain: return "Approve the macOS Keychain dialog. Choose Always Allow for this installed app; macOS may ask again after an app update."
         case .phone: return "Connect iPhone Mirroring, lock the iPhone and keep it near this Mac."
         case .complete: return "Access setup is complete. The app is ready for service sign-in."
         }

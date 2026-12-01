@@ -18,11 +18,14 @@ final class FlowLog {
     private init() {
         url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("MFAOnboarding/Logs/flow.jsonl")
+        #if !ONBOARDING_TESTS
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        #endif
     }
     func record(_ event: FlowEvent, service: SourceService? = nil, run: UUID? = nil,
                 reason: String? = nil, counts: [String: Int] = [:]) {
+        #if !ONBOARDING_TESTS
         lock.lock(); defer { lock.unlock() }
         var item: [String: Any] = ["time": Date().timeIntervalSince1970, "component": "app", "event": event.rawValue]
         if let service = service { item["service"] = service.rawValue }
@@ -52,5 +55,6 @@ final class FlowLog {
         guard fstat(fd, &status) == 0, status.st_size < 5_000_000 else { return }
         fchmod(fd, mode_t(0o600))
         data.withUnsafeBytes { buffer in _ = Darwin.write(fd, buffer.baseAddress, buffer.count) }
+        #endif
     }
 }
