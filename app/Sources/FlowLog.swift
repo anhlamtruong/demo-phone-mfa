@@ -35,7 +35,7 @@ final class FlowLog {
         let reasons = Set(["opening", "waiting", "username", "password", "primary", "totp", "waitingForResult", "readingPhone", "readingAuthN8", "paused",
             "checkingIdentity", "readyForMFA", "cancelled", "notVisible", "contextChanged", "humanCheck", "unsupportedStep",
             "credentialsRejected", "codeRejected", "phoneNeeded", "identityMismatch", "expired", "actionUncertain", "userPaused",
-            "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed",
+            "permission", "window", "mode", "selection", "page", "address", "marker", "form", "identity", "success", "failed", "authenticatorChoice",
             "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation", "record-otp",
             "idle", "preparing", "capturing", "importing", "assigningRecordGroup", "recordGroupUnavailable", "waitingForCode", "fillingConfirmation", "savingConfirmation", "verifyingSavedMFA", "awaitingConfirmation", "awaitingOriginalWindow", "awaitingFinalSave", "codeExpired", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap",
             "start", "observe", "focus", "clear", "open_import", "observe_import", "import", "assign_group", "open_record", "read_code", "sourceNotVisible",

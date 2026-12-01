@@ -2,6 +2,33 @@ import AppKit
 import Foundation
 
 enum SourceCredentialFile {
+    static let preferenceKey = "SuppliedServiceLoginFile"
+
+    static func read(_ url: URL) throws -> [SourceService: SourceCredentials] {
+        guard url.isFileURL, let stream = InputStream(url: url) else { throw ProvisioningClientError.invalidResponse }
+        stream.open(); defer { stream.close() }
+        var bytes = [UInt8](repeating: 0, count: 65537)
+        var count = 0
+        while count < bytes.count {
+            let read = bytes.withUnsafeMutableBufferPointer { buffer in
+                stream.read(buffer.baseAddress!.advanced(by: count), maxLength: buffer.count - count)
+            }
+            guard read >= 0 else { throw ProvisioningClientError.invalidResponse }
+            if read == 0 { break }
+            count += read
+        }
+        return try parse(Data(bytes.prefix(count)))
+    }
+
+    // Persist only the chosen file location. Credentials are re-read into
+    // memory on launch; passwords never enter preferences or the app bundle.
+    static func remember(_ url: URL, defaults: UserDefaults = .standard) {
+        defaults.set(url.path, forKey: preferenceKey)
+    }
+    static func restore(defaults: UserDefaults = .standard) throws -> [SourceService: SourceCredentials]? {
+        guard let path = defaults.string(forKey: preferenceKey), !path.isEmpty else { return nil }
+        return try read(URL(fileURLWithPath: path))
+    }
     static func parse(_ data: Data) throws -> [SourceService: SourceCredentials] {
         guard data.count <= 65536, let text = String(data: data, encoding: .utf8) else { throw ProvisioningClientError.invalidResponse }
         let prefixes: [SourceService: String] = [.facebook: "FB", .github: "GITHUB", .google: "GOOGLE"]
@@ -41,9 +68,9 @@ enum SourceCredentialFile {
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
-                guard size <= 65536 else { throw ProvisioningClientError.invalidResponse }
-                completion(.success(try parse(Data(contentsOf: url))))
+                let logins = try read(url)
+                remember(url)
+                completion(.success(logins))
             } catch { completion(.failure(ProvisioningClientError.invalidResponse)) }
         }
     }

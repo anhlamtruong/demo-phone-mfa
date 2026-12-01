@@ -32,11 +32,14 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private var diagnosticCounts: [String: Int] = [:]
     private var capturedSetup = false
     private var advancedSetup = Set<String>()
+    private var choiceTarget: AXUIElement?
+    private var choiceContext = UUID()
 
     private struct Page {
         let state: SourceSignInPage
         var fields: [AXUIElement] = []
         var submit: AXUIElement?
+        var choice: AXUIElement?
     }
     init(pid: pid_t) {
         self.pid = pid
@@ -90,11 +93,26 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
               let tab = nativeSelection(window), same(tab, boundTab) else { return false }
         return value(window, kAXMinimizedAttribute) as? Bool != true
     }
+    private func initialWindow(run: SourceBrowserRun) -> AXUIElement? {
+        // A new Chrome window can open behind the app. Bind only the unique
+        // selected tab carrying this run's marker, never another signed-in tab.
+        let windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let matches = windows.filter { window in
+            guard nativeSelection(window) != nil else { return false }
+            let nodes = descendants(window, web: false)
+            let addresses = nodes.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
+            guard addresses.count == 1 else { return false }
+            let address = text(addresses[0], kAXValueAttribute)
+            guard let destination = URL(string: address.contains("://") ? address : "https://" + address) else { return false }
+            return run.service.permits(destination) && destination.fragment == run.marker
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
     private func locate(run: SourceBrowserRun, expectedIdentity: String) -> Page {
         diagnostic = "page"; diagnosticCounts = [:]
         guard AXIsProcessTrusted() else { return Page(state: .needsAttention(.notVisible)) }
         let front = BrowserFocus.isFrontmost(processID: pid, application: application)
-        guard let window = front ? element(application, kAXFocusedWindowAttribute) : boundWindow else { diagnostic = "window"; return Page(state: .waiting) }
+        guard let window = boundWindow ?? initialWindow(run: run) else { diagnostic = "window"; return Page(state: .waiting) }
         guard value(window, kAXMinimizedAttribute) as? Bool != true else { return Page(state: .needsAttention(.notVisible)) }
         let native = descendants(window, web: false)
         guard let selected = nativeSelection(window) else { diagnostic = "selection"; return Page(state: .waiting) }
@@ -122,6 +140,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
                   pageURL.fragment == nil || pageURL.fragment == run.marker else { diagnostic = "marker"; return Page(state: .waiting) }
             boundWindow = window; boundTab = selected
         }
+        guard front, boundFront() else { diagnostic = "focus"; return Page(state: .focusRequired) }
         let content = descendants(webAreas[0], web: true)
         guard content.filter({ role($0) == "AXWebArea" }).count == 1 else { return Page(state: .needsAttention(.unsupportedStep)) }
         let staticLabels = content.filter { [kAXStaticTextRole, "AXHeading"].contains(role($0)) }.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
@@ -143,6 +162,22 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         if loginPath {
             if lowercase.contains(where: { $0.contains("scan the qr") || $0.contains("set up your authenticator") || $0.contains("set up an authenticator") }) {
                 return Page(state: .needsAttention(.unsupportedStep))
+            }
+            if run.service == .github, path.hasPrefix("/sessions/two-factor"), !path.hasPrefix("/sessions/two-factor/app") {
+                // GitHub's mobile prompt links through mobile_metrics, so bind
+                // by exact visible label and the allowed destination together.
+                let choices = content.filter { node in
+                    guard role(node) == "AXLink", labelled(node, ["authenticator app"]), let target = url(node), run.service.permits(target) else { return false }
+                    return target.path == "/sessions/two-factor/app" ||
+                        (target.path == "/sessions/two-factor/mobile_metrics" && URLComponents(url: target, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "reason", value: "two_factor_app_prompt")) == true)
+                }
+                let menus = content.filter { [kAXButtonRole, "AXDisclosureTriangle"].contains(role($0)) && enabled($0) && labelled($0, ["more options"]) }
+                let choice = choices.count == 1 ? choices.first : (choices.isEmpty && menus.count == 1 ? menus.first : nil)
+                if let choice = choice {
+                    if !same(choice, choiceTarget) { choiceContext = UUID(); choiceTarget = choice }
+                    diagnostic = "authenticatorChoice"
+                    return Page(state: .authenticatorChoice(context: choiceContext), choice: choice)
+                }
             }
             let usernames = fields.filter { !secure($0) && labelled($0, ["email address or phone number", "email or phone", "email address", "username or email address", "email"]) }
             let passwords = fields.filter { secure($0) && labelled($0, ["password", "enter your password"]) }
@@ -199,6 +234,14 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let page = locate(run: run, expectedIdentity: expectedIdentity)
         FlowLog.shared.record(.browserObservation, service: run.service, run: run.id, reason: diagnostic, counts: diagnosticCounts)
         return page.state
+    }
+    func chooseAuthenticator(run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
+        guard allowed(), boundFront() else { return false }
+        let page = locate(run: run, expectedIdentity: "")
+        guard page.state == .authenticatorChoice(context: context), let target = page.choice else { return false }
+        return clickCenter(target, allowed: {
+            allowed() && self.locate(run: run, expectedIdentity: "").state == page.state
+        })
     }
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let window = boundWindow, let tab = boundTab,

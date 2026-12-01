@@ -13,13 +13,13 @@ struct SourceSignInView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Sign in to your services").font(.system(size: 25, weight: .bold))
-            Text("Start a service transfer. The app signs in, prepares AuthN8, and enters its verification code. GitHub transfers save the change automatically and check a fresh private sign-in.")
+            Text("The app restores your supplied logins, signs in to AuthN8, and continues the selected service automatically. GitHub transfers save the change and check a fresh private sign-in.")
                 .foregroundStyle(.secondary)
             if !vm.setupAccessReady {
                 Button("Set up all access first") { vm.startAccessSetup() }
             }
-            Button("Use supplied service logins") { vm.loadSourceLogins() }
-                .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
+            Button(vm.sourceLogins.isEmpty ? "Choose supplied service logins" : "Change supplied service logins") { vm.loadSourceLogins() }
+                .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress || vm.restoringSourceLogins || vm.transferBusy)
             if vm.restoringSavedAssignment || vm.provisioningInProgress {
                 Text("Restoring your saved AuthN8 assignment…").font(.system(size: 12)).foregroundStyle(.secondary)
             }

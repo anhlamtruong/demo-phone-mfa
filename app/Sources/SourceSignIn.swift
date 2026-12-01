@@ -113,6 +113,8 @@ enum SourceSignInIssue: String, Equatable {
 
 enum SourceSignInPage: Equatable {
     case waiting
+    case focusRequired
+    case authenticatorChoice(context: UUID)
     case form(SourceFormKind, context: UUID)
     case sessionPresent
     case identity(matches: Bool)
@@ -154,11 +156,13 @@ protocol SourceSignInDriving: AnyObject {
     func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func clearTransientPassword(run: SourceBrowserRun)
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
+    func chooseAuthenticator(run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool
 }
 extension SourceSignInDriving {
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
     func suspendActions() {}
     func resumeActions() {}
+    func chooseAuthenticator(run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
 }
 
 final class SourceSignInController {
@@ -184,6 +188,7 @@ final class SourceSignInController {
     private var submittedAt: [SourceFormKind: Date] = [:]
     private var waitingSince: Date?
     private var navigationAt: Date?
+    private var methodChoices: Set<UUID> = []
     private(set) var state: SourceSignInState = .opening
     private(set) var submittedTOTP = false
     var onUpdate: ((SourceSignInState) -> Void)?
@@ -231,6 +236,7 @@ final class SourceSignInController {
         guard case .paused = state else { return }
         if !identityVerified { identityRequested = false }
         settingsRequested = false
+        methodChoices = []
         gate.set(true); driver.resumeActions(); waitingSince = nil; update(.waiting); tick()
     }
     func cancel() {
@@ -272,6 +278,18 @@ final class SourceSignInController {
     }
     private func handle(_ page: SourceSignInPage) {
         switch page {
+        case .focusRequired:
+            action { _, _, allowed in allowed() }
+        case .authenticatorChoice(let context):
+            guard methodChoices.insert(context).inserted else {
+                if waitingSince == nil { waitingSince = clock() }
+                if clock().timeIntervalSince(waitingSince!) > 20 { pause(.unsupportedStep) }
+                return
+            }
+            waitingSince = clock()
+            action(expected: page) { driver, run, allowed in
+                driver.chooseAuthenticator(run: run, context: context, allowed: allowed)
+            }
         case .waiting:
             if waitingSince == nil { waitingSince = clock() }
             if clock().timeIntervalSince(waitingSince!) > 30 { pause(.unsupportedStep) }

@@ -135,6 +135,10 @@ class DemoViewModel: ObservableObject {
     private var managedSourceActive = false
     private var pendingTransfer = false
     private var automaticallySaveCurrentTransfer = false
+    private var startup = StartupAutomation(enabled: false)
+    private var didRestoreSourceLogins = false
+    private var sourceLoginGeneration = UUID()
+    @Published private(set) var restoringSourceLogins = false
     private var sourceSignInAuthenticator: TransferReceipt?
     @Published var transferState: TransferState = .idle
     @Published var transferMessage = ""
@@ -318,6 +322,7 @@ class DemoViewModel: ObservableObject {
         }
         self.enrollmentStore = enrollmentStore
         self.useManagedAuthN8 = managedDestination
+        self.startup = StartupAutomation(enabled: managedDestination && !ProcessInfo.processInfo.arguments.contains("--setup-only"), service: StartupPreferences.service)
         self.checkpointStore = checkpointStore
         self.browserEnvironment = browserEnvironment
         self.sourceBrowserEnvironment = sourceBrowserEnvironment
@@ -393,6 +398,7 @@ class DemoViewModel: ObservableObject {
                     self.provisioningMessage = "The saved assignment could not be read. Open your assigned onboarding link."
                 }
                 self.advanceAccessSetup()
+                self.advanceStartup()
             }
         }
     }
@@ -481,6 +487,7 @@ class DemoViewModel: ObservableObject {
             return
         }
         cancelProvisioning()
+        if checkTimer != nil { restoreSourceLogins() }
         let generation = UUID()
         provisioningGeneration = generation
         pendingAssignment = (invitation, pinned)
@@ -526,6 +533,7 @@ class DemoViewModel: ObservableObject {
                     }
                 }
                 self.advanceAccessSetup()
+                self.advanceStartup()
             }
         }
     }
@@ -546,6 +554,7 @@ class DemoViewModel: ObservableObject {
     func cancelProvisioning() {
         cancelAuthenticatorTransfer()
         sourceSignInController?.cancel(); sourceSignInController = nil; sourceLogins = [:]
+        sourceLoginGeneration = UUID(); didRestoreSourceLogins = false; restoringSourceLogins = false
         migrationCheckpoint = nil
         checkpointMessage = ""
         cancelAccountInventory()
@@ -640,6 +649,7 @@ class DemoViewModel: ObservableObject {
         // Automatic restore starts only while the visible checklist is polling.
         if checkTimer != nil { restoreAssignmentAfterSetupIfReady() }
         advanceAccessSetup()
+        advanceStartup()
     }
 
     func chooseChromeFolder() {
@@ -711,6 +721,7 @@ class DemoViewModel: ObservableObject {
         checkTimer?.invalidate()
         if !didRequestMirroring { openPhoneMirroring() }
         phoneMonitor.start()
+        restoreSourceLogins()
         if SetupAccessPreferences.shouldResume { startAccessSetup() }
         refreshChecks()
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -759,22 +770,62 @@ class DemoViewModel: ObservableObject {
     }
 
     func loadSourceLogins() {
+        let generation = UUID()
+        sourceLoginGeneration = generation
+        restoringSourceLogins = false
         SourceCredentialFile.choose { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.sourceLoginGeneration == generation else { return }
+                self.applySourceLogins(result)
+            }
+        }
+    }
+
+    private func restoreSourceLogins() {
+        guard !didRestoreSourceLogins else { return }
+        didRestoreSourceLogins = true
+        let generation = UUID()
+        sourceLoginGeneration = generation
+        restoringSourceLogins = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try SourceCredentialFile.restore() }
+            DispatchQueue.main.async {
+                guard let self = self, self.sourceLoginGeneration == generation else { return }
+                self.restoringSourceLogins = false
                 switch result {
                 case .success(let logins):
-                    self.sourceSignInController?.cancel()
-                    self.sourceLogins = logins
-                    FlowLog.shared.record(.sourceLoginsLoaded, counts: ["services": logins.count])
-                    self.sourceLoginMessage = "Supplied logins loaded for " + SourceService.allCases.filter { logins[$0] != nil }.map(\.name).joined(separator: ", ") + ". Passwords are kept only for this app session."
-                case .failure:
-                    FlowLog.shared.record(.sourceLoginsRejected)
-                    self.sourceSignInController?.cancel()
-                    self.sourceLogins = [:]
-                    self.sourceLoginMessage = "The supplied login file could not be read. Check its service fields; no credentials were used."
+                    if let logins = logins { self.applySourceLogins(.success(logins)) }
+                case .failure(let error): self.applySourceLogins(.failure(error))
                 }
             }
+        }
+    }
+
+    private func applySourceLogins(_ result: Result<[SourceService: SourceCredentials], Error>) {
+        switch result {
+        case .success(let logins):
+            sourceSignInController?.cancel()
+            sourceLogins = logins
+            FlowLog.shared.record(.sourceLoginsLoaded, counts: ["services": logins.count])
+            sourceLoginMessage = "Supplied logins loaded for " + SourceService.allCases.filter { logins[$0] != nil }.map(\.name).joined(separator: ", ") + ". Passwords are kept only for this app session."
+        case .failure:
+            FlowLog.shared.record(.sourceLoginsRejected)
+            sourceSignInController?.cancel()
+            sourceLogins = [:]
+            sourceLoginMessage = "The supplied login file could not be read. Check its service fields; no credentials were used."
+        }
+        advanceStartup()
+    }
+
+    private func advanceStartup() {
+        guard checkTimer != nil, !provisioningInProgress, !restoringSavedAssignment, credentialsProvisioned else { return }
+        let action = startup.next(permissionsReady: setupAccessSnapshot.permissionsReady,
+            phoneReady: setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,
+            loginReady: startup.service.flatMap { sourceLogins[$0] } != nil, sourceActive: sourceSignInController != nil)
+        switch action {
+        case .openAuthN8: openDashboard()
+        case .startService(let service): beginSourceSignIn(service, transferAfterSignIn: true, saveAutomatically: true)
+        case nil: break
         }
     }
 
@@ -783,9 +834,11 @@ class DemoViewModel: ObservableObject {
                                             identity: username.trimmingCharacters(in: .whitespacesAndNewlines))
         do {
             try credentials.validate()
+            sourceLoginGeneration = UUID(); restoringSourceLogins = false
             if activeSourceService == service { sourceSignInController?.cancel() }
             sourceLogins[service] = credentials
             sourceLoginMessage = service.name + " login is ready for this app session."
+            advanceStartup()
         } catch { sourceLoginMessage = "Enter the service username and password first." }
     }
 
@@ -851,6 +904,8 @@ class DemoViewModel: ObservableObject {
                            verification: TransferReceipt? = nil,
                            authenticatorForSignIn: TransferReceipt? = nil,
                            recoveringFromFocusLoss: Bool = false) {
+        startup.didStartService()
+        if transferAfterSignIn { StartupPreferences.remember(service) }
         if recoveringFromFocusLoss {
             guard managed, activeSourceService == service, transferState == .sourceNotVisible else { return }
         }
@@ -951,9 +1006,9 @@ class DemoViewModel: ObservableObject {
         }
     }
 
-    func pauseSourceSignIn() { sourceSignInController?.pause() }
+    func pauseSourceSignIn() { startup.stop(); sourceSignInController?.pause() }
     func resumeSourceSignIn() { sourceSignInController?.resume() }
-    func cancelSourceSignIn() { sourceSignInController?.cancel() }
+    func cancelSourceSignIn() { startup.stop(); sourceSignInController?.cancel() }
 
     func prepareAuthenticatorTransfer() {
         guard let service = activeSourceService, sourceLoginState == .readyForMFA,
@@ -1320,6 +1375,7 @@ class DemoViewModel: ObservableObject {
                     ? "Assigned credentials used in this session."
                     : "Existing browser session matched this assignment."
                 if self.pendingTransfer { DispatchQueue.main.async { self.prepareAuthenticatorTransfer() } }
+                DispatchQueue.main.async { self.advanceStartup() }
             }
             else { self.authn8Observation = .unknown; self.extensionSessionVerified = false }
         }
@@ -1327,7 +1383,7 @@ class DemoViewModel: ObservableObject {
         controller.tick()
     }
 
-    func pauseAuthN8SignIn() { signInController?.pause() }
+    func pauseAuthN8SignIn() { startup.stop(); signInController?.pause() }
     func selectBrowserMode(_ mode: AuthN8BrowserMode) {
         guard !isRunning, mode != browserMode || useManagedAuthN8 else { return }
         cancelAuthN8SignIn()

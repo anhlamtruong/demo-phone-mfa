@@ -15,6 +15,9 @@ private final class Driver: SourceSignInDriving {
     var submissions: [SourceFormKind] = []
     var destinations: [URL] = []
     var cleared = 0
+    var focusCount = 0
+    var choices: [UUID] = []
+    var choiceResult: SourceSignInPage?
     func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { page }
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         guard allowed() && page == .form(kind, context: context) else { return false }
@@ -25,6 +28,18 @@ private final class Driver: SourceSignInDriving {
         destinations.append(url); return true
     }
     func clearTransientPassword(run: SourceBrowserRun) { cleared += 1 }
+    func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }
+        focusCount += 1
+        if page == .focusRequired { page = .sessionPresent }
+        return true
+    }
+    func chooseAuthenticator(run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
+        guard allowed(), page == .authenticatorChoice(context: context) else { return false }
+        choices.append(context)
+        if let next = choiceResult { page = next }
+        return true
+    }
 }
 private final class Profiles: ChromeProfileReading {
     func load() throws -> [ChromeProfile] {
@@ -44,7 +59,27 @@ struct SourceSignInTests {
         try sessionWithoutCodeDoesNotProveImport()
         try cancellationAndContext()
         try expiryAndWrongIdentity()
+        try mobileChoiceAndBackgroundFocus()
         print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
+    }
+    static func mobileChoiceAndBackgroundFocus() throws {
+        let driver = Driver(), menu = UUID(), choice = UUID(), form = UUID()
+        var phoneCalls = 0
+        let controller = try SourceSignInController(run: SourceBrowserRun(service: .github, profileDirectory: "Default"),
+            credentials: SourceCredentials(username: "fixture", password: "public-password", identity: "fixture"),
+            expiresAt: Date().addingTimeInterval(600), driver: driver) { _, _, _ in phoneCalls += 1; return Request() }
+        driver.page = .focusRequired; controller.tick()
+        eventually { driver.focusCount == 1 }; pump()
+        precondition(driver.destinations.isEmpty && phoneCalls == 0)
+        driver.page = .authenticatorChoice(context: menu)
+        driver.choiceResult = .authenticatorChoice(context: choice)
+        controller.tick(); eventually { driver.choices == [menu] }; pump()
+        driver.choiceResult = .form(.totp, context: form)
+        controller.tick(); eventually { driver.choices == [menu, choice] }; pump()
+        precondition(phoneCalls == 0 && driver.submissions.isEmpty)
+        controller.tick(); eventually { phoneCalls == 1 }
+        controller.pause(); controller.tick(); pump()
+        precondition(driver.choices.count == 2 && phoneCalls == 1)
     }
     static func viewModelEntry() {
         let driver = Driver()
