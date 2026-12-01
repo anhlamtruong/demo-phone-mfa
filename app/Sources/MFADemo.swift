@@ -130,6 +130,9 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var sourceLoginStates: [SourceService: SourceSignInState] = [:]
     @Published var showSourceCredentials = false
     @Published var showSlackWorkspace = false
+    @Published var showSlackPasswordSetup = false
+    @Published private(set) var slackPasswordSetupState: SlackPasswordRecoveryState = .idle
+    private var slackPasswordRecovery: SlackPasswordRecovery?
     @Published private(set) var missingCredentialKind: SourceFormKind = .password
     @Published private(set) var credentialStorageMessage = ""
     private let serviceCredentialStore: ServiceCredentialPersisting
@@ -780,6 +783,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func suspendVisibleWork() {
+        cancelSlackPasswordSetup()
         stopPollingChecks()
         if sourceScanRunning { cancelSourceScan() }
         cancelAccountInventory()
@@ -929,6 +933,34 @@ class DemoViewModel: ObservableObject {
             sourceLoginMessage = "Check the requested sign-in details and try again."
         }
     }
+    func startSlackPasswordSetup() {
+        guard activeSourceService == .slack, let controller = sourceSignInController,
+              controller.state == .paused(.credentialsNeeded), let driver = sourceDriverForTransfer,
+              let email = sourceLogins[.slack]?.identity else { return }
+        showSourceCredentials = false
+        slackPasswordRecovery?.cancel()
+        let recovery = SlackPasswordRecovery(run: controller.run, email: email, source: driver)
+        slackPasswordRecovery = recovery
+        slackPasswordSetupState = .idle
+        recovery.onUpdate = { [weak self, weak recovery] state in
+            guard let self = self, self.slackPasswordRecovery === recovery else { return }
+            self.slackPasswordSetupState = state
+        }
+        recovery.onAccepted = { [weak self, weak recovery] password in
+            guard let self = self, self.slackPasswordRecovery === recovery else { return }
+            self.showSlackPasswordSetup = false
+            self.supplyRequestedCredentials(username: email, password: password)
+        }
+        DispatchQueue.main.async { [weak self] in self?.showSlackPasswordSetup = true; recovery.start() }
+    }
+    func submitSlackPasswordSetup(password: String, confirmation: String) {
+        guard password == confirmation else { return }
+        slackPasswordRecovery?.submit(password)
+    }
+    func cancelSlackPasswordSetup() {
+        slackPasswordRecovery?.cancel(); slackPasswordRecovery = nil
+        showSlackPasswordSetup = false
+    }
     private func requestMissingServiceCredential(_ service: SourceService, controller: SourceSignInController) {
         missingCredentialKind = controller.requestedForm ?? .password
         guard let known = sourceLogins[service], let scope = try? ServiceCredentialScope(service: service, identity: known.identity, workspace: known.workspaceHost),
@@ -1018,6 +1050,7 @@ class DemoViewModel: ObservableObject {
                            verification: TransferReceipt? = nil,
                            authenticatorForSignIn: TransferReceipt? = nil,
                            recoveringFromFocusLoss: Bool = false) {
+        cancelSlackPasswordSetup()
         if service == .slack && slackWorkspaceHost.isEmpty {
             guard !slackDiscoveryRunning else { return }
             screen = .serviceSignIn
@@ -1189,10 +1222,11 @@ class DemoViewModel: ObservableObject {
         }
     }
 
-    func pauseSourceSignIn() { startup.stop(); sourceSignInController?.pause() }
+    func pauseSourceSignIn() { cancelSlackPasswordSetup(); startup.stop(); sourceSignInController?.pause() }
     func resumeSourceSignIn() { sourceSignInController?.resume() }
     func approveSharedMetaAccount() { sourceSignInController?.approveSharedMetaAccount() }
     func cancelSourceSignIn() {
+        cancelSlackPasswordSetup()
         startup.stop()
         if let service = activeSourceService { pendingCredentialSave.removeValue(forKey: service) }
         sourceSignInController?.cancel()

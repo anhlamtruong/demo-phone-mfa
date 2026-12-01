@@ -468,6 +468,12 @@ class AuthN8Browser:
         if op == "source_open": return {"ok": True}
         if op == "source_focus": page.bring_to_front(); return {"ok": True}
         if op == "source_observe": return self.source_observe(request["identity"])
+        if op == "source_password_setup":
+            if self.source_service != "slack" or urlsplit(page.url).hostname != self.source_workspace_host: return {"ok": False}
+            link = page.get_by_role("link", name="Need to create or reset your Slack password?", exact=True).filter(visible=True)
+            if link.count() != 1: return {"ok": False}
+            link.click()
+            return {"ok": True}
         if op == "source_plan_controls":
             from uuid import uuid4
             forbidden = re.compile(r"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|verify code|password|passkey", re.I)

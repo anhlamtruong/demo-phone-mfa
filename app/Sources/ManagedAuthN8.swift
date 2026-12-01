@@ -182,6 +182,12 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
     func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         run == self.run && allowed() && call("approve_meta_scope")?["ok"] as? Bool == true
     }
+    func requestPasswordSetup(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard run == self.run, run.service == .slack, allowed() else { return false }
+        session.control("resume")
+        defer { session.control("pause") }
+        return call("password_setup")?["ok"] as? Bool == true
+    }
     func setPlanner(_ planner: ScenePlanning) { self.planner = planner }
     func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool {
         guard run == self.run, allowed(), let planner = planner, let response = call("plan_controls"),

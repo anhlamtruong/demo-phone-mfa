@@ -205,6 +205,7 @@ protocol SourceSignInDriving: AnyObject {
     func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func setPlanner(_ planner: ScenePlanning)
     func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool
+    func requestPasswordSetup(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
 }
 extension SourceSignInDriving {
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
@@ -214,6 +215,7 @@ extension SourceSignInDriving {
     func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
     func setPlanner(_ planner: ScenePlanning) {}
     func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool { false }
+    func requestPasswordSetup(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
 }
 
 final class SourceSignInController {

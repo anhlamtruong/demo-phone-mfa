@@ -7,6 +7,25 @@ from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, sou
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_password_setup_only_clicks_the_requested_slack_workspace(self):
+        browser = AuthN8Browser()
+        browser.source_service = "slack"; browser.source_workspace_host = "fixture.slack.com"; browser.source_run = "fixture"
+        class Page:
+            url = "https://fixture.slack.com/account/settings/2fa_choose"
+            clicks = 0
+            def get_by_role(self, role, **kw):
+                assert role == "link" and kw == {"name":"Need to create or reset your Slack password?", "exact":True}
+                return self
+            def filter(self, **kw): return self
+            def count(self): return 1
+            def click(self): self.clicks += 1
+        page = Page(); browser.source_page = page
+        self.assertEqual(browser.source_call({"op":"source_password_setup", "run":"fixture"}), {"ok":True})
+        self.assertEqual(page.clicks, 1)
+        page.url = "https://other.slack.com/account/settings/2fa_choose"
+        with self.assertRaises(ValueError): browser.source_call({"op":"source_password_setup", "run":"fixture"})
+        self.assertEqual(page.clicks, 1)
+
     def test_slack_rejects_observed_password_error_before_any_navigation(self):
         browser = AuthN8Browser()
         browser.source_service = "slack"

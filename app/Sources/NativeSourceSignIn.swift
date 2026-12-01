@@ -302,6 +302,14 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         sharedMetaAccountApproved = true
         return true
     }
+    func requestPasswordSetup(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard run.service == .slack, focus(run: run, allowed: allowed),
+              let content = setupContent(run: run) else { return false }
+        let links = content.filter { role($0) == "AXLink" &&
+            labelled($0, ["need to create or reset your slack password?"]) }
+        guard links.count == 1 else { return false }
+        return clickCenter(links[0], allowed: allowed)
+    }
     func setPlanner(_ planner: ScenePlanning) { self.planner = planner }
     func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool {
         guard let planner = planner, allowed(), let content = setupContent(run: run) else { return false }

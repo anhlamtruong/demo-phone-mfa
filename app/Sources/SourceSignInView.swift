@@ -4,6 +4,7 @@ private final class SourceLoginEntry: ObservableObject {
     @Published var service: SourceService = .facebook
     @Published var username = ""
     @Published var password = ""
+    @Published var confirmation = ""
 }
 
 private struct RequestedSourceCredentials: View {
@@ -16,6 +17,10 @@ private struct RequestedSourceCredentials: View {
             if vm.missingCredentialKind != .password { TextField("Email or username", text: $entry.username) }
             if vm.missingCredentialKind != .username { SecureField("Service password", text: $entry.password) }
             Text("The app saves this login in encrypted Keychain after the service accepts it.").font(.caption)
+            if vm.activeSourceService == .slack && vm.missingCredentialKind == .password {
+                Text("Signed in with Google or Apple? Slack may not have a local password yet. Its MFA settings still require one.").font(.caption)
+                Button("I use Google / Apple — set up a Slack password") { entry.password = ""; vm.startSlackPasswordSetup() }
+            }
             if !vm.credentialStorageMessage.isEmpty { Text(vm.credentialStorageMessage).font(.caption).foregroundStyle(.secondary) }
             HStack {
                 Button("Cancel") { entry.password = ""; vm.showSourceCredentials = false; vm.cancelSourceSignIn() }
@@ -23,6 +28,31 @@ private struct RequestedSourceCredentials: View {
                     .disabled(vm.missingCredentialKind != .username && entry.password.isEmpty)
             }
         }.padding(24).frame(width: 400).onDisappear { entry.password = "" }
+    }
+}
+
+private struct SlackPasswordSetupEntry: View {
+    @ObservedObject var vm: DemoViewModel
+    @StateObject private var entry = SourceLoginEntry()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Set up your Slack password").font(.title2.bold())
+            Text(vm.slackWorkspaceHost).foregroundStyle(.secondary)
+            Text(vm.slackPasswordSetupState.message).fixedSize(horizontal: false, vertical: true)
+            if vm.slackPasswordSetupState == .ready {
+                SecureField("New Slack password", text: $entry.password)
+                SecureField("Confirm new Slack password", text: $entry.confirmation)
+                Text("This changes your Slack password. Google and Apple passwords stay unchanged. The accepted Slack password will be saved in encrypted Keychain.").font(.caption)
+                Button("Create Slack password and continue") {
+                    vm.submitSlackPasswordSetup(password: entry.password, confirmation: entry.confirmation)
+                    entry.password = ""; entry.confirmation = ""
+                }.disabled(entry.password.isEmpty || entry.password != entry.confirmation)
+            }
+            if vm.slackPasswordSetupState == .failed {
+                Button("Retry password setup") { vm.startSlackPasswordSetup() }
+            }
+            Button("Cancel") { vm.cancelSlackPasswordSetup() }
+        }.padding(24).frame(width: 440).onDisappear { entry.password = ""; entry.confirmation = "" }
     }
 }
 
@@ -203,5 +233,6 @@ struct SourceSignInView: View {
         }.padding(28).onDisappear { entry.password = "" }
         .sheet(isPresented: $vm.showSourceCredentials) { RequestedSourceCredentials(vm: vm) }
         .sheet(isPresented: $vm.showSlackWorkspace) { SlackWorkspaceEntry(vm: vm) }
+        .sheet(isPresented: $vm.showSlackPasswordSetup) { SlackPasswordSetupEntry(vm: vm) }
     }
 }
