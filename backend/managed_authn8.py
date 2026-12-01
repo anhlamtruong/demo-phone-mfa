@@ -307,6 +307,28 @@ class AuthN8Browser:
             return {"state": "identity", "matches": any("(" + identity.lower() + ")" in v.lower() for v in heading)}
         return {"state": "session"}
 
+    def confirmation_field(self):
+        field = self.source_page.get_by_label(re.compile(
+            r"^(?:Verify the code from the app|Verification code|Authentication code|Code)$", re.I)).filter(visible=True)
+        if field.count() == 0:
+            field = self.source_page.locator(
+                'input[autocomplete="one-time-code"], input[name="otp"], input[name="app_otp"], input[inputmode="numeric"]').filter(visible=True)
+        return field if field.count() == 1 else None
+
+    def confirmation_locked_for_save(self):
+        # A disabled field alone can mean loading or an error. Require the
+        # same captured setup, a complete code, and an enabled final Save.
+        # This is only readiness for the tester's Save, never success proof.
+        if not self.source_setup_seen or self.source_service != "github" or self.source_form() is not None:
+            return False
+        field = self.confirmation_field()
+        if field is None or not re.fullmatch(r"\d{6}", field.input_value().replace(" ", "")):
+            return False
+        if not field.is_disabled() and field.get_attribute("readonly") is None:
+            return False
+        save = self.source_page.get_by_role("button", name="Save", exact=True).filter(visible=True)
+        return save.count() == 1 and save.is_enabled()
+
     def source_call(self, request):
         op = request["op"]
         if op == "source_open":
@@ -380,14 +402,16 @@ class AuthN8Browser:
             if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code): return {"matches": False}
             values = page.locator("input:visible").evaluate_all("els => els.map(el => el.value)")
             return {"matches": sum(v.replace(" ", "") == code for v in values) == 1}
+        if op == "source_confirmation_locked":
+            return {"locked": self.confirmation_locked_for_save()}
         if op == "source_fill_confirmation":
             code = request.get("code", "")
             if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code) or self.source_form() is not None:
                 raise ValueError("not_an_enrollment_confirmation")
-            field = page.get_by_label(re.compile(r"^(?:Verify the code from the app|Verification code|Authentication code|Code)$", re.I)).filter(visible=True)
-            if field.count() == 0:
-                field = page.locator('input[autocomplete="one-time-code"], input[name="otp"], input[name="app_otp"], input[inputmode="numeric"]').filter(visible=True)
-            if field.count() != 1: raise ValueError("confirmation_not_unique")
+            field = self.confirmation_field()
+            if field is None: raise ValueError("confirmation_not_unique")
+            if field.is_disabled() or field.get_attribute("readonly") is not None:
+                return {"ok": False, "locked": self.confirmation_locked_for_save()}
             self.source_ensure(request); field.fill(code)
             return {"ok": field.input_value().replace(" ", "") == code}
         if op == "source_setup":

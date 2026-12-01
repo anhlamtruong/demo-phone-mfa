@@ -37,10 +37,12 @@ protocol SourceEnrollmentDriving: SourceSignInDriving {
     func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool
+    func confirmationLockedForSave(run: SourceBrowserRun) -> Bool
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool
 }
 extension SourceEnrollmentDriving {
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
+    func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { false }
 }
 enum DestinationTransferObservation { case waiting, form, created, unavailable }
 protocol AuthN8ImportDriving: AuthN8SignInDriving {
@@ -52,7 +54,7 @@ protocol AuthN8ImportDriving: AuthN8SignInDriving {
 }
 
 enum TransferState: Equatable {
-    case idle, preparing, readingPhone, capturing, importing, waitingForCode, fillingConfirmation, awaitingConfirmation, awaitingOriginalWindow, readyToConfirm, verified, cancelled
+    case idle, preparing, readingPhone, capturing, importing, waitingForCode, fillingConfirmation, awaitingConfirmation, awaitingOriginalWindow, awaitingFinalSave, readyToConfirm, verified, cancelled
     case paused, codeExpired, needsTester, needsReconciliation, sourceNotVisible, failed
     var message: String {
         switch self {
@@ -65,6 +67,7 @@ enum TransferState: Equatable {
         case .fillingConfirmation: return "Entering the AuthN8 code in the service's verification field…"
         case .awaitingConfirmation: return "The app could not fill the verification field. Retry Fill, or copy the code into the service."
         case .awaitingOriginalWindow: return "Paste the copied AuthN8 code in the original service setup window and confirm there. Then choose Verify imported MFA above to check it with a fresh sign-in."
+        case .awaitingFinalSave: return "The service has locked the verification field and enabled Save. Confirm the pending change there, then choose Verify imported MFA. No code needs to be entered again."
         case .readyToConfirm: return "Code detected: the service field contains the fresh AuthN8 code. Confirm in the service now; the app will check the result."
         case .verified: return "The service accepted the AuthN8 authenticator."
         case .paused: return "Transfer paused. Resume continues from the saved import, if one was created."
@@ -410,7 +413,13 @@ final class AuthenticatorTransferController {
     }
     private func freshCode() {
         guard let receipt = receipt, allowed else { return }
-        codeRequest?.cancel()
+        codeRequest?.cancel(); codeRequest = nil
+        source.resumeActions(); destination.resumeActions()
+        if source.focus(run: sourceRun, allowed: { self.allowed }) {
+            confirmationIsBound = TransferConfirmationBinding.matches(
+                createdDigest: createdMaterialDigest, observed: source.observeSetup(run: sourceRun))
+            if observeLockedConfirmation() { return }
+        }
         codeGeneration = UUID(); codeObservedAt = nil; codeExpiresAt = nil
         let generation = codeGeneration
         DispatchQueue.main.async { self.code = nil }
@@ -429,13 +438,14 @@ final class AuthenticatorTransferController {
                     createdDigest: self.createdMaterialDigest, observed: self.source.observeSetup(run: self.sourceRun))
                 if self.confirmationIsBound {
                     self.update(.fillingConfirmation)
-                    if !self.fillAvailableCode(code) { self.update(.awaitingConfirmation) }
+                    if !self.fillAvailableCode(code) && !self.observeLockedConfirmation() { self.update(.awaitingConfirmation) }
                     self.watchConfirmation(code: code, generation: generation)
                 } else { self.update(.awaitingOriginalWindow) }
                 if self.codeObservedAt == nil { self.showConfirmationControls(generation: generation) }
                 self.worker.asyncAfter(deadline: .now() + max(0, code.expiresAt.timeIntervalSinceNow)) { [weak self] in
                     guard let self = self, self.allowed, self.codeGeneration == generation,
                           self.receipt?.stage == "imported", self.codeObservedAt == nil else { return }
+                    if self.observeLockedConfirmation() { return }
                     DispatchQueue.main.async { self.code = nil }
                     self.update(.codeExpired)
                 }
@@ -443,6 +453,13 @@ final class AuthenticatorTransferController {
         }
     }
     func refreshCode() { worker.async { [weak self] in self?.freshCode() } }
+    @discardableResult private func observeLockedConfirmation() -> Bool {
+        guard allowed, confirmationIsBound, source.confirmationLockedForSave(run: sourceRun),
+              TransferConfirmationBinding.matches(createdDigest: createdMaterialDigest, observed: source.observeSetup(run: sourceRun)) else { return false }
+        DispatchQueue.main.async { self.code = nil }
+        update(.awaitingFinalSave)
+        return true
+    }
     private func fillAvailableCode(_ code: SourcePhoneCode) -> Bool {
         guard allowed, confirmationIsBound, code.expiresAt > Date(),
               source.focus(run: sourceRun, allowed: { self.allowed }),
@@ -464,13 +481,13 @@ final class AuthenticatorTransferController {
             guard let self = self, self.allowed, self.confirmationIsBound, let code = self.code else { return }
             guard code.expiresAt > Date() else { self.update(.codeExpired); return }
             guard self.state == .awaitingConfirmation || self.state == .readyToConfirm else { return }
-            if !self.fillAvailableCode(code) { self.update(.awaitingConfirmation) }
+            if !self.fillAvailableCode(code) && !self.observeLockedConfirmation() { self.update(.awaitingConfirmation) }
         }
     }
     private func watchConfirmation(code: SourcePhoneCode, generation: UUID) {
         worker.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self = self, self.allowed, self.codeGeneration == generation, self.receipt?.stage == "imported" else { return }
-            if Date() < code.expiresAt, self.source.confirmationContains(code: code.value, run: self.sourceRun) {
+            if !self.observeLockedConfirmation(), Date() < code.expiresAt, self.source.confirmationContains(code: code.value, run: self.sourceRun) {
                 if self.codeObservedAt == nil { self.codeObservedAt = Date(); self.update(.readyToConfirm) }
             }
             if self.verifyAcceptance() { return }
@@ -493,7 +510,7 @@ final class AuthenticatorTransferController {
             guard let self = self, self.allowed,
                   self.source.focus(run: self.sourceRun, allowed: { self.allowed }) else { return }
             guard self.confirmationIsBound else { self.update(.awaitingOriginalWindow); return }
-            if !self.verifyAcceptance() { self.update(self.codeObservedAt == nil ? .awaitingConfirmation : .readyToConfirm) }
+            if !self.verifyAcceptance() && !self.observeLockedConfirmation() { self.update(self.codeObservedAt == nil ? .awaitingConfirmation : .readyToConfirm) }
         }
     }
 }

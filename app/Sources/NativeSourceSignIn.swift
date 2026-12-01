@@ -338,9 +338,17 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool {
         guard capturedSetup, let content = setupContent(run: run), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil else { return false }
-        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && enabled($0) }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) }
         let matches = fields.filter { text($0, kAXValueAttribute).filter { !$0.isWhitespace } == code }
         return matches.count == 1
+    }
+    func confirmationLockedForSave(run: SourceBrowserRun) -> Bool {
+        guard capturedSetup, run.service == .github, let content = setupContent(run: run) else { return false }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && !enabled($0) &&
+            labelled($0, ["verify the code from the app", "verification code", "authentication code", "code"]) &&
+            text($0, kAXValueAttribute).filter { !$0.isWhitespace }.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, ["save"]) }
+        return fields.count == 1 && buttons.count == 1
     }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard capturedSetup, allowed(), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil,

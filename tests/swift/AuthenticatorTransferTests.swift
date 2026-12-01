@@ -22,7 +22,7 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
 }
 private final class AutoFillSource: SourceEnrollmentDriving {
     let material: AuthenticatorMaterial
-    var fills = 0, accepted = false
+    var fills = 0, accepted = false, locked = false
     var filledCode: String?
     init(material: AuthenticatorMaterial) { self.material = material }
     func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { .mfaSettings }
@@ -33,6 +33,7 @@ private final class AutoFillSource: SourceEnrollmentDriving {
     func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation { accepted ? .accepted : .material(material) }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { filledCode == code }
+    func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { locked && !accepted }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed() else { return false }; fills += 1; filledCode = code; return true
     }
@@ -85,9 +86,10 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         precondition(TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(15), acceptedAt: now.addingTimeInterval(2)))
         try verifyExistingImport()
         try automaticFill(material)
+        try automaticFill(material, locksAfterEntry: true)
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
     }
-    static func automaticFill(_ material: AuthenticatorMaterial) throws {
+    static func automaticFill(_ material: AuthenticatorMaterial, locksAfterEntry: Bool = false) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let assignment = UUID()
@@ -98,10 +100,11 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         let source = AutoFillSource(material: material), destination = ImportedCodeDriver()
         destination.allowsImport = true
         let store = TransferReceiptStore(root: root)
+        let api = RecordAPI()
         let controller = AuthenticatorTransferController(sourceRun: try SourceBrowserRun(service: .github, profileDirectory: "Default"),
             destinationRun: try AuthN8BrowserRun(profileDirectory: "Default"), source: source, destination: destination,
             credentials: SourceCredentials(username: "fixture", password: "public-password", identity: "fixture"),
-            enrollment: enrollment, recordAPI: RecordAPI(), store: store) { _, _, _ in
+            enrollment: enrollment, recordAPI: api, store: store) { _, _, _ in
                 preconditionFailure("No phone challenge was requested")
             }
         defer { controller.cancel() }
@@ -112,6 +115,16 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         let pending = try store.load(assignment: assignment, service: .github, identity: "fixture")
         precondition(pending?.stage == "imported")
         precondition(pending?.materialDigest == TransferConfirmationBinding.digest(material))
+        if locksAfterEntry {
+            source.locked = true
+            controller.refreshCode()
+            let waiting = Date().addingTimeInterval(2)
+            while controller.state != .awaitingFinalSave && Date() < waiting { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            precondition(controller.state == .awaitingFinalSave && controller.code == nil)
+            precondition(source.fills == 1 && api.calls == 3, "Refresh overwrote the verified field or fetched another code")
+            let unconfirmed = try store.load(assignment: assignment, service: .github, identity: "fixture")
+            precondition(unconfirmed?.stage == "imported", "A locked field was treated as migration success")
+        }
         source.accepted = true
         controller.checkServiceResult()
         let confirmed = Date().addingTimeInterval(2)
