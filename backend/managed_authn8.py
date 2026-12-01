@@ -316,7 +316,7 @@ class AuthN8Browser:
         login = (self.source_service == "github" and (path in ("/login", "/session") or path.startswith("/sessions/two-factor") or "confirm access" in body)) or \
             (self.source_service == "google" and urlsplit(page.url).hostname == "accounts.google.com") or \
             (self.source_service == "facebook" and any(p in path for p in ("login", "checkpoint", "two_step", "auth_platform"))) or \
-            (self.source_service == "slack" and ("signin" in path or "checkcookie" in path or ("2fa" in path and "confirm your password" in body)))
+            (self.source_service == "slack" and ("signin" in path or "checkcookie" in path or path == "/sudo" or ("2fa" in path and "confirm your password" in body)))
         if not login or "scan the qr" in body or "set up your authenticator" in body: return None
         def one(selectors):
             for selector in selectors:
@@ -360,7 +360,7 @@ class AuthN8Browser:
         if self.source_email_verification(lower): return {"state": "email_verification"}
         if self.source_submission_issue: return {"state": "attention", "issue": self.source_submission_issue}
         if "verify you are human" in lower or "captcha" in lower: return {"state": "attention", "issue": "humanCheck"}
-        if any(x in lower for x in ("incorrect password", "wrong password", "incorrect username", "invalid username or password")): return {"state": "attention", "issue": "credentialsRejected"}
+        if any(x in lower for x in ("incorrect password", "password is incorrect", "wrong password", "incorrect username", "invalid username or password")): return {"state": "attention", "issue": "credentialsRejected"}
         if "incorrect code" in lower or "invalid authentication code" in lower: return {"state": "attention", "issue": "codeRejected"}
         if time.monotonic() < self.source_settle_until: return {"state": "waiting"}
         if "verify your device" in lower or "device verification" in lower: return {"state": "attention", "issue": "unsupportedStep"}
@@ -526,7 +526,7 @@ class AuthN8Browser:
                     self.source_ensure(request)
                     if self.source_form() is not None: raise
             body = page.locator("body").inner_text().lower()
-            if any(x in body for x in ("incorrect password", "wrong password", "incorrect username", "invalid username or password")):
+            if any(x in body for x in ("incorrect password", "password is incorrect", "wrong password", "incorrect username", "invalid username or password")):
                 self.source_submission_issue = "credentialsRejected"
             elif "incorrect code" in body or "invalid authentication code" in body:
                 self.source_submission_issue = "codeRejected"

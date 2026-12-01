@@ -122,6 +122,12 @@ struct SourceBrowserRun: Equatable {
 }
 
 enum SourceFormKind: String, Hashable { case username, password, primary, totp }
+enum SourceCredentialResponse {
+    static func isRejected(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return ["incorrect password", "password is incorrect", "wrong password", "incorrect username", "invalid username or password"].contains { lower.contains($0) }
+    }
+}
 enum SourceSignInIssue: String, Equatable {
     case notVisible, contextChanged, humanCheck, unsupportedStep, credentialsRejected, codeRejected, phoneNeeded, identityMismatch, expired, actionUncertain, userPaused, sharedMetaAccount, emailNeeded, credentialsNeeded, workspaceNeeded, managedBySSO, factorAlreadyEnabled
     var message: String {

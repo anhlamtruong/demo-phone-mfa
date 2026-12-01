@@ -185,7 +185,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             return Page(state: .emailVerification)
         }
         if lowercase.contains(where: { $0.contains("captcha") || $0.contains("verify you are human") }) { return Page(state: .needsAttention(.humanCheck)) }
-        if lowercase.contains(where: { $0.contains("incorrect password") || $0.contains("wrong password") || $0.contains("incorrect username") }) { return Page(state: .needsAttention(.credentialsRejected)) }
+        if lowercase.contains(where: SourceCredentialResponse.isRejected) { return Page(state: .needsAttention(.credentialsRejected)) }
         if lowercase.contains(where: { $0.contains("incorrect code") || $0.contains("invalid authentication code") }) { return Page(state: .needsAttention(.codeRejected)) }
         let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && enabled($0) }
         let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) }
@@ -196,7 +196,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         case .facebook: loginPath = path == "/" || ["/login", "/checkpoint", "/two_step_verification", "/auth_platform"].contains { path.hasPrefix($0) }
         case .github: loginPath = path == "/login" || path == "/session" || path.hasPrefix("/sessions/two-factor") ||
             (path == "/settings/security" && content.contains { role($0) == "AXHeading" && labelled($0, ["confirm access"]) })
-        case .slack: loginPath = path.contains("signin") || path.contains("checkcookie") ||
+        case .slack: loginPath = path.contains("signin") || path.contains("checkcookie") || path == "/sudo" ||
             (path.hasPrefix("/account/settings/2fa") && fields.contains(where: secure))
         case .google: loginPath = pageURL.host == "accounts.google.com" && (["/v3/signin", "/signin", "/servicelogin"].contains { path.hasPrefix($0) })
         }
@@ -391,9 +391,17 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             let current = locate(run: run, expectedIdentity: "")
             return current.state == page.state && current.fields.count == page.fields.count && zip(current.fields, page.fields).allSatisfy { same($0.0, $0.1) } && same(current.submit, submit)
         }
-        for (field, string) in zip(page.fields, values) { guard type(string, into: field, allowed: unchanged) else { return false } }
+        for (field, string) in zip(page.fields, values) {
+            guard type(string, into: field, allowed: unchanged) else {
+                FlowLog.shared.record(.browserSubmit, service: run.service, run: run.id, reason: "inputInterrupted")
+                return false
+            }
+        }
+        FlowLog.shared.record(.browserSubmit, service: run.service, run: run.id, reason: "inputEntered")
         guard unchanged() else { return false }
-        return clickCenter(submit, allowed: unchanged)
+        let result = clickCenter(submit, allowed: unchanged)
+        FlowLog.shared.record(.browserSubmit, service: run.service, run: run.id, reason: result ? "submitClicked" : "inputInterrupted")
+        return result
     }
     private func clickCenter(_ node: AXUIElement, allowed: () -> Bool = { true }) -> Bool {
         guard let window = boundWindow else { return false }

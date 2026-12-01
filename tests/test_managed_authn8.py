@@ -7,6 +7,16 @@ from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, sou
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_slack_rejects_observed_password_error_before_any_navigation(self):
+        browser = AuthN8Browser()
+        browser.source_service = "slack"
+        class Page:
+            url = "https://fixture.slack.com/sudo"
+            def locator(self, selector): return self
+            def inner_text(self): return "That password is incorrect. Please try again."
+        browser.source_page = Page()
+        self.assertEqual(browser.source_observe("fixture@example.invalid"), {"state":"attention", "issue":"credentialsRejected"})
+
     def test_meta_email_confirmation_is_not_an_authenticator_code(self):
         browser = AuthN8Browser()
         browser.source_service = "facebook"

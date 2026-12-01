@@ -87,7 +87,9 @@ struct ServiceCredentialStore: ServiceCredentialPersisting {
     func save(_ credentials: SourceCredentials, service: SourceService) throws {
         try credentials.validate()
         let scope = try ServiceCredentialScope(service: service, identity: credentials.identity, workspace: credentials.workspaceHost)
-        try dataStore.write(JSONEncoder().encode(Record(version: 1, scope: scope, credentials: credentials)), key: scope.key)
+        let data = try JSONEncoder().encode(Record(version: 1, scope: scope, credentials: credentials))
+        try dataStore.write(data, key: scope.key)
+        guard try dataStore.read(key: scope.key) == data else { throw ProvisioningClientError.keychainUnavailable }
     }
     func remove(_ scope: ServiceCredentialScope) throws { try dataStore.remove(key: scope.key) }
 }

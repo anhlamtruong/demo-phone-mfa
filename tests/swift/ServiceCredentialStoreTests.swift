@@ -4,7 +4,8 @@ private final class MemoryCredentialData: ServiceCredentialDataStore {
     var values: [String: Data] = [:]
     var writes = 0
     var failWrites = false
-    func read(key: String) throws -> Data? { values[key] }
+    var failReadback = false
+    func read(key: String) throws -> Data? { failReadback ? nil : values[key] }
     func write(_ data: Data, key: String) throws {
         if failWrites { throw ProvisioningClientError.keychainUnavailable }
         writes += 1; values[key] = data
@@ -35,6 +36,9 @@ private final class MemoryCredentialData: ServiceCredentialDataStore {
         data.failWrites = true
         do { try second.save(login, service: .slack); preconditionFailure("Write failure swallowed") } catch {}
         data.failWrites = false
+        data.failReadback = true
+        do { try second.save(login, service: .slack); preconditionFailure("Missing readback accepted") } catch {}
+        data.failReadback = false
         try second.remove(scoped)
         let removed = try second.load(scoped)
         precondition(removed == nil)

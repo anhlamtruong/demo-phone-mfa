@@ -57,6 +57,8 @@ private final class Profiles: ChromeProfileReading {
 @main
 struct SourceSignInTests {
     static func main() throws {
+        precondition(SourceCredentialResponse.isRejected("That password is incorrect. Please try again."))
+        precondition(!SourceCredentialResponse.isRejected("Confirm your password to continue."))
         try policies()
         try credentialIntake()
         viewModelEntry()
