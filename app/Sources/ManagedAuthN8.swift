@@ -41,6 +41,9 @@ private final class ManagedAuthN8Session {
                 if response["error"] != nil {
                     let stages = ["idle": 0, "library": 1, "browser_launch": 2, "context": 3, "navigation": 4, "ready": 5]
                     FlowLog.shared.record(.managedBrowser, reason: operation, counts: ["status": 0, "stage": stages[response["stage"] as? String ?? ""] ?? -1])
+                    if let reason = response["reason"] as? String {
+                        FlowLog.shared.record(.managedBrowser, reason: reason, counts: ["status": 0])
+                    }
                     throw ProvisioningClientError.unavailable
                 }
                 FlowLog.shared.record(.managedBrowser, reason: operation, counts: ["status": 1])

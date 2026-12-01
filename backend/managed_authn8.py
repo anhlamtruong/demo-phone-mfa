@@ -13,6 +13,16 @@ import time
 from urllib.parse import urlsplit
 
 
+def safe_failure_reason(error):
+    allowed = {"invalid_record_group", "wrong_identity", "wrong_record_group", "group_accounts_unavailable",
+               "group_record_not_unique", "group_selection_changed"}
+    if isinstance(error, ValueError) and str(error) in allowed:
+        return str(error)
+    if type(error).__name__ == "TimeoutError":
+        return "page_not_ready"
+    return None
+
+
 def method_picker_trace(choices, menus, page):
     """Retain structural diagnostics only, never page text or field values."""
     path = os.environ.get("MFA_FLOW_LOG_FILE") or os.path.expanduser("~/Library/Application Support/MFAOnboarding/Logs/flow.jsonl")
@@ -178,6 +188,7 @@ class AuthN8Browser:
                     self.page.get_by_label("Name", exact=True).input_value() != group["name"]):
                 raise ValueError("wrong_record_group")
             control = self.page.get_by_role("combobox", name="Accounts", exact=True).filter(visible=True)
+            control.wait_for(state="visible")
             if control.count() != 1:
                 raise ValueError("group_accounts_unavailable")
             return control
@@ -540,9 +551,11 @@ def main():
             try:
                 value = browser.call(request)
                 result = {"id": request["id"], **value}
-            except Exception:
+            except Exception as error:
                 # Library errors can contain form values. Never serialize them.
                 result = {"id": request.get("id"), "error": "operation_unavailable", "stage": browser.phase}
+                reason = safe_failure_reason(error)
+                if reason is not None: result["reason"] = reason
             print(json.dumps(result, separators=(",", ":")), flush=True)
             if request.get("op") == "close": break
     finally:

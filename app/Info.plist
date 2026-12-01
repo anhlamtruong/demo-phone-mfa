@@ -35,6 +35,8 @@
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppBundlesUsageDescription</key>
+    <string>MFA Onboarding accesses installed app bundles to prepare the browser components used during setup.</string>
     <key>NSSupportsAutomaticTermination</key>
     <true/>
 </dict>

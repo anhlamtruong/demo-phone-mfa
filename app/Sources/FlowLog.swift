@@ -36,7 +36,8 @@ final class FlowLog {
             "read-source-code", "check-phone", "discover-sources", "inventory-duo", "login-configuration", "otp", "record-observation", "record-otp",
             "idle", "preparing", "capturing", "importing", "assigningRecordGroup", "recordGroupUnavailable", "waitingForCode", "fillingConfirmation", "savingConfirmation", "verifyingSavedMFA", "awaitingConfirmation", "awaitingOriginalWindow", "awaitingFinalSave", "codeExpired", "readyToConfirm", "verified", "needsTester", "needsReconciliation", "identityVerified", "bootstrap",
             "start", "observe", "focus", "clear", "open_import", "observe_import", "import", "assign_group", "open_record", "read_code", "sourceNotVisible",
-            "source_open", "source_focus", "source_observe", "source_navigate", "source_submit", "source_clear", "source_authenticator", "source_next", "source_contains", "source_setup", "source_fill_confirmation", "source_save_confirmation", "source_confirmation_locked"])
+            "source_open", "source_focus", "source_observe", "source_navigate", "source_submit", "source_clear", "source_authenticator", "source_next", "source_contains", "source_setup", "source_fill_confirmation", "source_save_confirmation", "source_confirmation_locked",
+            "invalid_record_group", "wrong_identity", "wrong_record_group", "group_accounts_unavailable", "group_record_not_unique", "group_selection_changed", "page_not_ready"])
         if let reason = reason, reasons.contains(reason) { item["reason"] = reason }
         let allowedCounts: Set<String> = ["fields", "buttons", "usernames", "passwords", "codes", "services", "exit_status", "bytes", "status", "duration_ms", "network_error", "windows", "matches", "process_id", "a11y_activated", "pages", "markers", "menu_clicks", "stage"]
         item["counts"] = counts.filter { allowedCounts.contains($0.key) }

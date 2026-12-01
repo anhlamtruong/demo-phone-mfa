@@ -3,10 +3,16 @@ import json
 import unittest
 from unittest.mock import patch
 
-from backend.managed_authn8 import AuthN8Browser, main, source_url_allowed, trusted
+from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, source_url_allowed, trusted
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_failure_diagnostics_keep_only_fixed_reason_codes(self):
+        self.assertEqual(safe_failure_reason(ValueError("group_accounts_unavailable")), "group_accounts_unavailable")
+        self.assertEqual(safe_failure_reason(TimeoutError("secret DOM contents")), "page_not_ready")
+        self.assertIsNone(safe_failure_reason(ValueError("password=private-value")))
+        self.assertIsNone(safe_failure_reason(RuntimeError("group_accounts_unavailable")))
+
     def test_save_requires_locked_verification_and_runs_once(self):
         browser = AuthN8Browser()
         class Page:
@@ -65,7 +71,8 @@ class ManagedBrowserTests(unittest.TestCase):
             def wait_for_url(self, url): pass
         class Control:
             def filter(self, **kw): return self
-            def count(self): return 1
+            def wait_for(self, **kw): self.ready = True
+            def count(self): return 1 if getattr(self, "ready", False) else 0
             def locator(self, selector): return self
             def inner_text(self): return "\n×\n".join(sorted(page.selected))
             def fill(self, query): self.query = query

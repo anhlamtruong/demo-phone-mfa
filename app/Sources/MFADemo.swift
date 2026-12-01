@@ -141,6 +141,8 @@ class DemoViewModel: ObservableObject {
     private let sourceBrowserEnvironment: SourceBrowserEnvironment
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
+    @Published private(set) var appManagementGranted: Bool?
+    private var appManagementCheckRunning = false
     @Published private(set) var iphoneConnected = false
     @Published private(set) var phoneConnectionMessage = "Phone connection has not been verified."
     @Published private(set) var phoneCheckRunning = false
@@ -569,6 +571,7 @@ class DemoViewModel: ObservableObject {
         }
         accessibilityOK = PermissionChecker.isAccessibilityGranted()
         screenRecordingOK = PermissionChecker.isScreenRecordingGranted()
+        refreshAppManagementPermission()
         mirroringOpen = phoneMirroring.isRunning()
         if mirroringOpen { phoneLaunchMessage = "" }
         phoneMonitor.tick(canObserve: accessibilityOK && screenRecordingOK && mirroringOpen,
@@ -626,6 +629,19 @@ class DemoViewModel: ObservableObject {
                 case .failure:
                     self.browserSetupMessage = "The selected Chrome settings could not be read. Check macOS access, then try again."
                 }
+            }
+        }
+    }
+
+    private func refreshAppManagementPermission() {
+        guard !appManagementCheckRunning else { return }
+        appManagementCheckRunning = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let observed = AppManagementPermission.observe()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.appManagementCheckRunning = false
+                if let observed = observed { self.appManagementGranted = observed }
             }
         }
     }
@@ -1367,6 +1383,16 @@ struct SetupView: View {
                     actionLabel: "Grant Access",
                     action: PermissionChecker.requestScreenRecordingPermission
                 )
+                ChecklistRow(
+                    title: "App Management",
+                    isChecked: vm.appManagementGranted == true,
+                    actionLabel: "Open Settings",
+                    action: AppManagementPermission.openSettings
+                )
+                Text(vm.appManagementGranted == true ? "Verified in System Settings." :
+                    "During initial setup, enable MFA Onboarding in Privacy & Security → App Management for app and browser setup.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 48).padding(.bottom, 6)
                 ChecklistRow(
                     title: "iPhone Mirroring Open",
                     isChecked: vm.mirroringOpen,
