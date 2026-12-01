@@ -12,109 +12,146 @@ struct SourceSignInView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Sign in to your services").font(.system(size: 25, weight: .bold))
-            Text("The app restores your supplied logins, signs in to AuthN8, and continues the selected service automatically. GitHub transfers save the change and check a fresh private sign-in.")
-                .foregroundStyle(.secondary)
-            if !vm.setupAccessReady {
-                Button("Set up all access first") { vm.startAccessSetup() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Move your authenticators").font(.system(size: 25, weight: .bold))
+                    if let completed = vm.completedSourceService {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label(completed.name + " transfer complete", systemImage: "checkmark.circle.fill")
+                                .font(.headline).foregroundStyle(.green)
+                            Text("Saved at " + completed.name + ". A fresh private sign-in using the AuthN8 code succeeded.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let next = vm.nextSourceService {
+                                Button("Continue with " + next.name) {
+                                    vm.beginSourceSignIn(next, transferAfterSignIn: true, saveAutomatically: true)
+                                }.buttonStyle(.borderedProminent)
+                                Text("The next transfer starts when you choose Continue.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text("All supplied services have been verified in AuthN8.")
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.green.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .accessibilityIdentifier("transfer-complete")
+                    } else {
+                        Text("The app signs in, moves the selected authenticator to AuthN8, saves the change, and checks a fresh private sign-in.")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !vm.setupAccessReady {
+                        Button("Set up all access first") { vm.startAccessSetup() }
+                    }
+                    Button(vm.sourceLogins.isEmpty ? "Choose supplied service logins" : "Change supplied service logins") { vm.loadSourceLogins() }
+                        .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress || vm.restoringSourceLogins || vm.transferBusy)
+                    if vm.restoringSavedAssignment || vm.provisioningInProgress {
+                        Text("Restoring your saved AuthN8 assignment…").font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    if vm.completedSourceService == nil {
+                        Text(vm.sourceLoginMessage).font(.system(size: 12)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(SourceService.allCases) { item in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(item.name).fontWeight(.semibold)
+                                Spacer()
+                                if vm.hasVerifiedAuthenticator(item) {
+                                    Label("Verified", systemImage: "checkmark.circle.fill")
+                                        .font(.caption).foregroundStyle(.green)
+                                }
+                            }
+                            Text(vm.sourceProgressMessage(item))
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                if !vm.hasVerifiedAuthenticator(item) {
+                                    Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true, saveAutomatically: true) }
+                                        .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                                }
+                                if vm.hasImportedAuthenticator(item) {
+                                    Button(vm.hasVerifiedAuthenticator(item) ? "Test sign-in" : "Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
+                                        .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                                }
+                                if vm.hasVerifiedAuthenticator(item) {
+                                    Button("Repeat transfer") { vm.repeatVerifiedTransfer(item) }
+                                        .help("Reconfigure MFA using the current AuthN8 authenticator for sign-in. Keep the previous record until the new transfer is verified.")
+                                        .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                                }
+                                if vm.hasUnconfirmedAuthenticator(item) {
+                                    Button("Restart unconfirmed transfer") { vm.restartUnconfirmedTransfer(item) }
+                                        .help("Keep the previous AuthN8 record for recovery and start a new transfer. GitHub will save automatically after code verification.")
+                                        .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                                }
+                            }
+                        }.padding(10).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    if vm.completedSourceService == nil && !vm.transferBusy && SourceService.allCases.contains(where: { vm.hasImportedAuthenticator($0) && !vm.hasVerifiedAuthenticator($0) }) {
+                        Text("An imported authenticator still needs verification. Choose Verify imported MFA to check a fresh private sign-in.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("Enter a service login") {
+                        Picker("Service", selection: $entry.service) {
+                            ForEach(SourceService.allCases) { Text($0.name).tag($0) }
+                        }
+                        TextField("Username or email", text: $entry.username)
+                        SecureField("Password", text: $entry.password)
+                        Button("Use this login") {
+                            vm.setSourceLogin(entry.service, username: entry.username, password: entry.password)
+                            entry.username = ""; entry.password = ""
+                        }.disabled(entry.username.isEmpty || entry.password.isEmpty)
+                    }.disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
+                    if let active = vm.activeSourceService, vm.completedSourceService == nil {
+                        Divider()
+                        Text(active.name + ": " + vm.sourceLoginState.message).fontWeight(.medium)
+                        HStack {
+                            Button("Pause") { vm.pauseSourceSignIn() }
+                            Button("Resume") { vm.resumeSourceSignIn() }
+                            Button("Cancel") { vm.cancelSourceSignIn() }
+                        }
+                        if vm.sourceLoginState == .readyForMFA && vm.transferState == .idle && !vm.hasVerifiedAuthenticator(active) {
+                            Text("Sign-in is complete. Prepare the authenticator in AuthN8, then confirm the change at the service.")
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                            Button("Prepare transfer to AuthN8") { vm.prepareAuthenticatorTransfer() }
+                                .disabled(vm.transferBusy || vm.transferState == .paused || vm.transferState == .codeExpired || vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .awaitingFinalSave || vm.transferState == .readyToConfirm || vm.transferState == .verified)
+                        }
+                    }
+                    if vm.transferState != .idle && vm.completedSourceService == nil {
+                        Divider()
+                        Text(vm.transferMessage).font(.system(size: 12))
+                        if vm.transferState == .codeExpired {
+                            Button("Refresh code") { vm.refreshTransferCode() }
+                        }
+                        if vm.transferState == .recordGroupUnavailable {
+                            Button("Retry assigned group") { vm.refreshTransferCode() }
+                        }
+                        if vm.transferState == .awaitingFinalSave {
+                            Button("Check service result") { vm.checkTransferResult() }
+                        }
+                        if vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .readyToConfirm {
+                            HStack {
+                                if vm.transferState == .awaitingConfirmation { Button("Retry automatic fill") { vm.fillTransferCode() } }
+                                Button("Copy fresh AuthN8 code") { vm.copyTransferCode() }
+                                Button("Refresh code") { vm.refreshTransferCode() }
+                                if vm.transferState != .awaitingOriginalWindow { Button("Check service result") { vm.checkTransferResult() } }
+                            }
+                        }
+                        if vm.transferState == .paused {
+                            HStack {
+                                Button("Resume transfer") { vm.resumeAuthenticatorTransfer() }
+                                Button("Cancel transfer") { vm.cancelAuthenticatorTransfer() }
+                            }
+                        } else if vm.transferState != .cancelled && vm.transferState != .verified {
+                            HStack {
+                                Button("Pause transfer") { vm.pauseAuthenticatorTransfer() }
+                                Button("Cancel transfer") { vm.cancelAuthenticatorTransfer() }
+                            }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button(vm.sourceLogins.isEmpty ? "Choose supplied service logins" : "Change supplied service logins") { vm.loadSourceLogins() }
-                .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress || vm.restoringSourceLogins || vm.transferBusy)
-            if vm.restoringSavedAssignment || vm.provisioningInProgress {
-                Text("Restoring your saved AuthN8 assignment…").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            Text(vm.sourceLoginMessage).font(.system(size: 12)).foregroundStyle(.secondary)
-            ForEach(SourceService.allCases) { item in
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.name).fontWeight(.semibold)
-                        Text(vm.sourceLoginStates[item]?.message ?? (vm.sourceLogins[item] == nil ? "Login needed" : "Login ready"))
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if !vm.hasVerifiedAuthenticator(item) {
-                        Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true, saveAutomatically: true) }
-                            .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
-                    }
-                    if vm.hasImportedAuthenticator(item) {
-                        Button(vm.hasVerifiedAuthenticator(item) ? "Test sign-in" : "Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
-                            .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
-                    }
-                    if vm.hasVerifiedAuthenticator(item) {
-                        Button("Repeat transfer") { vm.repeatVerifiedTransfer(item) }
-                            .help("Reconfigure MFA using the current AuthN8 authenticator for sign-in. Keep the previous record until the new transfer is verified.")
-                            .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
-                    }
-                    if vm.hasUnconfirmedAuthenticator(item) {
-                        Button("Restart unconfirmed transfer") { vm.restartUnconfirmedTransfer(item) }
-                            .help("Keep the previous AuthN8 record for recovery and start a new transfer. GitHub will save automatically after code verification.")
-                            .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
-                    }
-                }.padding(10).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-            if SourceService.allCases.contains(where: vm.hasImportedAuthenticator) {
-                Text("After confirming the change at the service, choose Verify imported MFA. The app checks a fresh AuthN8 code in a new private sign-in.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            DisclosureGroup("Enter a service login") {
-                Picker("Service", selection: $entry.service) {
-                    ForEach(SourceService.allCases) { Text($0.name).tag($0) }
-                }
-                TextField("Username or email", text: $entry.username)
-                SecureField("Password", text: $entry.password)
-                Button("Use this login") {
-                    vm.setSourceLogin(entry.service, username: entry.username, password: entry.password)
-                    entry.username = ""; entry.password = ""
-                }.disabled(entry.username.isEmpty || entry.password.isEmpty)
-            }.disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
-            if let active = vm.activeSourceService {
-                Divider()
-                Text(active.name + ": " + vm.sourceLoginState.message).fontWeight(.medium)
-                HStack {
-                    Button("Pause") { vm.pauseSourceSignIn() }
-                    Button("Resume") { vm.resumeSourceSignIn() }
-                    Button("Cancel") { vm.cancelSourceSignIn() }
-                }
-                if vm.sourceLoginState == .readyForMFA {
-                    Text("Sign-in is complete. Prepare the authenticator in AuthN8, then confirm the change at the service.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                    Button("Prepare transfer to AuthN8") { vm.prepareAuthenticatorTransfer() }
-                        .disabled(vm.transferBusy || vm.transferState == .paused || vm.transferState == .codeExpired || vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .awaitingFinalSave || vm.transferState == .readyToConfirm || vm.transferState == .verified)
-                }
-            }
-            if vm.transferState != .idle {
-                Divider()
-                Text(vm.transferMessage).font(.system(size: 12))
-                if vm.transferState == .codeExpired {
-                    Button("Refresh code") { vm.refreshTransferCode() }
-                }
-                if vm.transferState == .recordGroupUnavailable {
-                    Button("Retry assigned group") { vm.refreshTransferCode() }
-                }
-                if vm.transferState == .awaitingFinalSave {
-                    Button("Check service result") { vm.checkTransferResult() }
-                }
-                if vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .readyToConfirm {
-                    HStack {
-                        if vm.transferState == .awaitingConfirmation { Button("Retry automatic fill") { vm.fillTransferCode() } }
-                        Button("Copy fresh AuthN8 code") { vm.copyTransferCode() }
-                        Button("Refresh code") { vm.refreshTransferCode() }
-                        if vm.transferState != .awaitingOriginalWindow { Button("Check service result") { vm.checkTransferResult() } }
-                    }
-                }
-                if vm.transferState == .paused {
-                    HStack {
-                        Button("Resume transfer") { vm.resumeAuthenticatorTransfer() }
-                        Button("Cancel transfer") { vm.cancelAuthenticatorTransfer() }
-                    }
-                } else if vm.transferState != .cancelled && vm.transferState != .verified {
-                    HStack {
-                        Button("Pause transfer") { vm.pauseAuthenticatorTransfer() }
-                        Button("Cancel transfer") { vm.cancelAuthenticatorTransfer() }
-                    }
-                }
-            }
-            Spacer()
+            Divider()
             Button("Setup Checklist") { vm.pauseSourceSignIn(); vm.screen = .setup }
         }.padding(28).onDisappear { entry.password = "" }
     }

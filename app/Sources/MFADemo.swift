@@ -860,6 +860,20 @@ class DemoViewModel: ObservableObject {
                   service: service, identity: credentials.identity) else { return false }
         return saved.stage == "verified"
     }
+    var completedSourceService: SourceService? {
+        guard transferState == .verified, let service = activeSourceService,
+              hasVerifiedAuthenticator(service) else { return nil }
+        return service
+    }
+    var nextSourceService: SourceService? {
+        SourceService.allCases.first { sourceLogins[$0] != nil && !hasVerifiedAuthenticator($0) }
+    }
+    func sourceProgressMessage(_ service: SourceService) -> String {
+        if service == completedSourceService || (activeSourceService != service && hasVerifiedAuthenticator(service)) {
+            return "Moved to AuthN8 · fresh sign-in verified"
+        }
+        return sourceLoginStates[service]?.message ?? (sourceLogins[service] == nil ? "Login needed" : "Ready to transfer")
+    }
     func repeatVerifiedTransfer(_ service: SourceService) {
         guard !transferBusy, managedDriver != nil, let enrollment = enrollment,
               let credentials = sourceLogins[service] else { return }
