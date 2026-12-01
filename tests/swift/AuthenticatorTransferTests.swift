@@ -102,6 +102,15 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         precondition(retained.stage == "imported" && retained.operation == operation)
         do { try store.archiveUnconfirmed(assignment: assignment, service: .github, identity: identity); preconditionFailure("Repeated archive") }
         catch CheckpointFailure.invalid {}
+        let verifiedOperation = UUID()
+        let verifiedReceipt = TransferReceipt(assignment: assignment, service: .github,
+            identityDigest: TransferReceiptStore.digest(identity), operation: verifiedOperation,
+            name: TransferReceiptStore.name(service: .github, operation: verifiedOperation), stage: "verified")
+        try store.save(verifiedReceipt, identity: identity, new: true)
+        do { try store.archiveUnconfirmed(assignment: assignment, service: .github, identity: identity); preconditionFailure("Verified receipt treated as unconfirmed") }
+        catch CheckpointFailure.invalid {}
+        let repeatSource = try store.archiveVerifiedForRepeat(assignment: assignment, service: .github, identity: identity)
+        precondition(repeatSource.operation == verifiedReceipt.operation && repeatSource.stage == "verified")
         let now = Date()
         precondition(!TransferAcceptanceGate.canVerify(observedAt: nil, expiresAt: now.addingTimeInterval(15), acceptedAt: now))
         precondition(!TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(-1), acceptedAt: now))

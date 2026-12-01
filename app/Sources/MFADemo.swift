@@ -135,6 +135,7 @@ class DemoViewModel: ObservableObject {
     private var managedSourceActive = false
     private var pendingTransfer = false
     private var automaticallySaveCurrentTransfer = false
+    private var sourceSignInAuthenticator: TransferReceipt?
     @Published var transferState: TransferState = .idle
     @Published var transferMessage = ""
     var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .assigningRecordGroup, .waitingForCode, .fillingConfirmation, .savingConfirmation, .verifyingSavedMFA, .needsTester].contains(transferState) }
@@ -143,6 +144,10 @@ class DemoViewModel: ObservableObject {
     @Published var screenRecordingOK = false
     @Published private(set) var appManagementGranted: Bool?
     private var appManagementCheckRunning = false
+    @Published private(set) var keychainAccessChecked = false
+    @Published private(set) var setupAccessActive = false
+    @Published private(set) var setupAccessMessage = "Prepare all access before starting a transfer."
+    private let setupAccess = SetupAccessCoordinator()
     @Published private(set) var iphoneConnected = false
     @Published private(set) var phoneConnectionMessage = "Phone connection has not been verified."
     @Published private(set) var phoneCheckRunning = false
@@ -198,12 +203,14 @@ class DemoViewModel: ObservableObject {
     @Published var selectedProfileID = "" {
         didSet {
             if oldValue != selectedProfileID {
+                SetupAccessPreferences.rememberProfile(selectedProfileID)
                 cancelAuthenticatorTransfer()
                 sourceSignInController?.pause(.contextChanged)
                 cancelAuthN8SignIn()
                 authn8Observation = .unknown
                 extensionSessionVerified = false
                 testerIdentityVerified = false
+                advanceAccessSetup()
             }
         }
     }
@@ -245,10 +252,18 @@ class DemoViewModel: ObservableObject {
     private var checkTimer: Timer?
 
     var allChecksPass: Bool {
-        accessibilityOK && screenRecordingOK && iphoneConnected && phoneMonitor.isReady &&
+        setupAccessReady && accessibilityOK && screenRecordingOK && iphoneConnected && phoneMonitor.isReady &&
         chromeRunning && chromeProfileAccessOK && credentialsProvisioned && authn8LoggedIn && testerIdentityVerified &&
         (useManagedAuthN8 || (selectedProfile?.extensionReady(in: browserMode) == true && extensionSessionVerified))
     }
+
+    private var setupAccessSnapshot: SetupAccessSnapshot {
+        SetupAccessSnapshot(accessibility: accessibilityOK, screenRecording: screenRecordingOK,
+            appManagement: appManagementGranted == true,
+            chromeProfile: chromeProfileAccessOK && selectedProfile != nil,
+            keychain: keychainAccessChecked, phone: iphoneConnected && phoneMonitor.isReady)
+    }
+    var setupAccessReady: Bool { setupAccessSnapshot.next == .complete }
 
     var canCheckPhone: Bool {
         accessibilityOK && screenRecordingOK && mirroringOpen && !sourceScanRunning && !inventoryRunning
@@ -311,6 +326,15 @@ class DemoViewModel: ObservableObject {
         self.phoneMonitor = PhoneConnectionMonitor(client: phoneBridge, clock: clock)
         self.phoneMirroring = phoneMirroring
         self.clock = clock
+        self.appManagementGranted = AppManagementPermission.rememberedObservation()
+        self.selectedProfileID = SetupAccessPreferences.profile
+        setupAccess.onUpdate = { [weak self] step, active in
+            guard let self = self else { return }
+            self.setupAccessActive = active
+            self.setupAccessMessage = active || step == .complete ? step.message : "Access setup paused. Granted access is kept."
+            SetupAccessPreferences.rememberActive(active)
+        }
+        setupAccess.onRequest = { [weak self] step in self?.requestSetupAccess(step) }
         phoneMonitor.onUpdate = { [weak self] in
             guard let self = self else { return }
             self.iphoneConnected = self.phoneMonitor.isReady
@@ -323,6 +347,7 @@ class DemoViewModel: ObservableObject {
                     self.skippedSources.contains(source.id) ? source : SourceAvailability(id: source.id, status: .unavailable, reason: "phone_not_ready")
                 }
             }
+            self.advanceAccessSetup()
         }
         refreshChecks()
     }
@@ -333,8 +358,8 @@ class DemoViewModel: ObservableObject {
         inventoryRequest?.cancel()
     }
 
-    func restoreAssignedProvisioning() {
-        guard !triedRestoringEnrollment else { return }
+    func restoreAssignedProvisioning(force: Bool = false) {
+        guard (force || !triedRestoringEnrollment), !restoringSavedAssignment, !provisioningInProgress else { return }
         triedRestoringEnrollment = true
         guard let client = provisioningClient else {
             provisioningMessage = "The onboarding service is not configured in this build."
@@ -353,7 +378,9 @@ class DemoViewModel: ObservableObject {
                 self.restoreGeneration = nil
                 self.restoringSavedAssignment = false
                 do {
-                    if let stored = try result.get() {
+                    let stored = try result.get()
+                    self.keychainAccessChecked = true
+                    if let stored = stored {
                         try stored.validate(now: self.clock())
                         self.beginProvisioning(invitation: stored.invitation, pinned: stored)
                     } else {
@@ -362,14 +389,16 @@ class DemoViewModel: ObservableObject {
                 } catch ProvisioningClientError.assignmentExpired {
                     self.provisioningMessage = "This test assignment has expired. Open a renewed onboarding link."
                 } catch {
+                    self.keychainAccessChecked = false
                     self.provisioningMessage = "The saved assignment could not be read. Open your assigned onboarding link."
                 }
+                self.advanceAccessSetup()
             }
         }
     }
 
     func restoreAssignmentAfterSetupIfReady() {
-        guard !triedRestoringEnrollment, accessibilityOK, screenRecordingOK, chromeProfileAccessOK else { return }
+        guard !setupAccessActive, !triedRestoringEnrollment, accessibilityOK, screenRecordingOK, chromeProfileAccessOK else { return }
         restoreAssignedProvisioning()
     }
 
@@ -487,6 +516,7 @@ class DemoViewModel: ObservableObject {
                         self.credentialsProvisioned = true
                         do {
                             if stored != pinned { try self.enrollmentStore.save(stored, issuer: client.issuer) }
+                            self.keychainAccessChecked = true
                             self.provisioningMessage = "AuthN8 login assigned. No AuthN8 credentials need to be entered."
                         } catch {
                             self.provisioningMessage = "Assignment received. This Mac could not remember it for reopening."
@@ -495,6 +525,7 @@ class DemoViewModel: ObservableObject {
                         self.provisioningMessage = Self.provisioningErrorMessage(.invalidResponse)
                     }
                 }
+                self.advanceAccessSetup()
             }
         }
     }
@@ -608,6 +639,7 @@ class DemoViewModel: ObservableObject {
         // Construction and background probes must not trigger Keychain UI.
         // Automatic restore starts only while the visible checklist is polling.
         if checkTimer != nil { restoreAssignmentAfterSetupIfReady() }
+        advanceAccessSetup()
     }
 
     func chooseChromeFolder() {
@@ -629,6 +661,7 @@ class DemoViewModel: ObservableObject {
                 case .failure:
                     self.browserSetupMessage = "The selected Chrome settings could not be read. Check macOS access, then try again."
                 }
+                self.advanceAccessSetup()
             }
         }
     }
@@ -641,8 +674,36 @@ class DemoViewModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.appManagementCheckRunning = false
-                if let observed = observed { self.appManagementGranted = observed }
+                if let observed = observed {
+                    self.appManagementGranted = observed
+                    AppManagementPermission.remember(observed)
+                }
+                self.advanceAccessSetup()
             }
+        }
+    }
+
+    func startAccessSetup() {
+        guard !isRunning, !transferBusy else { return }
+        screen = .setup
+        setupAccess.start(setupAccessSnapshot)
+    }
+    func continueAccessSetup() { setupAccess.retry(setupAccessSnapshot) }
+    func pauseAccessSetup() { setupAccess.stop() }
+    private func advanceAccessSetup() { setupAccess.refresh(setupAccessSnapshot) }
+    private func requestSetupAccess(_ step: SetupAccessStep) {
+        switch step {
+        case .accessibility: PermissionChecker.requestAccessibilityPermission()
+        case .screenRecording: PermissionChecker.requestScreenRecordingPermission()
+        case .appManagement: AppManagementPermission.openSettings()
+        case .chromeProfile:
+            if !chromeProfileAccessOK { chooseChromeFolder() }
+            else if chromeProfiles.count == 1 { selectedProfileID = chromeProfiles[0].id }
+        case .keychain: restoreAssignedProvisioning(force: true)
+        case .phone:
+            if !mirroringOpen || phoneNeedsDisplay { openPhoneMirroring() }
+            else { checkPhoneConnection() }
+        case .complete: break
         }
     }
 
@@ -650,6 +711,7 @@ class DemoViewModel: ObservableObject {
         checkTimer?.invalidate()
         if !didRequestMirroring { openPhoneMirroring() }
         phoneMonitor.start()
+        if SetupAccessPreferences.shouldResume { startAccessSetup() }
         refreshChecks()
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshChecks() }
@@ -739,8 +801,29 @@ class DemoViewModel: ObservableObject {
                   service: service, identity: credentials.identity) else { return false }
         return saved.stage == "imported"
     }
+    func hasVerifiedAuthenticator(_ service: SourceService) -> Bool {
+        guard let enrollment = enrollment, let credentials = sourceLogins[service],
+              let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
+                  service: service, identity: credentials.identity) else { return false }
+        return saved.stage == "verified"
+    }
+    func repeatVerifiedTransfer(_ service: SourceService) {
+        guard !transferBusy, managedDriver != nil, let enrollment = enrollment,
+              let credentials = sourceLogins[service] else { return }
+        guard setupAccessReady else { startAccessSetup(); return }
+        transferController?.cancel()
+        do {
+            guard let previous = try TransferReceiptStore().load(assignment: enrollment.invitation.runID,
+                service: service, identity: credentials.identity), previous.stage == "verified" else { return }
+            beginSourceSignIn(service, managed: true, transferAfterSignIn: true, saveAutomatically: true,
+                authenticatorForSignIn: previous)
+        } catch {
+            sourceLoginMessage = "The verified transfer could not be restarted. Its AuthN8 record was retained."
+        }
+    }
     func restartUnconfirmedTransfer(_ service: SourceService) {
         guard !transferBusy, let enrollment = enrollment, let credentials = sourceLogins[service] else { return }
+        guard setupAccessReady else { startAccessSetup(); return }
         transferController?.cancel()
         do {
             try TransferReceiptStore().archiveUnconfirmed(assignment: enrollment.invitation.runID,
@@ -765,14 +848,18 @@ class DemoViewModel: ObservableObject {
 
     func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false,
                            saveAutomatically: Bool = false,
-                           verification: TransferReceipt? = nil) {
-        if verification == nil, let enrollment = enrollment, let credentials = sourceLogins[service],
+                           verification: TransferReceipt? = nil,
+                           authenticatorForSignIn: TransferReceipt? = nil) {
+        if transferAfterSignIn && !setupAccessReady { startAccessSetup(); return }
+        if verification == nil, authenticatorForSignIn == nil, let enrollment = enrollment, let credentials = sourceLogins[service],
            let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
                service: service, identity: credentials.identity), ["savePending", "saved", "verified"].contains(saved.stage) {
             verifyImportedAuthenticator(service)
             return
         }
         let useManaged = managed || (managedSourceActive && activeSourceService == service)
+        let signInAuthenticator = verification ?? authenticatorForSignIn
+        sourceSignInAuthenticator = signInAuthenticator
         automaticallySaveCurrentTransfer = transferAfterSignIn && saveAutomatically && verification == nil
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
         guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service] else {
@@ -794,16 +881,16 @@ class DemoViewModel: ObservableObject {
             FlowLog.shared.record(.sourceStart, service: service, run: run.id)
             let controller = try SourceSignInController(run: run, credentials: credentials,
                 expiresAt: Date(timeIntervalSince1970: min(enrollment?.expiresAt ?? .greatestFiniteMagnitude, clock().addingTimeInterval(3600).timeIntervalSince1970)), driver: driver, clock: clock,
-                usesImportedAuthenticator: verification != nil) { [weak self] requestedService, account, completion in
+                usesImportedAuthenticator: signInAuthenticator != nil) { [weak self] requestedService, account, completion in
                     guard let self = self, self.accessibilityOK, self.screenRecordingOK else {
                         completion(.failure(.componentUnavailable)); return nil
                     }
-                    if let verification = verification {
-                        guard verification.service == requestedService, self.testerIdentityVerified,
+                    if let signInAuthenticator = signInAuthenticator {
+                        guard signInAuthenticator.service == requestedService, self.testerIdentityVerified,
                               let destination = self.destinationDriverForTransfer, let destinationRun = self.browserRun,
                               let enrollment = self.enrollment else { completion(.failure(.invalidResponse)); return nil }
                         let request = ImportedAuthenticatorCodeRequest(driver: destination)
-                        request.start(run: destinationRun, receipt: verification, enrollment: enrollment,
+                        request.start(run: destinationRun, receipt: signInAuthenticator, enrollment: enrollment,
                                       api: self.provisioningClient as? AuthN8RecordCodeReading, completion: completion)
                         return request
                     }
@@ -830,7 +917,20 @@ class DemoViewModel: ObservableObject {
                     }
                     return
                 }
-                if state == .readyForMFA && transferAfterSignIn { DispatchQueue.main.async { self.prepareAuthenticatorTransfer() } }
+                if state == .readyForMFA && transferAfterSignIn {
+                    if let previous = authenticatorForSignIn, let enrollment = self.enrollment {
+                        do {
+                            let retained = try TransferReceiptStore().archiveVerifiedForRepeat(
+                                assignment: enrollment.invitation.runID, service: service, identity: credentials.identity,
+                                expectedOperation: previous.operation)
+                            guard retained.operation == previous.operation else { throw CheckpointFailure.conflict }
+                        } catch {
+                            self.sourceLoginMessage = "The previous transfer changed while signing in. Review it before repeating the transfer."
+                            return
+                        }
+                    }
+                    DispatchQueue.main.async { self.prepareAuthenticatorTransfer() }
+                }
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
             sourceDriverForTransfer = driver as? SourceEnrollmentDriving
@@ -860,11 +960,19 @@ class DemoViewModel: ObservableObject {
         }
         pendingTransfer = false
         signInController?.finishForImport()
+        let existingAuthenticator = sourceSignInAuthenticator
         let controller = AuthenticatorTransferController(sourceRun: sourceRun, destinationRun: run,
             source: source, destination: destination, credentials: credentials, enrollment: enrollment,
             recordAPI: provisioningClient as? AuthN8RecordCodeReading,
             automaticallySave: automaticallySaveCurrentTransfer) { [weak self] service, account, completion in
                 guard let self = self, self.accessibilityOK, self.screenRecordingOK else { completion(.failure(.componentUnavailable)); return nil }
+                if let existing = existingAuthenticator {
+                    guard existing.service == service else { completion(.failure(.invalidResponse)); return nil }
+                    let request = ImportedAuthenticatorCodeRequest(driver: destination)
+                    request.start(run: run, receipt: existing, enrollment: enrollment,
+                        api: self.provisioningClient as? AuthN8RecordCodeReading, completion: completion)
+                    return request
+                }
                 return self.phoneBridge.sourceCode(service: service, account: account, completion: completion)
             }
         transferController = controller
@@ -1327,6 +1435,16 @@ struct SetupView: View {
             .padding(.top, 16)
             .padding(.bottom, 16)
 
+            VStack(spacing: 6) {
+                Button(setupAccessButtonTitle) { vm.setupAccessActive ? vm.continueAccessSetup() : vm.startAccessSetup() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isRunning || vm.transferBusy)
+                Text(vm.setupAccessMessage).font(.system(size: 11)).foregroundStyle(.secondary)
+                if vm.setupAccessActive {
+                    Button("Pause access setup") { vm.pauseAccessSetup() }.controlSize(.small)
+                }
+            }.padding(.horizontal, 24).padding(.bottom, 10)
+
             if Bundle.main.object(forInfoDictionaryKey: "MFASetupPreview") as? Bool == true {
                 Text("Setup Preview — no tester assignment loaded")
                     .font(.system(size: 11, weight: .medium))
@@ -1454,6 +1572,8 @@ struct SetupView: View {
                     actionEnabled: vm.selectedProfile != nil && vm.credentialsProvisioned && !vm.preparingBrowserSignIn
                 )
                 ChecklistRow(title: "AuthN8 Login Provisioned", isChecked: vm.credentialsProvisioned)
+                ChecklistRow(title: "Saved assignment (Keychain)", isChecked: vm.keychainAccessChecked,
+                    actionLabel: "Check Keychain", action: { vm.startAccessSetup() })
                 ChecklistRow(title: "Tester Identity Verified", isChecked: vm.testerIdentityVerified)
                 ChecklistRow(
                     title: vm.useManagedAuthN8 ? "AuthN8 Web Import Ready" : "Extension Session Verified",
@@ -1519,6 +1639,10 @@ struct SetupView: View {
             Button("Sign in to Facebook, GitHub and Google") { vm.screen = .serviceSignIn }
                 .padding(.bottom, 18)
         }
+    }
+
+    private var setupAccessButtonTitle: String {
+        vm.setupAccessActive ? "Continue access setup" : (vm.setupAccessReady ? "Review access setup" : "Set up all access")
     }
 }
 

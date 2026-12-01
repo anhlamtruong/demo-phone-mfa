@@ -253,14 +253,21 @@ final class TransferReceiptStore {
         let handle = try FileHandle(forWritingTo: path); try handle.synchronize(); try handle.close()
     }
     func archiveUnconfirmed(assignment: UUID, service: SourceService, identity: String) throws {
+        _ = try archive(assignment: assignment, service: service, identity: identity, requiredStage: "imported")
+    }
+    func archiveVerifiedForRepeat(assignment: UUID, service: SourceService, identity: String, expectedOperation: UUID? = nil) throws -> TransferReceipt {
+        try archive(assignment: assignment, service: service, identity: identity, requiredStage: "verified", expectedOperation: expectedOperation)
+    }
+    private func archive(assignment: UUID, service: SourceService, identity: String, requiredStage: String, expectedOperation: UUID? = nil) throws -> TransferReceipt {
         guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CheckpointFailure.invalid }
         guard let receipt = try load(assignment: assignment, service: service, identity: identity),
-              receipt.stage == "imported" else { throw CheckpointFailure.invalid }
+              receipt.stage == requiredStage, expectedOperation == nil || receipt.operation == expectedOperation else { throw CheckpointFailure.invalid }
         let archive = root.appendingPathComponent("Superseded")
         try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try archive.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CheckpointFailure.invalid }
         let destination = archive.appendingPathComponent(receipt.operation.uuidString.lowercased() + ".json")
         try FileManager.default.moveItem(at: file(assignment: assignment, service: service, identity: identity), to: destination)
+        return receipt
     }
 }
 

@@ -15,6 +15,9 @@ struct SourceSignInView: View {
             Text("Sign in to your services").font(.system(size: 25, weight: .bold))
             Text("Start a service transfer. The app signs in, prepares AuthN8, and enters its verification code. GitHub transfers save the change automatically and check a fresh private sign-in.")
                 .foregroundStyle(.secondary)
+            if !vm.setupAccessReady {
+                Button("Set up all access first") { vm.startAccessSetup() }
+            }
             Button("Use supplied service logins") { vm.loadSourceLogins() }
                 .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
             if vm.restoringSavedAssignment || vm.provisioningInProgress {
@@ -29,10 +32,17 @@ struct SourceSignInView: View {
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true, saveAutomatically: true) }
-                        .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                    if !vm.hasVerifiedAuthenticator(item) {
+                        Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true, saveAutomatically: true) }
+                            .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                    }
                     if vm.hasImportedAuthenticator(item) {
-                        Button("Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
+                        Button(vm.hasVerifiedAuthenticator(item) ? "Test sign-in" : "Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
+                            .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                    }
+                    if vm.hasVerifiedAuthenticator(item) {
+                        Button("Repeat transfer") { vm.repeatVerifiedTransfer(item) }
+                            .help("Reconfigure MFA using the current AuthN8 authenticator for sign-in. Keep the previous record until the new transfer is verified.")
                             .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
                     }
                     if vm.hasUnconfirmedAuthenticator(item) {

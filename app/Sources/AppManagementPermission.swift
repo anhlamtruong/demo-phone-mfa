@@ -7,6 +7,15 @@ struct AppManagementToggle {
 }
 
 enum AppManagementPermission {
+    private static var observationKey: String {
+        let revision = Bundle.main.object(forInfoDictionaryKey: "MFARevision") as? String ?? "unversioned"
+        return "AppManagementObserved:" + revision + ":" + Bundle.main.bundleURL.standardizedFileURL.path
+    }
+    static func rememberedObservation() -> Bool? {
+        (UserDefaults.standard.object(forKey: observationKey) as? NSNumber)?.boolValue
+    }
+    static func remember(_ granted: Bool) { UserDefaults.standard.set(granted, forKey: observationKey) }
+
     static func resolve(pageTitle: String, appName: String, toggles: [AppManagementToggle]) -> Bool? {
         guard pageTitle == "App Management", !appName.isEmpty else { return nil }
         let matching = toggles.filter { $0.identifier == appName + "_Toggle" }

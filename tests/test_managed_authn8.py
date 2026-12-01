@@ -62,6 +62,9 @@ class ManagedBrowserTests(unittest.TestCase):
             group_name = group["name"]
             def goto(self, url, **kw): self.selected = set(self.stored)
             def get_by_label(self, *args, **kw): return self
+            def get_by_text(self, value, *, exact):
+                if value != name or not exact: raise AssertionError("Group record name was not matched exactly")
+                return ("account-name-child", value)
             def input_value(self): return self.group_name
             def get_by_role(self, role, **kw):
                 if role == "combobox": return Control()
@@ -77,7 +80,10 @@ class ManagedBrowserTests(unittest.TestCase):
             def inner_text(self): return "\n×\n".join(sorted(page.selected))
             def fill(self, query): self.query = query
         class Option:
-            def filter(self, **kw): return self
+            def filter(self, **kw):
+                if kw != {"has": ("account-name-child", name), "visible": True}:
+                    raise AssertionError("Combined option text includes logo/domain and cannot be name-matched")
+                return self
             def wait_for(self, **kw): pass
             def count(self): return page.options
             def click(self):

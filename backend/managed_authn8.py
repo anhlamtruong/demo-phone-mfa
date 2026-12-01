@@ -199,7 +199,9 @@ class AuthN8Browser:
             return True
         self.check()
         control.fill(name.rsplit(" ", 1)[-1])
-        option = self.page.get_by_role("option").filter(has_text=re.compile(r"^" + re.escape(name) + r"(?:\s|$)"), visible=True)
+        # The option's full text includes a leading logo initial and a trailing
+        # domain. Match its exact account-name child, not the combined text.
+        option = self.page.get_by_role("option").filter(has=self.page.get_by_text(name, exact=True), visible=True)
         option.wait_for(state="visible")
         if option.count() != 1:
             raise ValueError("group_record_not_unique")
