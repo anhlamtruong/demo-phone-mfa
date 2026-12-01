@@ -70,6 +70,18 @@ struct AuthN8AssignedCredentials: Decodable, CustomStringConvertible, CustomDebu
     var debugDescription: String { description }
 }
 
+struct AuthN8RecordGroup: Codable, Equatable {
+    let id: UUID
+    let name: String
+    func validate() throws {
+        guard !name.isEmpty, name.count <= 128,
+              name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw ProvisioningClientError.invalidResponse
+        }
+    }
+}
+
 struct ProvisionedAuthN8Login: Decodable, CustomStringConvertible, CustomDebugStringConvertible {
     let version: Int
     let run_id: UUID
@@ -78,6 +90,7 @@ struct ProvisionedAuthN8Login: Decodable, CustomStringConvertible, CustomDebugSt
     let expected_team: String
     let otp_available: Bool
     let authn8: AuthN8AssignedCredentials
+    var record_group: AuthN8RecordGroup? = nil
     var description: String { "ProvisionedAuthN8Login(redacted)" }
     var debugDescription: String { description }
 
@@ -89,8 +102,10 @@ struct ProvisionedAuthN8Login: Decodable, CustomStringConvertible, CustomDebugSt
               !expected_team.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               authn8.email.contains("@"), authn8.email.count <= 320, !authn8.email.contains(where: \.isWhitespace),
               !authn8.password.isEmpty, authn8.password.count <= 4096 else { throw ProvisioningClientError.invalidResponse }
+        try record_group?.validate()
         if let pinned = pinned {
             guard pinned.invitation == invitation, pinned.testerID == tester_id,
+                  pinned.recordGroup == record_group,
                   pinned.expectedTeam == expected_team, pinned.email.caseInsensitiveCompare(authn8.email) == .orderedSame else {
                 throw ProvisioningClientError.invalidResponse
             }
@@ -106,6 +121,7 @@ struct StoredEnrollment: Codable, Equatable, CustomStringConvertible, CustomDebu
     let expectedTeam: String
     let email: String
     let expiresAt: Double
+    var recordGroup: AuthN8RecordGroup? = nil
     var description: String { "StoredEnrollment(redacted)" }
     var debugDescription: String { description }
     func validate(now: Date) throws {
@@ -118,6 +134,7 @@ struct StoredEnrollment: Codable, Equatable, CustomStringConvertible, CustomDebu
         expectedTeam = login.expected_team
         email = login.authn8.email
         expiresAt = login.expires_at
+        recordGroup = login.record_group
     }
 }
 

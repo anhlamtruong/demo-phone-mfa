@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 from cloud.provisioning.admin import AdministratorIssuer, IssuanceError
+from cloud.provisioning.handler import ProvisioningError
 
 
 class ProvisioningAdminTest(unittest.TestCase):
@@ -50,6 +51,18 @@ class ProvisioningAdminTest(unittest.TestCase):
         self.assertEqual(record["authn8"]["otp_account_id"], "")
         self.assertNotIn("ak_public_read_fixture", json.dumps(result))
         self.assertNotIn("ak_public_read_fixture", client.create_secret.call_args_list[1].kwargs["SecretString"])
+
+    def test_record_group_is_bound_to_the_private_assignment_before_writing(self):
+        client = self.client()
+        group = {"id": "00000000-0000-4000-8000-000000000003", "name": "Private tester"}
+        self.issuer(client).issue(email="one@example.invalid", password="fixture", expected_team="Test",
+            read_api_token="ak_public_read_fixture", record_group=group)
+        record = json.loads(client.create_secret.call_args_list[0].kwargs["SecretString"])
+        self.assertEqual(record["authn8"]["record_group"], group)
+        client = self.client()
+        with self.assertRaises(ProvisioningError):
+            self.issuer(client).issue(email="one@example.invalid", password="fixture", expected_team="Test", record_group=group)
+        client.create_secret.assert_not_called()
 
     def test_delivery_failure_reports_only_owned_partial_metadata_and_does_not_delete(self):
         client = self.client()

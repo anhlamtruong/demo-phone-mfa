@@ -60,6 +60,22 @@ class ProvisioningBrokerTests(unittest.TestCase):
         self.assertEqual(value["tester_id"], TESTER1)
         self.api.code.assert_not_called()
 
+    def test_assigned_record_group_is_validated_and_returned_without_its_api_token(self):
+        value = record_object()
+        group = {"id": RUN2, "name": "Private tester group"}
+        value["authn8"].update(read_api_token="ak_public_read_fixture", record_group=group)
+        self.store.records[RUN1] = handler.TesterRecord.decode(json.dumps(value))
+        result = self.broker.handle(event())
+        self.assertEqual(result["record_group"], group)
+        self.assertNotIn("ak_public_read_fixture", json.dumps(result))
+        self.assertNotIn("record_group", self.broker.handle(event(path="/v1/authn8/otp")))
+        for invalid in ({"id": "not-a-uuid", "name": "Test"}, {"id": RUN2, "name": " Test"},
+                        {"id": RUN2, "name": "Test", "url": "https://untrusted.invalid"}, {"id": RUN2}):
+            value["authn8"]["record_group"] = invalid
+            with self.assertRaises(handler.ProvisioningError): handler.TesterRecord.decode(json.dumps(value))
+        value["authn8"].update(record_group=group, read_api_token="")
+        with self.assertRaises(handler.ProvisioningError): handler.TesterRecord.decode(json.dumps(value))
+
     def test_one_tester_ticket_cannot_retrieve_the_other_testers_login(self):
         with self.assertRaises(handler.ProvisioningError) as error:
             self.broker.handle(event(run=RUN2, token=TOKEN1))

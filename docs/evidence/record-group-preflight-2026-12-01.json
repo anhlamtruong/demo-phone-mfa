@@ -1,0 +1,52 @@
+{
+  "status": "validated_not_executed",
+  "change_set": "record-group-16a5907ef665",
+  "change_set_arn": "arn:aws:cloudformation:us-east-1:617394174723:changeSet/record-group-16a5907ef665/908b2f80-f029-4d15-a3c5-370a4c615ad7",
+  "stack": "demo-phone-mfa-onboarding",
+  "region": "us-east-1",
+  "template_bytes": 45987,
+  "template_canonical_sha256": "bf61ef8d837b94bf11e6d36a6072c7c9730043f6d4b11a542795191b11fddb28",
+  "runtime_source_sha256": "16a5907ef66546c5c5b6cc434e35332c27b9e5f213c5e4799a49d3f4b2281152",
+  "cfn_lint": {
+    "version": "1.61.0",
+    "errors": 0,
+    "warnings": 0,
+    "info": 0
+  },
+  "cfn_guard": {
+    "version": "3.4.0",
+    "status": "PASS",
+    "project_rules": 6
+  },
+  "service_validation": {
+    "status": "CREATE_COMPLETE",
+    "execution_status": "AVAILABLE",
+    "operation_status": "SUCCEEDED",
+    "validation_errors": []
+  },
+  "changes": [
+    {
+      "resource": "AuthorizerFunction",
+      "action": "Modify",
+      "replacement": false
+    },
+    {
+      "resource": "BrokerFunction",
+      "action": "Modify",
+      "replacement": false
+    },
+    {
+      "resource": "BrokerIntegration",
+      "action": "Modify",
+      "replacement": false
+    },
+    {
+      "resource": "RunAuthorizer",
+      "action": "Modify",
+      "replacement": false
+    }
+  ],
+  "runtime_iam_unchanged": true,
+  "cloudtrail_management_writes_recorded": true,
+  "approval_required_before_execution": true
+}

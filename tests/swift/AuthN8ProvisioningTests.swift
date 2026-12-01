@@ -116,6 +116,7 @@ final class WaitingSignInDriver: AuthN8SignInDriving {
 struct AuthN8ProvisioningTests {
     static func main() throws {
         try invitationAndResponseTests()
+        try recordGroupPinTests()
         try transportTests()
         try recordObservationTests()
         try lifecycleTests()
@@ -124,6 +125,28 @@ struct AuthN8ProvisioningTests {
         nonBlockingRestoreTests()
         restoreAfterSetupTests()
         print("PASS: enrollment links, issuer/run/member pins, cookie-free broker transport, persistence and stale/cancelled response guards")
+    }
+    static func recordGroupPinTests() throws {
+        let group: [String: Any] = ["id": runTwo.uuidString.lowercased(), "name": "Private tester group"]
+        var object = loginObject()
+        object["record_group"] = group
+        let assigned = try JSONDecoder().decode(ProvisionedAuthN8Login.self, from: data(object))
+        try assigned.validate(invitation: invite(), pinned: nil, now: now)
+        let pinned = StoredEnrollment(invitation: invite(), login: assigned)
+        precondition(pinned.recordGroup?.id == runTwo)
+        let restored = try JSONDecoder().decode(StoredEnrollment.self, from: JSONEncoder().encode(pinned))
+        precondition(restored == pinned)
+        try assigned.validate(invitation: invite(), pinned: pinned, now: now)
+        for replacement in [["id": runOne.uuidString.lowercased(), "name": "Private tester group"],
+                            ["id": runTwo.uuidString.lowercased(), "name": "Another group"],
+                            ["id": runTwo.uuidString.lowercased(), "name": " Invalid "]] {
+            object["record_group"] = replacement
+            let changed = try JSONDecoder().decode(ProvisionedAuthN8Login.self, from: data(object))
+            rejects { try changed.validate(invitation: invite(), pinned: pinned, now: now) }
+        }
+        rejects { try login().validate(invitation: invite(), pinned: pinned, now: now) }
+        let legacy = StoredEnrollment(invitation: invite(), login: login())
+        rejects { try assigned.validate(invitation: invite(), pinned: legacy, now: now) }
     }
     static func recordObservationTests() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -215,7 +238,8 @@ struct AuthN8ProvisioningTests {
         precondition(!vm.chromeProfileAccessOK && vm.chromeProfiles.isEmpty, "Read failure revokes cached readiness")
         vm.chooseChromeFolder()
         reader.selection?(.failure(.cancelled)); pump()
-        precondition(!vm.chromeProfileAccessOK && vm.browserSetupMessage.contains("cancelled"))
+        precondition(!vm.chromeProfileAccessOK && !vm.choosingChromeFolder && !vm.browserSetupMessage.isEmpty,
+                     "Cancelling the picker must leave access unverified and explain the next step")
 
         let activeReader = FixtureChromeProfileReader()
         activeReader.readable = true
@@ -365,14 +389,14 @@ struct AuthN8ProvisioningTests {
         vm.restoreAssignedProvisioning()
         precondition(client.logins.count == 1, "View appearances must not repeatedly fetch the assignment")
         client.logins[0].2(.success(login())); pump()
-        precondition(vm.credentialsProvisioned && store.saves == 1)
+        precondition(vm.credentialsProvisioned && store.saves == 0, "Unchanged assignment must not rewrite Keychain")
         precondition(!vm.testerIdentityVerified, "Provisioning is not authenticated browser identity proof")
         vm.acceptOnboardingURL(link(runTwo))
         precondition(!vm.credentialsProvisioned && store.items[client.issuer] == nil)
         client.logins[0].2(.success(login())); pump()
-        precondition(!vm.credentialsProvisioned && store.saves == 1, "Discard prior tester's late response")
+        precondition(!vm.credentialsProvisioned && store.saves == 0, "Discard prior tester's late response")
         client.logins[1].2(.success(login(run: runTwo, tester: testerTwo))); pump()
-        precondition(vm.credentialsProvisioned && store.items[client.issuer]?.testerID == testerTwo)
+        precondition(vm.credentialsProvisioned && store.items[client.issuer]?.testerID == testerTwo && store.saves == 1)
         var otpRejected = false
         vm.fetchAssignedLoginOTP { if case .failure(.unauthorized) = $0 { otpRejected = true } }
         precondition(client.otps.count == 1)

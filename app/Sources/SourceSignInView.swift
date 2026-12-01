@@ -73,6 +73,9 @@ struct SourceSignInView: View {
                 if vm.transferState == .codeExpired {
                     Button("Refresh code") { vm.refreshTransferCode() }
                 }
+                if vm.transferState == .recordGroupUnavailable {
+                    Button("Retry assigned group") { vm.refreshTransferCode() }
+                }
                 if vm.transferState == .awaitingFinalSave {
                     Button("Check service result") { vm.checkTransferResult() }
                 }

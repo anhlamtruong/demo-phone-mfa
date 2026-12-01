@@ -58,7 +58,7 @@ class AdministratorIssuer:
             raise ValueError("backend_namespace_not_verified")
         return cls(client, prefix, parameters.get("SecretsKmsKeyArn", ""))
 
-    def issue(self, *, email, password, expected_team, api_token="", otp_account_id="", read_api_token="", tester_id=None, lifetime_minutes=480):
+    def issue(self, *, email, password, expected_team, api_token="", otp_account_id="", read_api_token="", record_group=None, tester_id=None, lifetime_minutes=480):
         if type(lifetime_minutes) is not int or not 15 <= lifetime_minutes <= 1440:
             raise ValueError("invalid_assignment_lifetime")
         run_id = str(uuid4())
@@ -80,6 +80,8 @@ class AdministratorIssuer:
             # Future account-verification access is distinct from the token/ID
             # pair used for the user's own sign-in OTP. Never return it to apps.
             record["authn8"]["read_api_token"] = read_api_token
+        if record_group is not None:
+            record["authn8"]["record_group"] = record_group
         TesterRecord.decode(json.dumps(record))
         try:
             assignment = self.client.create_secret(Name=self.prefix + "/" + run_id,
@@ -128,6 +130,8 @@ def main():
     issue = commands.add_parser("issue")
     issue.add_argument("--tester-id")
     issue.add_argument("--lifetime-minutes", type=int, default=480)
+    issue.add_argument("--record-group-id")
+    issue.add_argument("--record-group-name")
     revoke = commands.add_parser("revoke")
     revoke.add_argument("run_id")
     args = parser.parse_args()
@@ -137,13 +141,18 @@ def main():
         issuer = AdministratorIssuer.from_stack(session.client("secretsmanager"),
             session.client("cloudformation"), args.stack_name)
         if args.command == "issue":
+            if bool(args.record_group_id) != bool(args.record_group_name):
+                raise ValueError("record_group_requires_id_and_name")
             team = input("Expected AuthN8 team label: ")
             email = getpass.getpass("Assigned AuthN8 member email (hidden): ")
             password = getpass.getpass("Assigned AuthN8 password (hidden): ")
             api_token = getpass.getpass("Optional AuthN8 API token (hidden): ")
             account_id = getpass.getpass("Bootstrap OTP account ID (hidden; blank without API): ") if api_token else ""
+            read_token = getpass.getpass("Record-read API token (hidden): ") if args.record_group_id else ""
+            group = {"id": args.record_group_id, "name": args.record_group_name} if args.record_group_id else None
             result = issuer.issue(email=email, password=password, expected_team=team, api_token=api_token,
-                otp_account_id=account_id, tester_id=args.tester_id, lifetime_minutes=args.lifetime_minutes)
+                otp_account_id=account_id, read_api_token=read_token, record_group=group,
+                tester_id=args.tester_id, lifetime_minutes=args.lifetime_minutes)
         else:
             result = issuer.revoke(args.run_id)
         # Public operational metadata only. An admin retrieves/delivers the

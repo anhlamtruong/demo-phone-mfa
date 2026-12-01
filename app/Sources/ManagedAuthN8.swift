@@ -127,6 +127,10 @@ final class ManagedAuthN8Driver: AuthN8ImportDriving {
               value.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil else { return nil }
         return value
     }
+    func assignRecordGroup(run: AuthN8BrowserRun, name: String, group: AuthN8RecordGroup, expectedTeam: String, allowed: () -> Bool) -> Bool {
+        run == binding && allowed() && call("assign_group", ["team": expectedTeam, "name": name,
+            "group": ["id": group.id.uuidString.lowercased(), "name": group.name]])?["ok"] as? Bool == true
+    }
     func suspendActions() { session.control("pause") }
     func resumeActions() { session.control("resume") }
     func close() { session.close() }

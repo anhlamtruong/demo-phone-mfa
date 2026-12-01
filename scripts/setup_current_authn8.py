@@ -150,9 +150,16 @@ def main():
     intake.add_argument("--env", type=Path)
     intake.add_argument("--redeliver", metavar="RUN_ID", help="Privately redeliver an existing unexpired assignment")
     parser.add_argument("--team")
+    parser.add_argument("--record-group-id")
+    parser.add_argument("--record-group-name")
     args = parser.parse_args()
     result = None
     try:
+        if bool(args.record_group_id) != bool(args.record_group_name):
+            raise ValueError("record_group_requires_id_and_name")
+        group = {"id": args.record_group_id, "name": args.record_group_name} if args.record_group_id else None
+        if group and args.redeliver:
+            raise ValueError("record_group_is_issuance_only")
         Session, Config = aws_sdk()
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from cloud.provisioning.admin import AdministratorIssuer
@@ -176,6 +183,14 @@ def main():
             print(json.dumps({"run_id": saved.run_id, "redelivered": True, "new_assignment_created": False}))
             return 0
         values = read_authn8_env(args.env) if args.env else None
+        if group:
+            from cloud.provisioning.handler import canonical_id
+            canonical_id(group["id"])
+            if (not group["name"] or group["name"] != group["name"].strip()
+                    or len(group["name"]) > 128 or any(ord(c) < 32 or ord(c) == 127 for c in group["name"])):
+                raise ValueError("invalid_record_group")
+            if args.check and not (values or {}).get("AUTHN8_API_KEY"):
+                raise ValueError("record_group_requires_read_token")
         if values and not args.team:
             raise ValueError("team_required")
         if args.check:
@@ -197,7 +212,7 @@ def main():
         ticket = secrets.token_urlsafe(32)
         issuer.token_factory = lambda: ticket
         result = issuer.issue(email=email, password=password, expected_team=team,
-            read_api_token=read_token, lifetime_minutes=1440)
+            read_api_token=read_token, record_group=group, lifetime_minutes=1440)
         # Only the expiring invitation goes through the OS URL dispatcher, in
         # memory. No browser, clipboard, command arguments or plaintext file.
         private_url = "mfademo://enroll/" + result["run_id"] + "#" + ticket

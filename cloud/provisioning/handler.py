@@ -66,6 +66,7 @@ class TesterRecord:
     api_token: str
     otp_account_id: str
     read_api_token: str = ""
+    record_group: dict | None = None
 
     @classmethod
     def decode(cls, secret):
@@ -77,7 +78,7 @@ class TesterRecord:
             record = cls(canonical_id(value["run_id"]), canonical_id(value["tester_id"]),
                 value["enrollment_token_sha256"], value["issued_at"], value["expires_at"],
                 value["expected_team"], auth["email"], auth["password"],
-                auth.get("api_token", ""), auth.get("otp_account_id", ""), auth.get("read_api_token", ""))
+                auth.get("api_token", ""), auth.get("otp_account_id", ""), auth.get("read_api_token", ""), auth.get("record_group"))
             if not isinstance(record.token_hash, str) or re.fullmatch(r"[a-f0-9]{64}", record.token_hash) is None:
                 raise ValueError()
             if type(record.issued_at) is not int or type(record.expires_at) is not int:
@@ -105,6 +106,15 @@ class TesterRecord:
             if (not isinstance(record.read_api_token, str) or record.read_api_token and
                     re.fullmatch(r"(?:ak|pat)_[A-Za-z0-9_-]{8,512}", record.read_api_token) is None):
                 raise ValueError()
+            if record.record_group is not None:
+                group = record.record_group
+                if not record.read_api_token or not isinstance(group, dict) or set(group) != {"id", "name"}:
+                    raise ValueError()
+                canonical_id(group["id"])
+                if (not isinstance(group["name"], str) or not 0 < len(group["name"]) <= 128
+                        or group["name"] != group["name"].strip()
+                        or any(ord(c) < 32 or ord(c) == 127 for c in group["name"])):
+                    raise ValueError()
             return record
         except (KeyError, TypeError, ValueError, ProvisioningError):
             raise ProvisioningError(503, "provisioning_unavailable") from None
@@ -265,7 +275,7 @@ class Broker:
                   "expires_at": record.expires_at}
         if path == "/v1/authn8/login-configuration":
             return {**common, "expected_team": record.expected_team, "otp_available": bool(record.api_token),
-                    "authn8": {"email": record.email, "password": record.password}}
+                    "record_group": record.record_group, "authn8": {"email": record.email, "password": record.password}}
         if path == RECORD_OBSERVATION_PATH:
             present = self.authn8.observe_record(record, body)
             if type(present) is not bool:

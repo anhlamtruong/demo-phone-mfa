@@ -4,6 +4,7 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
     var identityMatches = true
     var identityReads = 0, recordOpens = 0, imports = 0
     var allowsImport = false, created = false
+    var groupAvailable = true, groupAssignments = 0
     var values = ["123456", "654321", "654321"]
     func observe(run: AuthN8BrowserRun) -> AuthN8SignInPage { .waiting }
     func submitPrimary(_ credentials: AuthN8AssignedCredentials, run: AuthN8BrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
@@ -18,6 +19,9 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
     func openImportedRecord(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> Bool { recordOpens += 1; return allowed() }
     func readImportedCode(run: AuthN8BrowserRun, name: String, expectedTeam: String, allowed: () -> Bool) -> String? {
         allowed() && !values.isEmpty ? values.removeFirst() : nil
+    }
+    func assignRecordGroup(run: AuthN8BrowserRun, name: String, group: AuthN8RecordGroup, expectedTeam: String, allowed: () -> Bool) -> Bool {
+        groupAssignments += 1; return allowed() && groupAvailable
     }
 }
 private final class AutoFillSource: SourceEnrollmentDriving {
@@ -87,18 +91,22 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         try verifyExistingImport()
         try automaticFill(material)
         try automaticFill(material, locksAfterEntry: true)
+        try automaticFill(material, usesGroup: true, groupInitiallyAvailable: false)
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
     }
-    static func automaticFill(_ material: AuthenticatorMaterial, locksAfterEntry: Bool = false) throws {
+    static func automaticFill(_ material: AuthenticatorMaterial, locksAfterEntry: Bool = false,
+                              usesGroup: Bool = false, groupInitiallyAvailable: Bool = true) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let assignment = UUID()
-        let login = ProvisionedAuthN8Login(version: 1, run_id: assignment, tester_id: UUID(),
+        var login = ProvisionedAuthN8Login(version: 1, run_id: assignment, tester_id: UUID(),
             expires_at: Date().addingTimeInterval(600).timeIntervalSince1970, expected_team: "Fixture team", otp_available: false,
             authn8: AuthN8AssignedCredentials(email: "fixture@example.invalid", password: "public-password"))
+        if usesGroup { login.record_group = AuthN8RecordGroup(id: UUID(), name: "Private tester group") }
         let enrollment = StoredEnrollment(invitation: OnboardingInvitation(runID: assignment, token: String(repeating: "a", count: 43)), login: login)
         let source = AutoFillSource(material: material), destination = ImportedCodeDriver()
         destination.allowsImport = true
+        destination.groupAvailable = groupInitiallyAvailable
         let store = TransferReceiptStore(root: root)
         let api = RecordAPI()
         let controller = AuthenticatorTransferController(sourceRun: try SourceBrowserRun(service: .github, profileDirectory: "Default"),
@@ -109,12 +117,24 @@ private final class RecordAPI: AuthN8RecordCodeReading {
             }
         defer { controller.cancel() }
         controller.start()
+        if usesGroup && !groupInitiallyAvailable {
+            let unavailable = Date().addingTimeInterval(4)
+            while controller.state != .recordGroupUnavailable && Date() < unavailable { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            precondition(controller.state == .recordGroupUnavailable && api.calls == 0 && source.fills == 0)
+            precondition(destination.imports == 2 && destination.groupAssignments == 1)
+            destination.groupAvailable = true
+            controller.refreshCode()
+        }
         let deadline = Date().addingTimeInterval(4)
         while controller.state != .readyToConfirm && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         precondition(controller.state == .readyToConfirm && source.fills == 1 && source.filledCode == "654321")
         let pending = try store.load(assignment: assignment, service: .github, identity: "fixture")
         precondition(pending?.stage == "imported")
         precondition(pending?.materialDigest == TransferConfirmationBinding.digest(material))
+        if usesGroup {
+            precondition(pending?.recordGroupID == enrollment.recordGroup?.id)
+            precondition(destination.imports == 2 && destination.groupAssignments == (groupInitiallyAvailable ? 1 : 2))
+        }
         if locksAfterEntry {
             source.locked = true
             controller.refreshCode()

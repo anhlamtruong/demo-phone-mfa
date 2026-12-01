@@ -148,6 +148,58 @@ class AuthN8Browser:
         state = self.observe()
         return state.get("state") == "identity" and state.get("team") == team and state.get("matches") is True
 
+    @staticmethod
+    def selected_group_accounts(control):
+        # Read the visible chips around the Accounts input, not hidden form
+        # state or application storage. The input's search text is excluded
+        # from inner_text by the browser.
+        return {line.strip().removesuffix("×").strip()
+                for line in control.locator("xpath=..").inner_text().splitlines()
+                if line.strip().removesuffix("×").strip()}
+
+    def assign_record_group(self, name, group):
+        from uuid import UUID
+        if (not isinstance(group, dict) or set(group) != {"id", "name"}
+                or not isinstance(group["id"], str) or str(UUID(group["id"])) != group["id"]
+                or not isinstance(group["name"], str) or not 0 < len(group["name"]) <= 128
+                or group["name"] != group["name"].strip()
+                or any(ord(c) < 32 or ord(c) == 127 for c in group["name"])
+                or re.fullmatch(r"(?:GitHub|Facebook|Google) · MFA transfer [0-9a-f]{8}", name) is None):
+            raise ValueError("invalid_record_group")
+        if not self.expected_email or not self.check_identity(self.expected_team, self.expected_email):
+            raise ValueError("wrong_identity")
+        url = "https://authn8.com/group/edit/" + group["id"]
+
+        def open_group():
+            self.check()
+            self.page.goto(url, wait_until="domcontentloaded")
+            if (self.team() != self.expected_team or
+                    self.page.get_by_label("Name", exact=True).input_value() != group["name"]):
+                raise ValueError("wrong_record_group")
+            control = self.page.get_by_role("combobox", name="Accounts", exact=True).filter(visible=True)
+            if control.count() != 1:
+                raise ValueError("group_accounts_unavailable")
+            return control
+
+        control = open_group()
+        before = self.selected_group_accounts(control)
+        if name in before:
+            return True
+        self.check()
+        control.fill(name.rsplit(" ", 1)[-1])
+        option = self.page.get_by_role("option").filter(has_text=re.compile(r"^" + re.escape(name) + r"(?:\s|$)"), visible=True)
+        option.wait_for(state="visible")
+        if option.count() != 1:
+            raise ValueError("group_record_not_unique")
+        self.check(); option.click()
+        if self.selected_group_accounts(control) != before | {name}:
+            raise ValueError("group_selection_changed")
+        self.check()
+        self.page.get_by_role("button", name="Save Changes", exact=True).click()
+        self.page.wait_for_url("https://authn8.com/group/list")
+        control = open_group()
+        return self.selected_group_accounts(control) == before | {name}
+
     def call(self, request):
         op = request["op"]
         if op == "start": return self.start(request["url"])
@@ -184,6 +236,8 @@ class AuthN8Browser:
             raise ValueError("wrong_team")
         name = request.get("name", "")
         if not isinstance(name, str) or not 1 <= len(name) <= 128: raise ValueError("invalid_name")
+        if op == "assign_group":
+            return {"ok": self.assign_record_group(name, request.get("group"))}
         if op == "observe_import":
             path = urlsplit(self.page.url).path
             if path == "/account/manual-add": return {"state": "form"}

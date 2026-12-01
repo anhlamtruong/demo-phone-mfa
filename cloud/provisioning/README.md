@@ -56,7 +56,7 @@ assignment; only identity metadata leaves the authorizer.
 
 | Route | Authorized response |
 | --- | --- |
-| `/v1/authn8/login-configuration` | Run/tester IDs, expiry, intended team, assigned email/password, whether OTP retrieval is configured |
+| `/v1/authn8/login-configuration` | Run/tester IDs, expiry, intended team, assigned email/password, OTP availability, optional assigned record group |
 | `/v1/authn8/otp` | Run/tester IDs, expiry and current six-digit code |
 
 Clients cannot supply a different secret ARN, account ID, AuthN8 endpoint or team.
@@ -74,6 +74,11 @@ Each secret is a JSON record with:
 - optional paired `authn8.api_token`, `authn8.otp_account_id`;
 - optional `authn8.read_api_token`, used only by the staged record-observation
   route and never returned to a tester. It is separate from sign-in OTP access.
+- optional `authn8.record_group` with canonical `id` and exact `name`, paired with
+  the read token. Assign a group the tester can manage; the app adds imported
+  records through its visible AuthN8 session and preserves the other accounts.
+  Group identity is pinned with the tester assignment. Retry resumes the saved
+  import rather than creating another record.
 
 Actual values must be provisioned through the owner's authenticated AWS tools,
 not committed files, chat, issue comments or app binaries. Use a group-scoped

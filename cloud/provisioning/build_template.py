@@ -111,6 +111,8 @@ def build_template(source, generated):
             "Tags": [{"Key": "Project", "Value": "demo-phone-mfa"}]},
             "Short Python request handler; on-demand Lambda reuses the existing backend runtime without a server or browser.",
             ["Do not put credentials into code or environment variables.", "No function URL or anonymous direct access.", "Only sanitized errors leave this function."])
+    resources["BrokerFunction"]["Metadata"][CONTEXT]["must"].append(
+        "Return only validated assignment group metadata; keep its API token server-side.")
     resources["ProvisioningApi"] = resource("AWS::ApiGatewayV2::Api", {
         "Name": sub("${AWS::StackName}-api"), "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": False},
         "Narrow native-client HTTPS API; custom authorization and throttling without REST usage-plan features.",

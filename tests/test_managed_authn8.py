@@ -7,6 +7,65 @@ from backend.managed_authn8 import AuthN8Browser, main, source_url_allowed, trus
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def group_fixture(self):
+        browser = AuthN8Browser()
+        browser.expected_team, browser.expected_email = "Fixture Team", "member@example.invalid"
+        browser.check_identity = lambda *args: True
+        browser.team = lambda: "Fixture Team"
+        group = {"id": "00000000-0000-4000-8000-000000000003", "name": "Private tester"}
+        name = "GitHub · MFA transfer 12345678"
+        class Page:
+            stored = {"Existing account"}
+            selected = set()
+            saves = 0
+            options = 1
+            extra = False
+            group_name = group["name"]
+            def goto(self, url, **kw): self.selected = set(self.stored)
+            def get_by_label(self, *args, **kw): return self
+            def input_value(self): return self.group_name
+            def get_by_role(self, role, **kw):
+                if role == "combobox": return Control()
+                if role == "option": return Option()
+                if role == "button": return Save()
+                raise AssertionError(role)
+            def wait_for_url(self, url): pass
+        class Control:
+            def filter(self, **kw): return self
+            def count(self): return 1
+            def locator(self, selector): return self
+            def inner_text(self): return "\n×\n".join(sorted(page.selected))
+            def fill(self, query): self.query = query
+        class Option:
+            def filter(self, **kw): return self
+            def wait_for(self, **kw): pass
+            def count(self): return page.options
+            def click(self):
+                page.selected.add(name)
+                if page.extra: page.selected.add("Unexpected account")
+        class Save:
+            def click(self): page.saves += 1; page.stored = set(page.selected)
+        page = Page(); browser.page = page
+        return browser, page, name, group
+
+    def test_group_assignment_preserves_other_accounts_and_is_idempotent(self):
+        browser, page, name, group = self.group_fixture()
+        self.assertTrue(browser.assign_record_group(name, group))
+        self.assertEqual(page.stored, {"Existing account", name})
+        self.assertEqual(page.saves, 1)
+        self.assertTrue(browser.assign_record_group(name, group))
+        self.assertEqual(page.saves, 1)
+
+    def test_group_mismatch_or_changed_selection_is_never_saved(self):
+        for case in ("wrong_group", "multiple_records", "extra_selection"):
+            browser, page, name, group = self.group_fixture()
+            if case == "wrong_group": page.group_name = "Another group"
+            if case == "multiple_records": page.options = 2
+            if case == "extra_selection": page.extra = True
+            with self.assertRaises(ValueError): browser.assign_record_group(name, group)
+            self.assertEqual(page.saves, 0)
+            self.assertEqual(page.stored, {"Existing account"})
+
     def test_enrollment_fill_never_submits_the_new_factor(self):
         browser = AuthN8Browser()
         class Field:
