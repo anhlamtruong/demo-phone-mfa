@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from backend import onboarding
-from backend.phone_sources import PhoneSourceDiscovery, SOURCES, app_identity, library_header, search_evidence
+from backend.phone_sources import PhoneSourceDiscovery, SOURCES, app_identity, library_header, search_evidence, spotlight_app_icon
 from backend.phone_connection import observe_connection
 
 
@@ -26,6 +26,49 @@ def search(spec, *results):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def spotlight_results(self):
+        return [box("Duo Mobile — Open", 110), {**box("Duo Mobile", 257), "x": 75},
+                box("Settings", 292), box("Duo Mobile", 333)]
+
+    def test_spotlight_targets_app_icon_above_caption_not_settings_result(self):
+        target = spotlight_app_icon(self.spotlight_results(), WINDOW, SOURCES[0])
+        self.assertEqual(target, {"x": 75, "y": 215})
+
+    def test_spotlight_rejects_settings_only_and_ambiguous_app_tiles(self):
+        results = self.spotlight_results()
+        self.assertIsNone(spotlight_app_icon([results[0], *results[2:]], WINDOW, SOURCES[0]))
+        self.assertIsNone(spotlight_app_icon([*results, results[1]], WINDOW, SOURCES[0]))
+        self.assertIsNone(spotlight_app_icon(results[1:], WINDOW, SOURCES[0]))
+
+    def test_native_spotlight_requires_actual_duo_after_opening_icon(self):
+        views = iter([(self.spotlight_results(), WINDOW), ([box("Duo Mobile", 180), box("Camera", 400)], WINDOW)])
+        taps = []
+        scanner = PhoneSourceDiscovery({"activate": lambda: None, "native_spotlight": lambda: True,
+            "press": lambda *_: None, "type_text": lambda *a, **kw: None,
+            "tap": lambda *a: taps.append(a), "connection_state": lambda: "blocked"})
+        scanner.view = lambda: next(views)
+        scanner.settle = lambda: None
+        self.assertIsNone(scanner.open_spotlight_app(SOURCES[0]))
+        self.assertEqual(taps, [(75, 215)])
+
+    def test_native_spotlight_waits_for_duo_header_after_launch(self):
+        views = iter([(self.spotlight_results(), WINDOW), ([], WINDOW),
+                      ([box("Duo Mobile", 180), box("Accounts (25)", 230)], WINDOW)])
+        scanner = PhoneSourceDiscovery({"activate": lambda: None, "native_spotlight": lambda: True,
+            "press": lambda *_: None, "type_text": lambda *a, **kw: None,
+            "tap": lambda *a: None, "connection_state": lambda: "ready", "find_window": lambda: WINDOW})
+        scanner.view = lambda: next(views)
+        scanner.settle = lambda: None
+        self.assertIsNotNone(scanner.open_spotlight_app(SOURCES[0]))
+
+    def test_library_search_accepts_ocr_magnifier_prefix(self):
+        header = box("Q App Library", 180)
+        self.assertIs(library_header([header], WINDOW), header)
+        spec = SOURCES[0]
+        state, target = search_evidence([box("Q Duo Mobile", 180), box("Cancel", 180), box("Duo Mobile", 430)], WINDOW, spec)
+        self.assertEqual(state, "candidate")
+        self.assertEqual(target["y"], 430)
+
     def test_scrolled_duo_is_rewound_before_identity_is_accepted(self):
         scrolls = []
         candidate = [box("First - Third-Party", 250), box("Second - Third-Party", 400), box("Search", 840)]

@@ -5,7 +5,7 @@ import time
 
 
 def phone_trace(event, **counts):
-    allowed = {"activate", "open_app", "home", "tap", "scroll", "swipe", "screen", "find_window", "wait_stable", "type_text",
+    allowed = {"activate", "open_app", "native_spotlight", "press", "home", "tap", "scroll", "swipe", "screen", "find_window", "wait_stable", "type_text",
                "connection_state", "connection_detail", "inventory_frame", "source_code_ready", "source_app_ready", "source_scan_complete", "source_match", "bridge_start", "bridge_done", "bridge_failed"}
     if event not in allowed:
         return

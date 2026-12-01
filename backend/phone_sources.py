@@ -31,7 +31,7 @@ def in_band(box, window, low, high):
 
 def library_header(boxes, window):
     header = next((b for b in boxes if in_band(b, window, 0.10, 0.35)
-                   and normalized(b["text"]) in {"app library", "thư viện ứng dụng"}), None)
+                   and normalized(b["text"]) in {"app library", "q app library", "thư viện ứng dụng", "q thư viện ứng dụng"}), None)
     if header:
         return header
     # On the tested iPhone layout Vision misses the translucent search title,
@@ -51,7 +51,7 @@ def library_header(boxes, window):
 def search_evidence(boxes, window, spec):
     """Classify a search only after navigating to the verified App Library."""
     queries = [b for b in boxes if in_band(b, window, 0.10, 0.24) and
-               normalized(b["text"]) == normalized(spec["query"])]
+               normalized(b["text"]) in {normalized(spec["query"]), "q " + normalized(spec["query"])}]
     query = min(queries, key=lambda b: b["y"]) if queries else None
     cancel = query and any(in_band(b, window, 0.10, 0.30) and
                           abs(b["y"] - query["y"]) < window["h"] * 0.03 and
@@ -73,6 +73,57 @@ def search_evidence(boxes, window, spec):
     if empty and not results:
         return "not_installed", None
     return "uncertain", None
+
+
+def spotlight_app_icon(boxes, window, spec):
+    """Identify the app tile, excluding the identically named Settings result."""
+    aliases = {normalized(alias) for alias in spec["aliases"]}
+    actions = [b for b in boxes if in_band(b, window, 0.06, 0.22)
+               and any(re.fullmatch(re.escape(alias) + r"\s*[-–—]\s*open", normalized(b["text"]))
+                       for alias in aliases)]
+    settings = [b for b in boxes if in_band(b, window, 0.25, 0.45)
+                and normalized(b["text"]) == "settings"]
+    if len(actions) != 1 or len(settings) != 1:
+        return None
+    captions = [b for b in boxes if in_band(b, window, 0.20, 0.34)
+                and normalized(b["text"]) in aliases
+                and b["x"] < window["x"] + window["w"] * 0.40
+                and b["y"] < settings[0]["y"] - window["h"] * 0.015]
+    if len(captions) != 1:
+        return None
+    # Spotlight's app tile has its caption below the icon. The later
+    # Settings row has a caption beside its icon and must never be selected.
+    caption = captions[0]
+    return {"x": caption["x"], "y": caption["y"] - window["w"] * 0.105}
+
+
+def native_spotlight():
+    """Use Mirroring's observed native View > Spotlight command."""
+    try:
+        from AppKit import NSRunningApplication
+        import ApplicationServices as ax
+
+        def attr(node, key):
+            error, value = ax.AXUIElementCopyAttributeValue(node, key, None)
+            return value if not error else None
+
+        apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.apple.ScreenContinuity")
+        if len(apps) != 1:
+            return False
+        app = ax.AXUIElementCreateApplication(apps[0].processIdentifier())
+        bar = attr(app, "AXMenuBar")
+        menus = [node for node in attr(bar, "AXChildren") or [] if attr(node, "AXTitle") == "View"]
+        if len(menus) != 1 or ax.AXUIElementPerformAction(menus[0], "AXPress"):
+            return False
+        queue, matches = list(attr(menus[0], "AXChildren") or []), []
+        while queue:
+            node = queue.pop(0)
+            if attr(node, "AXRole") == "AXMenuItem" and attr(node, "AXTitle") == "Spotlight":
+                matches.append(node)
+            queue.extend(attr(node, "AXChildren") or [])
+        return len(matches) == 1 and ax.AXUIElementPerformAction(matches[0], "AXPress") == 0
+    except Exception:
+        return False
 
 
 def app_identity(boxes, window, source_id):
@@ -204,9 +255,45 @@ class PhoneSourceDiscovery:
                     if header is None:
                         return True
                 return False
-            self.call("swipe", "left", 0.8)
+            # Home-screen widgets can consume a centre-screen horizontal
+            # gesture. Use the lower icon area to move between home pages.
+            self.call("swipe", "left", 0.8,
+                      at=(window["x"] + window["w"] * 0.5, window["y"] + window["h"] * 0.82))
             self.settle()
         return False
+
+    def open_spotlight_app(self, spec):
+        if not callable(self.api.get("press")) or not callable(self.api.get("activate")):
+            return None
+        self.call("activate")
+        opened = self.api.get("native_spotlight", native_spotlight)()
+        self.api.get("phone_trace", lambda *a, **kw: None)("native_spotlight", failed=not opened)
+        if not opened:
+            return None
+        self.settle()
+        self.call("press", "cmd+a")
+        self.call("type_text", spec["query"], keystrokes=True)
+        self.settle()
+        boxes, window = self.view()
+        icon = spotlight_app_icon(boxes, window, spec)
+        if icon is None:
+            return None
+        self.call("tap", icon["x"], icon["y"])
+        self.settle()
+        boxes, window = self.view()
+        if spec["id"] == "duo":
+            # The launch animation can look stable before Duo renders its
+            # Accounts header. Give that screen a bounded chance to finish;
+            # leaving immediately would discard a successful launch.
+            for attempt in range(3):
+                verified = self.confirm_duo_view(boxes, window)
+                if verified:
+                    return verified
+                if attempt == 2 or not self.ready():
+                    return None
+                self.settle()
+                boxes, window = self.view()
+        return (boxes, window) if app_identity(boxes, window, spec["id"]) else None
 
     def one(self, spec):
         # Keep an already open, verified Duo account list in place. Its full
@@ -231,8 +318,16 @@ class PhoneSourceDiscovery:
         # Try the named installed app first. A successful launch call is not
         # evidence: the visible branded account screen must still match. Keep
         # App Library's explicit empty-state test for proving an app is absent.
-        # Spotlight can rank the iOS Settings page above the Duo application.
-        # App Library search is app-only, so use that for Duo's cold launch.
+        # Spotlight can rank Settings above the application. Only select its
+        # separately identified app icon, then require the actual Duo screen.
+        if spec["id"] == "duo" and self.ready():
+            try:
+                verified = self.open_spotlight_app(spec)
+                if verified:
+                    boxes, window = verified
+                    return ("locked", "tester_unlock_required") if locked_view(boxes, window) else ("detected", "app_identity_verified")
+            except Exception:
+                pass
         if spec["id"] != "duo" and callable(self.api.get("open_app")):
             try:
                 self.call("open_app", spec["name"])
