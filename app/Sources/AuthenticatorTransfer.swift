@@ -23,7 +23,7 @@ struct AuthenticatorMaterial: CustomStringConvertible, CustomDebugStringConverti
               (items.first(where: { $0.name == "algorithm" })?.value ?? "SHA1").uppercased() == "SHA1" else { throw CheckpointFailure.invalid }
         let label = url.path.removingPercentEncoding?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let issuer = items.first(where: { $0.name == "issuer" })?.value ?? label.split(separator: ":").first.map(String.init) ?? ""
-        let accepted: Set<String> = service == .github ? ["github"] : service == .facebook ? ["facebook", "meta"] : ["google"]
+        let accepted: Set<String> = service == .github ? ["github"] : service == .facebook ? ["facebook", "meta"] : service == .slack ? ["slack"] : ["google"]
         guard accepted.contains(issuer.lowercased()), !label.isEmpty else { throw CheckpointFailure.invalid }
         self.uri = uri; self.account = label.split(separator: ":", maxSplits: 1).last.map(String.init) ?? label
     }
@@ -210,6 +210,7 @@ struct TransferReceipt: Codable {
     var stage: String
     var materialDigest: String? = nil
     var recordGroupID: UUID? = nil
+    var workspaceHost: String? = nil
 }
 final class TransferReceiptStore {
     private let root: URL
@@ -359,7 +360,7 @@ final class AuthenticatorTransferController {
         do {
             guard allowed else { return }
             destination.resumeActions()
-            if var saved = try store.load(assignment: enrollment.invitation.runID, service: sourceRun.service, identity: credentials.identity) {
+            if var saved = try store.load(assignment: enrollment.invitation.runID, service: sourceRun.service, identity: credentials.receiptIdentity) {
                 receipt = saved
                 createdMaterialDigest = saved.materialDigest
                 if saved.stage == "verified" { update(.verified); return }
@@ -373,7 +374,7 @@ final class AuthenticatorTransferController {
                         expectedTeam: enrollment.expectedTeam, allowed: { self.allowed }) != nil else {
                         update(.needsReconciliation); return
                     }
-                    saved.stage = "imported"; try store.save(saved, identity: credentials.identity); receipt = saved
+                    saved.stage = "imported"; try store.save(saved, identity: credentials.receiptIdentity); receipt = saved
                 }
                 freshCode(); return
             }
@@ -384,6 +385,7 @@ final class AuthenticatorTransferController {
             var attempted = Set<String>()
             var deadline = Date().addingTimeInterval(180)
             var emailDeadline: Date?
+            var aiAttempts = 0
             while allowed && Date() < deadline && material == nil {
                 switch source.observeSetup(run: sourceRun) {
                 case .material(let value): material = value
@@ -418,7 +420,10 @@ final class AuthenticatorTransferController {
                     update(.capturing)
                 case .signIn(.needsAttention), .needsTester: update(.needsTester)
                 default:
-                    _ = source.nextSetupStep(run: sourceRun, allowed: { self.allowed })
+                    if !source.nextSetupStep(run: sourceRun, allowed: { self.allowed }), aiAttempts < 3 {
+                        aiAttempts += 1
+                        _ = source.recoverUnknown(run: sourceRun, allowed: { self.allowed })
+                    }
                     update(.capturing)
                 }
                 Thread.sleep(forTimeInterval: 1)
@@ -429,9 +434,10 @@ final class AuthenticatorTransferController {
             guard destination.openImport(run: destinationRun, expectedTeam: enrollment.expectedTeam, allowed: { self.allowed }) else { update(.failed); return }
             let operation = UUID()
             var pending = TransferReceipt(assignment: enrollment.invitation.runID, service: sourceRun.service,
-                identityDigest: TransferReceiptStore.digest(credentials.identity), operation: operation,
+                identityDigest: TransferReceiptStore.digest(credentials.receiptIdentity), operation: operation,
                 name: TransferReceiptStore.name(service: sourceRun.service, operation: operation), stage: "importPending")
             pending.materialDigest = createdMaterialDigest
+            pending.workspaceHost = credentials.workspaceHost
             let formDeadline = Date().addingTimeInterval(30)
             var ready = false
             while allowed && Date() < formDeadline {
@@ -439,7 +445,7 @@ final class AuthenticatorTransferController {
                 Thread.sleep(forTimeInterval: 0.5)
             }
             guard ready, allowed else { update(.failed); return }
-            try store.save(pending, identity: credentials.identity, new: true)
+            try store.save(pending, identity: credentials.receiptIdentity, new: true)
             receipt = pending
             guard destination.submitImport(run: destinationRun, name: pending.name, material: material,
                                            expectedTeam: enrollment.expectedTeam, allowed: { self.allowed }) else { update(.needsReconciliation); return }
@@ -450,7 +456,7 @@ final class AuthenticatorTransferController {
                 Thread.sleep(forTimeInterval: 0.75)
             }
             guard created, allowed else { update(.needsReconciliation); return }
-            pending.stage = "imported"; try store.save(pending, identity: credentials.identity); receipt = pending
+            pending.stage = "imported"; try store.save(pending, identity: credentials.receiptIdentity); receipt = pending
             freshCode()
         } catch { update(.failed) }
     }
@@ -466,7 +472,7 @@ final class AuthenticatorTransferController {
             }
             var updated = receipt
             updated.recordGroupID = group.id
-            do { try store.save(updated, identity: credentials.identity); self.receipt = updated }
+            do { try store.save(updated, identity: credentials.receiptIdentity); self.receipt = updated }
             catch { update(.failed); return }
         }
         if source.focus(run: sourceRun, allowed: { self.allowed }) {
@@ -522,7 +528,7 @@ final class AuthenticatorTransferController {
         guard allowed, !saveAttempted, var pending = receipt, pending.stage == "imported" else { return }
         saveAttempted = true
         pending.stage = "savePending"
-        do { try store.save(pending, identity: credentials.identity); receipt = pending }
+        do { try store.save(pending, identity: credentials.receiptIdentity); receipt = pending }
         catch { update(.failed); return }
         saveGeneration = UUID()
         let generation = saveGeneration
@@ -540,7 +546,7 @@ final class AuthenticatorTransferController {
                   var saved = self.receipt, saved.stage == "savePending" else { return }
             if case .accepted = self.source.observeSetup(run: self.sourceRun) {
                 saved.stage = "saved"
-                do { try self.store.save(saved, identity: self.credentials.identity); self.receipt = saved }
+                do { try self.store.save(saved, identity: self.credentials.receiptIdentity); self.receipt = saved }
                 catch { self.update(.failed); return }
                 self.update(.verifyingSavedMFA)
             } else if Date() >= deadline {
@@ -590,7 +596,7 @@ final class AuthenticatorTransferController {
               case .accepted = source.observeSetup(run: sourceRun) else { return false }
         receipt.stage = automaticallySave ? "saved" : "verified"
         do {
-            try store.save(receipt, identity: credentials.identity); self.receipt = receipt
+            try store.save(receipt, identity: credentials.receiptIdentity); self.receipt = receipt
             DispatchQueue.main.async { self.code = nil }
             update(automaticallySave ? .verifyingSavedMFA : .verified); return true
         } catch { update(.failed); return false }

@@ -6,6 +6,42 @@ private final class SourceLoginEntry: ObservableObject {
     @Published var password = ""
 }
 
+private struct RequestedSourceCredentials: View {
+    @ObservedObject var vm: DemoViewModel
+    @StateObject private var entry = SourceLoginEntry()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Continue " + (vm.activeSourceService?.name ?? "sign-in")).font(.title2.bold())
+            if vm.activeSourceService == .slack { Text(vm.slackWorkspaceHost).foregroundStyle(.secondary) }
+            if vm.missingCredentialKind != .password { TextField("Email or username", text: $entry.username) }
+            if vm.missingCredentialKind != .username { SecureField("Service password", text: $entry.password) }
+            Text("Only this missing sign-in step is requested. The password stays in this app session.").font(.caption)
+            HStack {
+                Button("Cancel") { entry.password = ""; vm.showSourceCredentials = false; vm.cancelSourceSignIn() }
+                Button("Continue") { vm.supplyRequestedCredentials(username: entry.username, password: entry.password); entry.password = "" }
+                    .disabled(vm.missingCredentialKind != .username && entry.password.isEmpty)
+            }
+        }.padding(24).frame(width: 400).onDisappear { entry.password = "" }
+    }
+}
+
+private struct SlackWorkspaceEntry: View {
+    @ObservedObject var vm: DemoViewModel
+    @StateObject private var entry = SourceLoginEntry()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Choose your Slack workspace").font(.title2.bold())
+            Text("No single existing workspace session could be selected.")
+            TextField("your-team.slack.com", text: $entry.username)
+            Text(vm.sourceLoginMessage).font(.caption)
+            HStack {
+                Button("Cancel") { vm.showSlackWorkspace = false }
+                Button("Continue") { vm.selectSlackWorkspace(entry.username) }.disabled(entry.username.isEmpty)
+            }
+        }.padding(24).frame(width: 420)
+    }
+}
+
 struct SourceSignInView: View {
     @ObservedObject var vm: DemoViewModel
     @StateObject private var entry = SourceLoginEntry()
@@ -68,7 +104,7 @@ struct SourceSignInView: View {
                             HStack {
                                 if !vm.hasVerifiedAuthenticator(item) {
                                     Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true, saveAutomatically: true) }
-                                        .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                                        .disabled(vm.transferBusy || (item != .slack && vm.sourceLogins[item] == nil) || vm.restoringSavedAssignment || vm.provisioningInProgress)
                                 }
                                 if vm.hasImportedAuthenticator(item) {
                                     Button(vm.hasVerifiedAuthenticator(item) ? "Test sign-in" : "Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
@@ -108,6 +144,9 @@ struct SourceSignInView: View {
                         if vm.sourceLoginState == .paused(.sharedMetaAccount) {
                             Button("Allow shared Meta Account transfer") { vm.approveSharedMetaAccount() }
                                 .buttonStyle(.borderedProminent)
+                        }
+                        if vm.sourceLoginState == .paused(.credentialsNeeded) {
+                            Button("Enter the requested sign-in detail") { vm.showSourceCredentials = true }
                         }
                         HStack {
                             Button("Pause") { vm.pauseSourceSignIn() }
@@ -158,5 +197,7 @@ struct SourceSignInView: View {
             Divider()
             Button("Setup Checklist") { vm.pauseSourceSignIn(); vm.screen = .setup }
         }.padding(28).onDisappear { entry.password = "" }
+        .sheet(isPresented: $vm.showSourceCredentials) { RequestedSourceCredentials(vm: vm) }
+        .sheet(isPresented: $vm.showSlackWorkspace) { SlackWorkspaceEntry(vm: vm) }
     }
 }

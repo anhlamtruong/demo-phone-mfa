@@ -128,6 +128,12 @@ class DemoViewModel: ObservableObject {
     @Published private(set) var activeSourceService: SourceService?
     @Published private(set) var sourceLoginState: SourceSignInState = .waiting
     @Published private(set) var sourceLoginStates: [SourceService: SourceSignInState] = [:]
+    @Published var showSourceCredentials = false
+    @Published var showSlackWorkspace = false
+    @Published private(set) var missingCredentialKind: SourceFormKind = .password
+    @Published private(set) var slackWorkspaceHost = UserDefaults.standard.string(forKey: "SlackWorkspaceHost") ?? ""
+    private var slackDiscoveryRunning = false
+    private var slackBrowserBundleID = "com.google.Chrome"
     private var sourceSignInController: SourceSignInController?
     private var sourceDriverForTransfer: SourceEnrollmentDriving?
     private var destinationDriverForTransfer: AuthN8ImportDriving?
@@ -386,7 +392,11 @@ class DemoViewModel: ObservableObject {
                     let stored = try result.get()
                     self.keychainAccessChecked = true
                     if let stored = stored {
-                        try stored.validate(now: self.clock())
+                        // The server may renew this same assigned invitation.
+                        // Recheck it once remotely; expiry never grants access
+                        // locally, and a revoked/expired server token still fails.
+                        try stored.invitation.validate()
+                        guard stored.expiresAt.isFinite else { throw ProvisioningClientError.invalidResponse }
                         self.beginProvisioning(invitation: stored.invitation, pinned: stored)
                     } else {
                         self.provisioningMessage = "Open your assigned onboarding link to receive this tester's AuthN8 sign-in."
@@ -821,8 +831,8 @@ class DemoViewModel: ObservableObject {
         guard checkTimer != nil, !provisioningInProgress, !restoringSavedAssignment, credentialsProvisioned else { return }
         let previouslyVerified = startup.service.map { hasVerifiedAuthenticator($0) } ?? false
         let action = startup.next(permissionsReady: setupAccessSnapshot.permissionsReady,
-            phoneReady: previouslyVerified || setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,
-            loginReady: startup.service.flatMap { sourceLogins[$0] } != nil, sourceActive: sourceSignInController != nil)
+            phoneReady: previouslyVerified || startup.service == .slack || setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,
+            loginReady: startup.service == .slack || startup.service.flatMap { sourceLogins[$0] } != nil, sourceActive: sourceSignInController != nil)
         switch action {
         case .openAuthN8: openDashboard()
         case .startService(let service):
@@ -860,19 +870,19 @@ class DemoViewModel: ObservableObject {
     func hasImportedAuthenticator(_ service: SourceService) -> Bool {
         guard let enrollment = enrollment, let credentials = sourceLogins[service],
               let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
-                  service: service, identity: credentials.identity) else { return false }
+                  service: service, identity: credentials.receiptIdentity) else { return false }
         return ["imported", "savePending", "saved", "verified"].contains(saved.stage)
     }
     func hasUnconfirmedAuthenticator(_ service: SourceService) -> Bool {
         guard let enrollment = enrollment, let credentials = sourceLogins[service],
               let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
-                  service: service, identity: credentials.identity) else { return false }
+                  service: service, identity: credentials.receiptIdentity) else { return false }
         return saved.stage == "imported"
     }
     func hasVerifiedAuthenticator(_ service: SourceService) -> Bool {
         guard let enrollment = enrollment, let credentials = sourceLogins[service],
               let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
-                  service: service, identity: credentials.identity) else { return false }
+                  service: service, identity: credentials.receiptIdentity) else { return false }
         return saved.stage == "verified"
     }
     var completedSourceService: SourceService? {
@@ -881,7 +891,28 @@ class DemoViewModel: ObservableObject {
         return service
     }
     var nextSourceService: SourceService? {
-        SourceService.allCases.first { sourceLogins[$0] != nil && !hasVerifiedAuthenticator($0) }
+        SourceService.allCases.first { ($0 == .slack || sourceLogins[$0] != nil) && !hasVerifiedAuthenticator($0) }
+    }
+    func selectSlackWorkspace(_ text: String) {
+        let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = URL(string: stripped.contains("://") ? stripped : "https://" + stripped)?.host ?? ""
+        guard (try? SourceBrowserRun(service: .slack, profileDirectory: selectedProfileID, workspaceHost: host)) != nil else {
+            sourceLoginMessage = "Enter a Slack workspace URL such as your-team.slack.com."; return
+        }
+        slackWorkspaceHost = host
+        UserDefaults.standard.set(host, forKey: "SlackWorkspaceHost")
+        showSlackWorkspace = false
+        beginSourceSignIn(.slack, transferAfterSignIn: true, saveAutomatically: true)
+    }
+    func supplyRequestedCredentials(username: String, password: String) {
+        guard let service = activeSourceService, let controller = sourceSignInController else { return }
+        let identity = sourceLogins[service]?.identity ?? username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = SourceCredentials(username: identity, password: password, identity: identity, workspaceHost: service == .slack ? slackWorkspaceHost : nil)
+        do {
+            try controller.supplyCredentials(value)
+            sourceLogins[service] = value; showSourceCredentials = false
+            FlowLog.shared.record(.sourceState, service: service, run: controller.run.id, reason: "credentialsProvided")
+        } catch { sourceLoginMessage = "Check the requested sign-in details and try again." }
     }
     func sourceProgressMessage(_ service: SourceService) -> String {
         if service == completedSourceService || (activeSourceService != service && hasVerifiedAuthenticator(service)) {
@@ -896,7 +927,7 @@ class DemoViewModel: ObservableObject {
         transferController?.cancel()
         do {
             guard let previous = try TransferReceiptStore().load(assignment: enrollment.invitation.runID,
-                service: service, identity: credentials.identity), previous.stage == "verified" else { return }
+                service: service, identity: credentials.receiptIdentity), previous.stage == "verified" else { return }
             beginSourceSignIn(service, managed: true, transferAfterSignIn: true, saveAutomatically: true,
                 authenticatorForSignIn: previous)
         } catch {
@@ -909,7 +940,7 @@ class DemoViewModel: ObservableObject {
         transferController?.cancel()
         do {
             try TransferReceiptStore().archiveUnconfirmed(assignment: enrollment.invitation.runID,
-                service: service, identity: credentials.identity)
+                service: service, identity: credentials.receiptIdentity)
             beginSourceSignIn(service, managed: true, transferAfterSignIn: true, saveAutomatically: true)
         } catch {
             sourceLoginMessage = "The existing transfer could not be safely restarted. Its record was retained."
@@ -920,7 +951,7 @@ class DemoViewModel: ObservableObject {
         guard testerIdentityVerified, managedDriver != nil, let enrollment = enrollment,
               let credentials = sourceLogins[service],
               let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
-                  service: service, identity: credentials.identity),
+                  service: service, identity: credentials.receiptIdentity),
               ["imported", "savePending", "saved", "verified"].contains(saved.stage) else {
             sourceLoginMessage = "Sign in to the assigned AuthN8 account and load this service's login before verifying its existing import."
             return
@@ -933,6 +964,21 @@ class DemoViewModel: ObservableObject {
                            verification: TransferReceipt? = nil,
                            authenticatorForSignIn: TransferReceipt? = nil,
                            recoveringFromFocusLoss: Bool = false) {
+        if service == .slack && slackWorkspaceHost.isEmpty {
+            guard !slackDiscoveryRunning else { return }
+            slackDiscoveryRunning = true
+            sourceLoginMessage = "Looking for an existing Slack workspace session…"
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let sessions = SourceSessionDiscovery.slackSessions()
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.slackDiscoveryRunning = false
+                    if sessions.count == 1 { self.slackBrowserBundleID = sessions[0].browserBundleID; self.selectSlackWorkspace(sessions[0].host) }
+                    else { self.showSlackWorkspace = true }
+                }
+            }
+            return
+        }
         startup.didStartService()
         if transferAfterSignIn { StartupPreferences.remember(service) }
         if recoveringFromFocusLoss {
@@ -942,11 +988,11 @@ class DemoViewModel: ObservableObject {
         // Reading the phone moves focus to Mirroring. A missing desktop/window
         // observation at that point is not a revoked permission and must not
         // prevent the already-started transfer's managed-browser recovery.
-        let accessReady = recoveringFromFocusLoss ? setupAccessSnapshot.permissionsReady : setupAccessReady
+        let accessReady = recoveringFromFocusLoss || service == .slack ? setupAccessSnapshot.permissionsReady : setupAccessReady
         if transferAfterSignIn && !accessReady { startAccessSetup(); return }
         if verification == nil, authenticatorForSignIn == nil, let enrollment = enrollment, let credentials = sourceLogins[service],
            let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
-               service: service, identity: credentials.identity), ["savePending", "saved", "verified"].contains(saved.stage) {
+               service: service, identity: credentials.receiptIdentity), ["savePending", "saved", "verified"].contains(saved.stage) {
             verifyImportedAuthenticator(service)
             return
         }
@@ -955,15 +1001,22 @@ class DemoViewModel: ObservableObject {
         sourceSignInAuthenticator = signInAuthenticator
         automaticallySaveCurrentTransfer = transferAfterSignIn && saveAutomatically && verification == nil
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
-        guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service] else {
+        guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile,
+              service == .slack || sourceLogins[service] != nil else {
             sourceLoginMessage = "Complete Accessibility and Chrome profile setup, then load this service's login."
             return
         }
         do {
+            let credentials = sourceLogins[service]
             sourceSignInController?.cancel()
-            let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory, mode: useManaged ? .incognito : .regularProfile)
+            let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory, mode: useManaged ? .incognito : .regularProfile,
+                                          workspaceHost: service == .slack ? slackWorkspaceHost : nil,
+                                          browserBundleID: service == .slack && !useManaged ? slackBrowserBundleID : "com.google.Chrome")
             let candidate: SourceSignInDriving? = useManaged ? managedDriver?.sourceDriver(run: run) : sourceBrowserEnvironment.driver()
             guard let driver = candidate else { throw ProvisioningClientError.unavailable }
+            if let client = provisioningClient as? AuthN8ProvisioningClient, let assignment = enrollment {
+                driver.setPlanner(AssignedScenePlanner(client: client, enrollment: assignment, service: service))
+            }
             if useManaged {
                 managedDriver?.resumeActions(); signInController?.finishForImport()
                 sourceLoginMessage = "Using an app-managed " + service.name + " session because the existing window could not be controlled."
@@ -993,6 +1046,11 @@ class DemoViewModel: ObservableObject {
                 guard let self = self, let controller = controller, self.sourceSignInController === controller else { return }
                 self.sourceLoginState = state
                 self.sourceLoginStates[service] = state
+                if state == .paused(.credentialsNeeded) {
+                    self.missingCredentialKind = controller.requestedForm ?? .password
+                    self.showSourceCredentials = true
+                    FlowLog.shared.record(.sourceState, service: service, run: controller.run.id, reason: "credentialsNeeded")
+                }
                 if state == .paused(.notVisible), !useManaged, transferAfterSignIn || verification != nil {
                     // No submit happened: native focus restoration failed
                     // after Mirroring took focus. Retry once in a fresh owned
@@ -1006,13 +1064,14 @@ class DemoViewModel: ObservableObject {
                     return
                 }
                 if state == .readyForMFA, var saved = verification {
+                    guard let identity = self.sourceLogins[service]?.receiptIdentity ?? credentials?.receiptIdentity else { return }
                     guard controller.submittedTOTP else {
                         self.sourceLoginMessage = "The account signed in without requesting the imported AuthN8 code. Its new authenticator has not been verified."
                         return
                     }
                     do {
                         saved.stage = "verified"
-                        try TransferReceiptStore().save(saved, identity: credentials.identity)
+                        try TransferReceiptStore().save(saved, identity: identity)
                         self.transferState = .verified
                         self.transferMessage = "A fresh private sign-in accepted the imported AuthN8 code and verified the assigned service account."
                         self.sourceLoginMessage = self.transferMessage
@@ -1023,10 +1082,11 @@ class DemoViewModel: ObservableObject {
                     return
                 }
                 if state == .readyForMFA && transferAfterSignIn {
+                    guard let identity = self.sourceLogins[service]?.receiptIdentity ?? credentials?.receiptIdentity else { return }
                     if let previous = authenticatorForSignIn, let enrollment = self.enrollment {
                         do {
                             let retained = try TransferReceiptStore().archiveVerifiedForRepeat(
-                                assignment: enrollment.invitation.runID, service: service, identity: credentials.identity,
+                                assignment: enrollment.invitation.runID, service: service, identity: identity,
                                 expectedOperation: previous.operation)
                             guard retained.operation == previous.operation else { throw CheckpointFailure.conflict }
                         } catch {
@@ -1036,6 +1096,11 @@ class DemoViewModel: ObservableObject {
                     }
                     DispatchQueue.main.async { self.prepareAuthenticatorTransfer() }
                 }
+            }
+            controller.onIdentity = { [weak self] identity in
+                guard let self = self else { return }
+                let prior = self.sourceLogins[service]
+                self.sourceLogins[service] = SourceCredentials(username: identity, password: prior?.password ?? "", identity: identity, workspaceHost: service == .slack ? self.slackWorkspaceHost : nil)
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
             sourceDriverForTransfer = driver as? SourceEnrollmentDriving

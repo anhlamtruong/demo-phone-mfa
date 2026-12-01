@@ -245,7 +245,7 @@ final class AuthN8ProvisioningClient: AuthN8Provisioning, AuthN8DestinationObser
               response.code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil else { throw ProvisioningClientError.invalidResponse }
         return try AuthN8OneTimeCode(value: response.code)
     }
-    @discardableResult private func request(path: String, invitation: OnboardingInvitation, fields: [String: Any] = [:],
+    @discardableResult func request(path: String, invitation: OnboardingInvitation, fields: [String: Any] = [:],
         completion: @escaping (Result<Data, ProvisioningClientError>) -> Void) -> ProvisioningRequest? {
         do { try invitation.validate() }
         catch { completion(.failure(.invalidInvitation)); return nil }
@@ -254,7 +254,7 @@ final class AuthN8ProvisioningClient: AuthN8Provisioning, AuthN8DestinationObser
         request.httpShouldHandleCookies = false
         var body = fields
         body["run_id"] = invitation.runID.uuidString.lowercased()
-        guard let encoded = try? JSONSerialization.data(withJSONObject: body), encoded.count <= 2048 else {
+        guard let encoded = try? JSONSerialization.data(withJSONObject: body), encoded.count <= (path == "plan" ? 8192 : 2048) else {
             completion(.failure(.invalidResponse)); return nil
         }
         request.httpBody = encoded

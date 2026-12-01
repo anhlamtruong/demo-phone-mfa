@@ -34,5 +34,10 @@ rule access_log_does_not_record_credentials {
 
 let roles = Resources.*[ Type == 'AWS::IAM::Role' ]
 rule runtime_roles_only_read_assigned_credentials when %roles !empty {
-    %roles.Properties.Policies.*.PolicyDocument.Statement.*.Action[*] IN ['kms:Decrypt', 'secretsmanager:GetSecretValue']
+    Resources.BrokerRole.Properties.Policies.*.PolicyDocument.Statement.*.Action[*] IN ['kms:Decrypt', 'secretsmanager:GetSecretValue']
+    Resources.AuthorizerRole.Properties.Policies.*.PolicyDocument.Statement.*.Action[*] IN ['kms:Decrypt', 'secretsmanager:GetSecretValue']
+}
+rule planner_is_model_only {
+    Resources.PlannerRole.Properties.Policies.*.PolicyDocument.Statement.*.Action[*] == 'bedrock:InvokeModel'
+    Resources.PlannerFunction.Properties.ReservedConcurrentExecutions == 2
 }

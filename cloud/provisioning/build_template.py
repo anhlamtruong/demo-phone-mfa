@@ -157,9 +157,49 @@ def build_template(source, generated):
         "Bound low-volume tester traffic and record operational status without sensitive data.",
         ["No headers, query values, cookies, IP addresses or bodies in access logs.", "Keep throttling enabled."])
     resources["DefaultStage"]["DependsOn"] = ["LoginRoute", "OTPRoute", "RecordObservationRoute", "RecordOTPRoute", "BrokerInvokePermission", "AuthorizerInvokePermission"]
+    ai_source = Path(__file__).with_name("ai_planner.py").read_text()
+    compile(ai_source, "ai_planner.py", "exec")
+    ai_generated = json.loads(Path(__file__).with_name("ai-policy.generated.json").read_text())
+    # Autopilot also suggests optional Converse guardrail/service-tool/bearer
+    # permissions. This handler uses only model inference; narrow that generated
+    # action to its fixed US inference profile and foundation model.
+    actions = {action for policy in ai_generated["Policies"] for statement in policy["Policy"]["Statement"] for action in statement["Action"]}
+    if "bedrock:InvokeModel" not in actions:
+        raise ValueError("missing_generated_model_action")
+    ai_policy = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["bedrock:InvokeModel"], "Resource": [
+        sub("arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.nova-lite-v1:0"),
+        sub("arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.nova-lite-v1:0")]}]}
+    resources["PlannerLogGroup"] = resource("AWS::Logs::LogGroup", {"RetentionInDays": 7},
+        "Planner operational metadata only.", ["Never log prompts, labels, credentials, codes or responses."], retain=True)
+    resources["PlannerRole"] = resource("AWS::IAM::Role", {
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]},
+        "ManagedPolicyArns": [sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole")],
+        "Policies": [{"PolicyName": "PlanWithOneModel", "PolicyDocument": ai_policy}]},
+        "Separate model-only execution identity, narrowed from IAM Policy Autopilot output.",
+        ["No credential store access.", "Only the fixed US model profile; no tools, bearer or guardrail permissions."])
+    resources["PlannerFunction"] = resource("AWS::Lambda::Function", {
+        "Runtime": "python3.13", "Architectures": ["arm64"], "Handler": "index.lambda_handler", "Role": attr("PlannerRole"),
+        "MemorySize": 256, "Timeout": 20, "ReservedConcurrentExecutions": 2,
+        "Code": {"ZipFile": ai_source}, "LoggingConfig": {"LogGroup": ref("PlannerLogGroup"), "LogFormat": "JSON"},
+        "Tags": [{"Key": "Project", "Value": "demo-phone-mfa"}]},
+        "Return one bounded navigation proposal from redacted observed controls.",
+        ["Require matching assigned-run authorizer context.", "No browser, credentials, OTP or raw page bodies.", "Client validates target and postcondition."])
+    resources["PlannerIntegration"] = resource("AWS::ApiGatewayV2::Integration", {
+        "ApiId": ref("ProvisioningApi"), "IntegrationType": "AWS_PROXY", "IntegrationMethod": "POST",
+        "IntegrationUri": attr("PlannerFunction"), "PayloadFormatVersion": "2.0", "TimeoutInMillis": 22000},
+        "Route planner traffic separately from credential reads.", ["Keep integration and handler private to assigned-client requests."])
+    resources["PlannerRoute"] = resource("AWS::ApiGatewayV2::Route", {
+        "ApiId": ref("ProvisioningApi"), "RouteKey": "POST /v1/authn8/plan", "AuthorizationType": "CUSTOM",
+        "AuthorizerId": ref("RunAuthorizer"), "Target": {"Fn::Join": ["/", ["integrations", ref("PlannerIntegration")]]}},
+        "Bounded AI help for unrecognized UI, under the same live tester assignment.", ["Never allow anonymous model invocation."])
+    resources["PlannerInvokePermission"] = resource("AWS::Lambda::Permission", {
+        "Action": "lambda:InvokeFunction", "FunctionName": ref("PlannerFunction"), "Principal": "apigateway.amazonaws.com",
+        "SourceAccount": ref("AWS::AccountId"), "SourceArn": sub("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ProvisioningApi}/*/POST/v1/authn8/plan")},
+        "Only the owned API planner route may invoke the model handler.", ["Require exact API/method/path and SourceAccount."])
+    resources["DefaultStage"]["DependsOn"].extend(["PlannerRoute", "PlannerInvokePermission"])
     return {
         "AWSTemplateFormatVersion": "2010-09-09",
-        "Description": "Assigned AuthN8 login, OTP and exact record observations for native testers; protected API reads only its own Secrets Manager namespace.",
+        "Description": "Assigned AuthN8 credentials and bounded UI planning for native testers; credentials stay isolated from model inference.",
         "Metadata": {"AWSToolsMetrics": {"AWSAgentToolkit": "aws-cloudformation@3"}, CONTEXT: {
             "arch": "Native private enrollment -> HTTP API custom authorizer -> read-only Python broker -> Secrets Manager/AuthN8 API",
             "must": ["No actual credentials in template, parameters, code or logs.", "Assignments and credentials are not public installer constants."],
@@ -188,6 +228,8 @@ def main():
     template = build_template(source, json.loads(args.policy.read_text()))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(template, indent=2) + "\n"
+    if len(rendered.encode()) > 51200:
+        rendered = json.dumps(template, separators=(",", ":")) + "\n"
     if len(rendered.encode()) > 51200:
         raise ValueError("template_exceeds_inline_limit")
     args.output.write_text(rendered)

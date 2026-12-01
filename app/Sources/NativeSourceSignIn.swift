@@ -10,7 +10,7 @@ struct SourceBrowserEnvironment {
     let driver: () -> SourceSignInDriving?
     static var live: SourceBrowserEnvironment {
         SourceBrowserEnvironment(open: { run in
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else { throw ChromeSetupError.chromeMissing }
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: run.browserBundleID) else { throw ChromeSetupError.chromeMissing }
             try run.open(chromeURL: url)
         }, driver: {
             guard let process = ChromeProcessLocator.application() else { return nil }
@@ -31,10 +31,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private var diagnostic = "page"
     private var diagnosticCounts: [String: Int] = [:]
     private var capturedSetup = false
+    private var didSave = false
     private var advancedSetup = Set<String>()
     private var choiceTarget: AXUIElement?
     private var choiceContext = UUID()
     private var sharedMetaAccountApproved = false
+    private var planner: ScenePlanning?
 
     private struct Page {
         let state: SourceSignInPage
@@ -100,7 +102,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         // AuthN8's owned Chrome and the tester's normal Chrome can be separate
         // processes. Window count/frontmost guesses can select the wrong one.
         var matches: [(pid_t, AXUIElement, AXUIElement)] = []
-        for candidate in NSWorkspace.shared.runningApplications where candidate.bundleIdentifier == "com.google.Chrome" && !candidate.isTerminated && candidate.activationPolicy == .regular {
+        for candidate in NSWorkspace.shared.runningApplications where candidate.bundleIdentifier == run.browserBundleID && !candidate.isTerminated && candidate.activationPolicy == .regular {
             let root = ChromeProcessLocator.accessibilityRoot(pid: candidate.processIdentifier)
             let windows = value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
             for window in windows {
@@ -136,7 +138,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard incognito == (run.mode == .incognito) else { diagnostic = "mode"; return Page(state: boundWindow == nil ? .waiting : .needsAttention(.contextChanged)) }
         let webAreas = native.filter { role($0) == "AXWebArea" }
         let omniboxes = native.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
-        guard webAreas.count == 1, omniboxes.count == 1, let pageURL = url(webAreas[0]), run.service.permits(pageURL) else { return Page(state: .waiting) }
+        guard webAreas.count == 1, omniboxes.count == 1, let pageURL = url(webAreas[0]), run.permits(pageURL) else { return Page(state: .waiting) }
         let address = text(omniboxes[0], kAXValueAttribute)
         guard let addressURL = URL(string: address.contains("://") ? address : "https://" + address), sameLocation(addressURL, pageURL, service: run.service) else {
             diagnostic = "address"
@@ -156,6 +158,28 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard content.filter({ role($0) == "AXWebArea" }).count == 1 else { return Page(state: .needsAttention(.unsupportedStep)) }
         let staticLabels = content.filter { [kAXStaticTextRole, "AXHeading"].contains(role($0)) }.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
         let lowercase = staticLabels.map(normalized)
+        if run.service == .slack {
+            if lowercase.contains(where: { $0.contains("single sign-on") && ($0.contains("required") || $0.contains("sign in with")) }) {
+                return Page(state: .needsAttention(.managedBySSO))
+            }
+            if pageURL.host == run.workspaceHost && pageURL.path == "/account/settings" {
+                let emailSections = content.filter { role($0) == "AXHeading" && labelled($0, ["email address"]) }
+                if emailSections.count == 1 {
+                    // Read the email only from the account-settings section;
+                    // unrelated administrator/contact emails are not identities.
+                    var parent = element(emailSections[0], kAXParentAttribute)
+                    for _ in 0..<3 {
+                        guard let scope = parent else { break }
+                        let words = descendants(scope, web: true).filter { role($0) == kAXStaticTextRole }.map { text($0, kAXValueAttribute) }
+                        let joined = words.joined(separator: " ")
+                        let regex = try! NSRegularExpression(pattern: #"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+"#, options: .caseInsensitive)
+                        let matches = Set(regex.matches(in: joined, range: NSRange(joined.startIndex..., in: joined)).compactMap { Range($0.range, in: joined).map { String(joined[$0]) } })
+                        if matches.count == 1 { return Page(state: .observedIdentity(matches.first!)) }
+                        parent = element(scope, kAXParentAttribute)
+                    }
+                }
+            }
+        }
         if run.service == .facebook, pageURL.host == "accountscenter.facebook.com",
            lowercase.contains(where: { $0.contains("we've sent a confirmation code") && $0.contains("@") }) {
             return Page(state: .emailVerification)
@@ -172,6 +196,8 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         case .facebook: loginPath = path == "/" || ["/login", "/checkpoint", "/two_step_verification", "/auth_platform"].contains { path.hasPrefix($0) }
         case .github: loginPath = path == "/login" || path == "/session" || path.hasPrefix("/sessions/two-factor") ||
             (path == "/settings/security" && content.contains { role($0) == "AXHeading" && labelled($0, ["confirm access"]) })
+        case .slack: loginPath = path.contains("signin") || path.contains("checkcookie") ||
+            (path.hasPrefix("/account/settings/2fa") && fields.contains(where: secure))
         case .google: loginPath = pageURL.host == "accounts.google.com" && (["/v3/signin", "/signin", "/servicelogin"].contains { path.hasPrefix($0) })
         }
         if loginPath {
@@ -197,7 +223,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             let usernames = fields.filter { !secure($0) && labelled($0, ["email address or phone number", "email or phone", "email address", "username or email address", "email"]) }
             let passwords = fields.filter { secure($0) && labelled($0, ["password", "enter your password"]) }
             let codes = fields.filter { !secure($0) && labelled($0, ["authentication code", "verification code", "enter the verification code", "enter code", "enter the code", "code", "login code"]) }
-            let submits = buttons.filter { labelled($0, ["sign in", "log in", "login", "next", "continue", "verify", "confirm"]) }
+            let submits = buttons.filter { labelled($0, ["sign in", "log in", "login", "next", "continue", "verify", "confirm", "confirm password", "sign in with email"]) }
             diagnosticCounts.merge(["usernames": usernames.count, "passwords": passwords.count, "codes": codes.count]) { _, value in value }
             if submits.count == 1 {
                 let kind: SourceFormKind?, chosen: [AXUIElement]
@@ -217,7 +243,10 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             diagnostic = "form"
             return Page(state: .waiting)
         }
-        if pageURL.host == run.service.mfaURL.host && path == run.service.mfaURL.path.lowercased() {
+        if run.service == .slack && pageURL.host == run.workspaceHost && path.hasPrefix("/account/settings/2fa") {
+            return Page(state: .mfaSettings)
+        }
+        if pageURL.host == run.mfaURL.host && path == run.mfaURL.path.lowercased() {
             guard content.contains(where: { role($0) == "AXHeading" }) else { return Page(state: .waiting) }
             if run.service == .facebook, !sharedMetaAccountApproved,
                lowercase.contains(where: { $0.contains("meta account") }) {
@@ -271,6 +300,26 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
               locate(run: run, expectedIdentity: "").state == .needsAttention(.sharedMetaAccount) else { return false }
         sharedMetaAccountApproved = true
         return true
+    }
+    func setPlanner(_ planner: ScenePlanning) { self.planner = planner }
+    func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool {
+        guard let planner = planner, allowed(), let content = setupContent(run: run) else { return false }
+        let nodes = content.filter { node in
+            [kAXButtonRole, "AXLink"].contains(role(node)) && enabled(node) &&
+                labels(node).contains(where: SceneControlPolicy.permits) &&
+                (role(node) != "AXLink" || url(node).map(run.permits) == true)
+        }.prefix(30)
+        let targets = Array(nodes)
+        let controls = targets.enumerated().map { index, node in SceneControl(id: "c\(index)", role: role(node) == "AXLink" ? "link" : "button", label: labels(node).first(where: SceneControlPolicy.permits)!) }
+        let screen = UUID()
+        FlowLog.shared.record(.aiPlan, service: run.service, run: run.id, reason: "start", counts: ["buttons": controls.count])
+        guard let id = planner.choose(screen: screen, controls: controls, allowed: allowed),
+              let index = controls.firstIndex(where: { $0.id == id }), allowed(),
+              let current = setupContent(run: run), current.contains(where: { same($0, targets[index]) }),
+              labels(targets[index]).contains(controls[index].label) else { return false }
+        let clicked = clickCenter(targets[index], allowed: allowed)
+        FlowLog.shared.record(.aiPlan, service: run.service, run: run.id, reason: clicked ? "success" : "failed")
+        return clicked
     }
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let window = boundWindow, let tab = boundTab,
@@ -336,7 +385,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     }
     func navigate(to destination: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id)
-        guard run.service.permits(destination), allowed(), boundFront(), let window = boundWindow else {
+        guard run.permits(destination), allowed(), boundFront(), let window = boundWindow else {
             FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id, reason: "notVisible")
             return false
         }
@@ -363,7 +412,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let native = descendants(window, web: false)
         let pages = native.filter { role($0) == "AXWebArea" }
         let addresses = native.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
-        guard pages.count == 1, addresses.count == 1, let page = url(pages[0]), run.service.permits(page) else { return nil }
+        guard pages.count == 1, addresses.count == 1, let page = url(pages[0]), run.permits(page) else { return nil }
         let address = text(addresses[0], kAXValueAttribute)
         guard let visible = URL(string: address.contains("://") ? address : "https://" + address),
               sameLocation(visible, page, service: run.service) else { return nil }
@@ -374,6 +423,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let labels: Set<String>
         switch run.service {
         case .github: labels = ["edit authenticator app"]
+        case .slack: labels = ["use an app", "set up two-factor authentication"]
         case .google: labels = ["authenticator", "authenticator app", "set up authenticator"]
         case .facebook: labels = ["authentication app", "authenticator app", "manage authentication"]
         }
@@ -384,6 +434,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let content = setupContent(run: run) else { return false }
         var safeLabels: Set<String> = ["set up authenticator", "set up authenticator app", "add authenticator app", "change authenticator app"]
+        if run.service == .slack { safeLabels.formUnion(["use an app", "set up two-factor authentication"]) }
         if run.service == .github && content.contains(where: { role($0) == "AXHeading" && labelled($0, ["confirm access"]) }) {
             safeLabels.insert("use your authenticator app")
         }
@@ -402,6 +453,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let lower = labels.joined(separator: " ").lowercased()
         if capturedSetup && (lower.contains("two-factor authentication updated") ||
             (lower.contains("successfully") && (lower.contains("authenticator") || lower.contains("two-factor")))) { return .accepted }
+        if capturedSetup && didSave && run.service == .slack && lower.contains("backup codes") { return .accepted }
         guard lower.contains("qr") || lower.contains("scan") else { return .waiting }
         guard let image = captureBoundWindow(), setupContent(run: run) != nil else { return .waiting }
         let request = VNDetectBarcodesRequest(); request.symbologies = [.qr]
@@ -418,24 +470,25 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         return matches.count == 1
     }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool {
-        guard capturedSetup, run.service == .github, let content = setupContent(run: run) else { return false }
-        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && !enabled($0) &&
-            labelled($0, ["verify the code from the app", "verification code", "authentication code", "code"]) &&
+        guard capturedSetup, [.github,.slack].contains(run.service), let content = setupContent(run: run) else { return false }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && (run.service == .slack || !enabled($0)) &&
+            labelled($0, ["verify the code from the app", "verification code", "authentication code", "code", "6-digit authentication code"]) &&
             text($0, kAXValueAttribute).filter { !$0.isWhitespace }.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil }
-        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, ["save"]) }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, run.service == .slack ? ["verify code"] : ["save"]) }
         return fields.count == 1 && buttons.count == 1
     }
     func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
-        guard allowed(), confirmationLockedForSave(run: run), let content = setupContent(run: run) else { return false }
-        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, ["save"]) }
+        guard allowed(), !didSave, confirmationLockedForSave(run: run), let content = setupContent(run: run) else { return false }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, run.service == .slack ? ["verify code"] : ["save"]) }
         guard buttons.count == 1 else { return false }
+        didSave = true
         return clickCenter(buttons[0], allowed: { allowed() && self.setupContent(run: run) != nil })
     }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard capturedSetup, allowed(), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil,
               let content = setupContent(run: run) else { return false }
         let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && enabled($0) &&
-            labelled($0, ["verify the code from the app", "verification code", "authentication code", "code"]) }
+            labelled($0, ["verify the code from the app", "verification code", "authentication code", "code", "6-digit authentication code"]) }
         guard fields.count == 1 else { return false }
         return type(code, into: fields[0], allowed: { allowed() && self.setupContent(run: run) != nil })
     }

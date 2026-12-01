@@ -148,6 +148,7 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
     private let context = UUID()
     private var opened = false
     private var openAttempted = false
+    private var planner: ScenePlanning?
     init(session: ManagedAuthN8Session, run: SourceBrowserRun) { self.session = session; self.run = run }
     private func call(_ op: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
         var fields = fields; fields["run"] = run.id.uuidString.lowercased()
@@ -161,6 +162,7 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
         case "session": return .sessionPresent
         case "mfa": return .mfaSettings
         case "identity": return .identity(matches: result["matches"] as? Bool == true)
+        case "observed_identity": return (result["identity"] as? String).map { .observedIdentity($0) } ?? .waiting
         case "attention": return .needsAttention((result["issue"] as? String).flatMap(SourceSignInIssue.init(rawValue:)) ?? .unsupportedStep)
         default: return .waiting
         }
@@ -169,7 +171,9 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
         guard run == self.run else { return .needsAttention(.contextChanged) }
         if !openAttempted {
             openAttempted = true
-            opened = call("open", ["service": run.service.rawValue, "url": run.startURL.absoluteString])?["ok"] as? Bool == true
+            var fields: [String: Any] = ["service": run.service.rawValue, "url": run.startURL.absoluteString]
+            if let workspace = run.workspaceHost { fields["workspace_host"] = workspace }
+            opened = call("open", fields)?["ok"] as? Bool == true
         }
         guard opened else { return .waiting }
         return page(call("observe", ["identity": expectedIdentity]))
@@ -177,6 +181,17 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("focus")?["ok"] as? Bool == true }
     func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         run == self.run && allowed() && call("approve_meta_scope")?["ok"] as? Bool == true
+    }
+    func setPlanner(_ planner: ScenePlanning) { self.planner = planner }
+    func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool {
+        guard run == self.run, allowed(), let planner = planner, let response = call("plan_controls"),
+              let raw = response["screen_id"] as? String, let screen = UUID(uuidString: raw),
+              let data = try? JSONSerialization.data(withJSONObject: response["controls"] ?? []),
+              let controls = try? JSONDecoder().decode([SceneControl].self, from: data),
+              let id = planner.choose(screen: screen, controls: controls, allowed: allowed), allowed() else { return false }
+        let result = call("apply_plan", ["screen_id":raw,"control_id":id])?["ok"] as? Bool == true
+        FlowLog.shared.record(.aiPlan, service: run.service, run: run.id, reason: result ? "success" : "failed")
+        return result
     }
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         run == self.run && context == self.context && allowed() && call("submit", ["kind": kind.rawValue, "values": values])?["ok"] as? Bool == true

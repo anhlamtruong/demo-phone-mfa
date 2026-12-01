@@ -68,7 +68,33 @@ struct SourceSignInTests {
         try mobileChoiceAndBackgroundFocus()
         try focusFailureDoesNotSubmit()
         try metaEmailAndSharedScope()
+        try slackSessionRequestsOnlyMissingPassword()
         print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
+    }
+    static func slackSessionRequestsOnlyMissingPassword() throws {
+        let driver = Driver()
+        let run = try SourceBrowserRun(service: .slack, profileDirectory: "Default", workspaceHost: "fixture.slack.com")
+        let controller = try SourceSignInController(run: run, credentials: nil,
+            expiresAt: Date().addingTimeInterval(600), driver: driver) { _, _, _ in preconditionFailure("No phone challenge") }
+        var observed = ""
+        controller.onIdentity = { observed = $0 }
+        driver.page = .observedIdentity("fixture@example.invalid"); controller.tick()
+        eventually { driver.destinations == [run.enrollmentURL] }; pump()
+        precondition(observed == "fixture@example.invalid" && driver.submissions.isEmpty)
+        driver.page = .form(.password, context: UUID()); controller.tick()
+        eventually { controller.state == .paused(.credentialsNeeded) }
+        precondition(driver.submissions.isEmpty)
+        try controller.supplyCredentials(SourceCredentials(username: observed, password: "public-fixture", identity: observed, workspaceHost: "fixture.slack.com"))
+        eventually { driver.submissions == [.password] }; pump()
+        driver.page = .mfaSettings; controller.tick()
+        eventually { controller.state == .readyForMFA }
+        precondition(!run.permits(URL(string: "https://other.slack.com/account/settings")!))
+        let one = SourceCredentials(username: observed, password: "x", identity: observed, workspaceHost: "one.slack.com")
+        let two = SourceCredentials(username: observed, password: "x", identity: observed, workspaceHost: "two.slack.com")
+        precondition(one.receiptIdentity != two.receiptIdentity)
+        precondition(!SceneControlPolicy.permits(label: "Disable two-factor authentication"))
+        precondition(!SceneControlPolicy.permits(label: "Verify Code"))
+        precondition(SceneControlPolicy.permits(label: "Use an app"))
     }
     static func metaEmailAndSharedScope() throws {
         let driver = Driver()

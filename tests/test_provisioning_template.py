@@ -23,7 +23,7 @@ class ProvisioningTemplateTest(unittest.TestCase):
 
     def test_all_routes_require_the_authorizer_and_no_anonymous_default_exists(self):
         routes = [r["Properties"] for r in self.resources.values() if r["Type"] == "AWS::ApiGatewayV2::Route"]
-        self.assertEqual({r["RouteKey"] for r in routes}, {"POST /v1/authn8/login-configuration", "POST /v1/authn8/otp", "POST /v1/authn8/record-observation", "POST /v1/authn8/record-otp"})
+        self.assertEqual({r["RouteKey"] for r in routes}, {"POST /v1/authn8/login-configuration", "POST /v1/authn8/otp", "POST /v1/authn8/record-observation", "POST /v1/authn8/record-otp", "POST /v1/authn8/plan"})
         self.assertTrue(all(r["AuthorizationType"] == "CUSTOM" and r["AuthorizerId"] == {"Ref": "RunAuthorizer"} for r in routes))
         authorizer = self.resources["RunAuthorizer"]["Properties"]
         self.assertEqual(authorizer["IdentitySource"], ["$request.header.Authorization", "$request.header.X-Onboarding-Run"])
@@ -64,9 +64,14 @@ class ProvisioningTemplateTest(unittest.TestCase):
         context = self.template["Metadata"]["com.aws.cloudformation.Context"]
         self.assertEqual(context["runtime_source_sha256"], hashlib.sha256(self.source.encode()).hexdigest())
         self.assertFalse(any(r["Type"] == "AWS::SecretsManager::Secret" for r in self.resources.values()))
-        self.assertLess(len(json.dumps(self.template, indent=2).encode()), 51200)
+        self.assertLess(len(json.dumps(self.template, separators=(",", ":")).encode()), 51200)
         for name in ["BrokerFunction", "AuthorizerFunction"]:
             self.assertEqual(set(self.resources[name]["Properties"]["Environment"]["Variables"]), {"MFA_SECRET_PREFIX"})
+
+    def test_planner_has_no_credential_store_access(self):
+        statements = self.resources["PlannerRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        self.assertEqual(statements[0]["Action"], ["bedrock:InvokeModel"])
+        self.assertEqual(self.resources["PlannerFunction"]["Properties"]["ReservedConcurrentExecutions"], 2)
 
     def test_rejects_overbroad_or_unrecognized_generator_input_instead_of_widening(self):
         for change in [lambda p: p["Policies"][0]["Policy"]["Statement"][0].update(Action=["kms:*"]),

@@ -31,7 +31,7 @@ enum SourceCredentialFile {
     }
     static func parse(_ data: Data) throws -> [SourceService: SourceCredentials] {
         guard data.count <= 65536, let text = String(data: data, encoding: .utf8) else { throw ProvisioningClientError.invalidResponse }
-        let prefixes: [SourceService: String] = [.facebook: "FB", .github: "GITHUB", .google: "GOOGLE"]
+        let prefixes: [SourceService: String] = [.facebook: "FB", .github: "GITHUB", .slack: "SLACK", .google: "GOOGLE"]
         let names = Set(prefixes.values.flatMap { prefix in ["USERNAME", "PASSWORD", "ACCOUNT_IDENTITY", "DUO_ACCOUNT"].map { prefix + "_" + $0 } })
         var fields: [String: String] = [:]
         for line in text.split(whereSeparator: \.isNewline) {

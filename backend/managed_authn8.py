@@ -56,7 +56,9 @@ SOURCE_HOSTS = {"github": {"github.com"}, "google": {"accounts.google.com", "mya
 
 def source_url_allowed(url, service):
     value = urlsplit(url)
-    return value.scheme == "https" and value.hostname in SOURCE_HOSTS.get(service, set()) and not value.username and not value.password and value.port in (None, 443)
+    allowed = value.hostname in SOURCE_HOSTS.get(service, set())
+    if service == "slack": allowed = value.hostname == "slack.com" or bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*\.slack\.com", value.hostname or ""))
+    return value.scheme == "https" and allowed and not value.username and not value.password and value.port in (None, 443)
 
 
 def trusted(url):
@@ -79,6 +81,8 @@ class AuthN8Browser:
         self.source_settle_until = 0
         self.source_save_attempted = False
         self.source_meta_scope_approved = False
+        self.source_workspace_host = None
+        self.source_plan = None
 
     def check(self):
         if self.cancelled.is_set(): raise ValueError("paused")
@@ -176,7 +180,7 @@ class AuthN8Browser:
                 or not isinstance(group["name"], str) or not 0 < len(group["name"]) <= 128
                 or group["name"] != group["name"].strip()
                 or any(ord(c) < 32 or ord(c) == 127 for c in group["name"])
-                or re.fullmatch(r"(?:GitHub|Facebook|Google) · MFA transfer [0-9a-f]{8}", name) is None):
+                or re.fullmatch(r"(?:GitHub|Slack|Facebook|Google) · MFA transfer [0-9a-f]{8}", name) is None):
             raise ValueError("invalid_record_group")
         if not self.expected_email or not self.check_identity(self.expected_team, self.expected_email):
             raise ValueError("wrong_identity")
@@ -301,6 +305,8 @@ class AuthN8Browser:
         if request.get("run") != self.source_run or not self.source_page: raise ValueError("wrong_source_run")
         if not source_url_allowed(self.source_page.url, self.source_service):
             raise ValueError("untrusted_source")
+        if self.source_service == "slack" and urlsplit(self.source_page.url).hostname not in {self.source_workspace_host, "slack.com", "app.slack.com"}:
+            raise ValueError("untrusted_source")
 
     def source_form(self):
         page = self.source_page
@@ -309,7 +315,8 @@ class AuthN8Browser:
         path = urlsplit(page.url).path.lower()
         login = (self.source_service == "github" and (path in ("/login", "/session") or path.startswith("/sessions/two-factor") or "confirm access" in body)) or \
             (self.source_service == "google" and urlsplit(page.url).hostname == "accounts.google.com") or \
-            (self.source_service == "facebook" and any(p in path for p in ("login", "checkpoint", "two_step", "auth_platform")))
+            (self.source_service == "facebook" and any(p in path for p in ("login", "checkpoint", "two_step", "auth_platform"))) or \
+            (self.source_service == "slack" and ("signin" in path or "checkcookie" in path or ("2fa" in path and "confirm your password" in body)))
         if not login or "scan the qr" in body or "set up your authenticator" in body: return None
         def one(selectors):
             for selector in selectors:
@@ -327,7 +334,7 @@ class AuthN8Browser:
         if anchor is not None:
             form = anchor.locator("xpath=ancestor::form[1]")
             if form.count() == 1: submit_scope = form
-        submit = submit_scope.get_by_role("button", name=re.compile(r"^(?:Sign in|Log in|Login|Next|Continue|Verify(?: code)?|Confirm)$", re.I)).filter(visible=True)
+        submit = submit_scope.get_by_role("button", name=re.compile(r"^(?:Sign in|Sign In With Email|Log in|Login|Next|Continue|Verify(?: code)?|Confirm(?: Password)?)$", re.I)).filter(visible=True)
         if submit.count() != 1: return None
         if user is not None and password is not None: return ("primary", [user, password], submit)
         if user is not None and password is None and code is None: return ("username", [user], submit)
@@ -357,9 +364,25 @@ class AuthN8Browser:
         if "incorrect code" in lower or "invalid authentication code" in lower: return {"state": "attention", "issue": "codeRejected"}
         if time.monotonic() < self.source_settle_until: return {"state": "waiting"}
         if "verify your device" in lower or "device verification" in lower: return {"state": "attention", "issue": "unsupportedStep"}
+        if self.source_service == "slack":
+            password_path = page.get_by_role("link", name=re.compile(r"sign in with (?:a |your )?password|use (?:a |your )?password", re.I)).filter(visible=True)
+            if password_path.count() == 1 and "password-method" not in self.source_advanced:
+                self.source_advanced.add("password-method"); password_path.click(); self.source_settle_until=time.monotonic()+1
+                return {"state":"waiting"}
         form = self.source_form()
         if form: return {"state": "form", "kind": form[0]}
         url = urlsplit(page.url)
+        if self.source_service == "slack":
+            if "single sign-on" in lower and ("required" in lower or "sign in with" in lower):
+                return {"state":"attention", "issue":"managedBySSO"}
+            if url.hostname == self.source_workspace_host and url.path == "/account/settings":
+                section = page.locator("#change_email")
+                if section.count() == 1:
+                    emails = set(re.findall(r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+", section.inner_text(), re.I))
+                    if len(emails) == 1: return {"state":"observed_identity", "identity":emails.pop()}
+            if url.hostname == self.source_workspace_host and url.path.startswith("/account/settings/2fa"):
+                return {"state":"mfa"}
+            return {"state":"waiting"} if "signin" in url.path or "checkcookie" in url.path else {"state":"session"}
         if self.source_service == "github" and (url.path.startswith("/sessions/two-factor") or "confirm access" in lower):
             choice_label = re.compile(r"(?:authenticator|authentication) (?:app|code)", re.I)
             choices = page.get_by_role("button", name=choice_label).or_(
@@ -404,14 +427,14 @@ class AuthN8Browser:
         # A disabled field alone can mean loading or an error. Require the
         # same captured setup, a complete code, and an enabled final Save.
         # This is only readiness for the tester's Save, never success proof.
-        if not self.source_setup_seen or self.source_service != "github" or self.source_form() is not None:
+        if not self.source_setup_seen or self.source_service not in {"github","slack"} or self.source_form() is not None:
             return False
         field = self.confirmation_field()
         if field is None or not re.fullmatch(r"\d{6}", field.input_value().replace(" ", "")):
             return False
-        if not field.is_disabled() and field.get_attribute("readonly") is None:
+        if self.source_service == "github" and not field.is_disabled() and field.get_attribute("readonly") is None:
             return False
-        save = self.source_page.get_by_role("button", name="Save", exact=True).filter(visible=True)
+        save = self.source_page.get_by_role("button", name="Verify Code" if self.source_service == "slack" else "Save", exact=True).filter(visible=True)
         return save.count() == 1 and save.is_enabled()
 
     def source_call(self, request):
@@ -420,7 +443,7 @@ class AuthN8Browser:
             self.check()
             from uuid import UUID
             run = str(UUID(request["run"]))
-            if request["service"] not in {"github", "google", "facebook"}: raise ValueError("invalid_service")
+            if request["service"] not in {"github", "google", "facebook", "slack"}: raise ValueError("invalid_service")
             if not source_url_allowed(request["url"], request["service"]): raise ValueError("untrusted_destination")
             if self.source_context: self.source_context.close()
             self.source_run, self.source_service = run, request["service"]
@@ -428,6 +451,9 @@ class AuthN8Browser:
             self.source_submission_issue = None; self.source_settle_until = 0
             self.source_save_attempted = False
             self.source_meta_scope_approved = False
+            self.source_workspace_host = request.get("workspace_host")
+            if self.source_service == "slack" and not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.slack\.com", self.source_workspace_host or ""):
+                raise ValueError("invalid_workspace")
             self.source_context = self.browser.new_context(no_viewport=True, accept_downloads=False)
             self.source_page = self.source_context.new_page()
             self.source_page.set_default_timeout(7000)
@@ -442,6 +468,36 @@ class AuthN8Browser:
         if op == "source_open": return {"ok": True}
         if op == "source_focus": page.bring_to_front(); return {"ok": True}
         if op == "source_observe": return self.source_observe(request["identity"])
+        if op == "source_plan_controls":
+            from uuid import uuid4
+            forbidden = re.compile(r"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|verify code|password|passkey", re.I)
+            controls, nodes = [], {}
+            for role in ("button", "link"):
+                for node in page.get_by_role(role).filter(visible=True).all():
+                    label = node.inner_text().strip()
+                    if (not label or len(label) > 100 or "@" in label or re.search(r"\d{4,}", label) or forbidden.search(label)
+                            or not node.is_enabled()): continue
+                    if role == "link":
+                        from urllib.parse import urljoin
+                        if not source_url_allowed(urljoin(page.url, node.get_attribute("href") or ""), self.source_service): continue
+                    ident = "c" + str(len(controls))
+                    controls.append({"id":ident,"role":role,"label":label}); nodes[ident] = node
+                    if len(controls) == 30: break
+                if len(controls) == 30: break
+            screen = str(uuid4())
+            self.source_plan = {"id":screen,"url":page.url,"created":time.monotonic(),"nodes":nodes,"controls":controls}
+            return {"screen_id":screen,"controls":controls}
+        if op == "source_apply_plan":
+            plan = self.source_plan
+            if not plan or request.get("screen_id") != plan["id"] or page.url != plan["url"] or time.monotonic()-plan["created"] > 20:
+                return {"ok":False}
+            ident = request.get("control_id")
+            node = plan["nodes"].get(ident)
+            expected = next((c["label"] for c in plan["controls"] if c["id"] == ident), None)
+            self.source_plan = None
+            if node is None or node.count()!=1 or not node.is_visible() or not node.is_enabled() or node.inner_text().strip()!=expected:
+                return {"ok":False}
+            self.source_ensure(request); node.click(); return {"ok":True}
         if op == "source_approve_meta_scope":
             if not self.source_shared_meta_account(): return {"ok": False}
             self.source_meta_scope_approved = True
@@ -485,6 +541,7 @@ class AuthN8Browser:
             if self.source_service == "facebook" and op == "source_authenticator":
                 if self.source_shared_meta_account() and not self.source_meta_scope_approved: return {"ok": False}
                 labels = r"^(?:Authentication app|Authenticator app|Manage authentication)$"
+            if self.source_service == "slack": labels = r"^(?:Use an app|Set Up Two-Factor Authentication)$"
             buttons = page.get_by_role("button", name=re.compile(labels, re.I)).or_(page.get_by_role("link", name=re.compile(labels, re.I))).filter(visible=True)
             if buttons.count() != 1: return {"ok": False}
             name = buttons.inner_text().strip()
@@ -505,7 +562,7 @@ class AuthN8Browser:
             # savePending first and verifies through a separate private login.
             self.source_save_attempted = True
             self.source_ensure(request)
-            page.get_by_role("button", name="Save", exact=True).filter(visible=True).click()
+            page.get_by_role("button", name="Verify Code" if self.source_service == "slack" else "Save", exact=True).filter(visible=True).click()
             return {"ok": True}
         if op == "source_fill_confirmation":
             code = request.get("code", "")
@@ -521,6 +578,8 @@ class AuthN8Browser:
             body = page.locator("body").inner_text().lower()
             if self.source_email_verification(body): return {"state": "email_verification"}
             if self.source_setup_seen and ("two-factor authentication updated" in body or ("successfully" in body and ("authenticator" in body or "two-factor" in body))): return {"state": "accepted"}
+            if self.source_save_attempted and self.source_service == "slack" and ("backup codes" in body or "two-factor authentication is active" in body):
+                return {"state":"accepted"}
             if (self.source_save_attempted and self.source_service == "github"
                     and urlsplit(page.url).path.rstrip("/") == "/settings/security"
                     and "authenticator app" in body and "configured" in body
