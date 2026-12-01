@@ -19,6 +19,7 @@ private final class Driver: SourceSignInDriving {
     var choices: [UUID] = []
     var choiceResult: SourceSignInPage?
     var focusAllowed = true
+    var metaApprovals = 0
     func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { page }
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         guard allowed() && page == .form(kind, context: context) else { return false }
@@ -41,6 +42,10 @@ private final class Driver: SourceSignInDriving {
         if let next = choiceResult { page = next }
         return true
     }
+    func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), page == .needsAttention(.sharedMetaAccount) else { return false }
+        metaApprovals += 1; page = .mfaSettings; return true
+    }
 }
 private final class Profiles: ChromeProfileReading {
     func load() throws -> [ChromeProfile] {
@@ -62,7 +67,30 @@ struct SourceSignInTests {
         try expiryAndWrongIdentity()
         try mobileChoiceAndBackgroundFocus()
         try focusFailureDoesNotSubmit()
+        try metaEmailAndSharedScope()
         print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
+    }
+    static func metaEmailAndSharedScope() throws {
+        let driver = Driver()
+        let controller = try SourceSignInController(run: SourceBrowserRun(service: .facebook, profileDirectory: "Default"),
+            credentials: SourceCredentials(username: "fixture@example.invalid", password: "public-password", identity: "fixture@example.invalid"),
+            expiresAt: Date().addingTimeInterval(600), driver: driver) { _, _, _ in
+                preconditionFailure("Email confirmation must not read a Duo code")
+            }
+        driver.page = .emailVerification; controller.tick()
+        eventually { controller.state == .waitingForEmail }
+        controller.tick(); pump()
+        precondition(driver.submissions.isEmpty && driver.metaApprovals == 0)
+        driver.page = .sessionPresent; controller.tick()
+        eventually { driver.destinations.count == 1 }; pump()
+        driver.page = .identity(matches: true); controller.tick()
+        eventually { driver.destinations.count == 2 }; pump()
+        driver.page = .needsAttention(.sharedMetaAccount); controller.tick()
+        eventually { controller.state == .paused(.sharedMetaAccount) }
+        precondition(driver.metaApprovals == 0)
+        controller.approveSharedMetaAccount()
+        eventually { driver.metaApprovals == 1 }; pump()
+        controller.tick(); eventually { controller.state == .readyForMFA }
     }
     static func focusFailureDoesNotSubmit() throws {
         let driver = Driver()

@@ -157,6 +157,7 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
         guard let result = result, let state = result["state"] as? String else { return .waiting }
         switch state {
         case "form": return (result["kind"] as? String).flatMap(SourceFormKind.init(rawValue:)).map { .form($0, context: context) } ?? .waiting
+        case "email_verification": return .emailVerification
         case "session": return .sessionPresent
         case "mfa": return .mfaSettings
         case "identity": return .identity(matches: result["matches"] as? Bool == true)
@@ -174,6 +175,9 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
         return page(call("observe", ["identity": expectedIdentity]))
     }
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("focus")?["ok"] as? Bool == true }
+    func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        run == self.run && allowed() && call("approve_meta_scope")?["ok"] as? Bool == true
+    }
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         run == self.run && context == self.context && allowed() && call("submit", ["kind": kind.rawValue, "values": values])?["ok"] as? Bool == true
     }
@@ -187,6 +191,7 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
         if result["state"] as? String == "material", let uri = result["uri"] as? String,
            let material = try? AuthenticatorMaterial(uri: uri, service: run.service) { return .material(material) }
         if case .form = page(result) { return .signIn(page(result)) }
+        if page(result) == .emailVerification { return .signIn(.emailVerification) }
         return .waiting
     }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { run == self.run && call("contains", ["code": code])?["matches"] as? Bool == true }

@@ -78,6 +78,7 @@ class AuthN8Browser:
         self.source_submission_issue = None
         self.source_settle_until = 0
         self.source_save_attempted = False
+        self.source_meta_scope_approved = False
 
     def check(self):
         if self.cancelled.is_set(): raise ValueError("paused")
@@ -304,6 +305,7 @@ class AuthN8Browser:
     def source_form(self):
         page = self.source_page
         body = page.locator("body").inner_text().lower()
+        if self.source_email_verification(body): return None
         path = urlsplit(page.url).path.lower()
         login = (self.source_service == "github" and (path in ("/login", "/session") or path.startswith("/sessions/two-factor") or "confirm access" in body)) or \
             (self.source_service == "google" and urlsplit(page.url).hostname == "accounts.google.com") or \
@@ -333,10 +335,22 @@ class AuthN8Browser:
         if code is not None and user is None and password is None: return ("totp", [code], submit)
         return None
 
+    def source_email_verification(self, body=None):
+        if self.source_service != "facebook" or urlsplit(self.source_page.url).hostname != "accountscenter.facebook.com":
+            return False
+        body = body if body is not None else self.source_page.locator("body").inner_text().lower()
+        return "we've sent a confirmation code" in body and "@" in body
+
+    def source_shared_meta_account(self):
+        return (self.source_service == "facebook" and
+                urlsplit(self.source_page.url).hostname == "accountscenter.facebook.com" and
+                re.search(r"\bMeta Account\b", self.source_page.locator("body").inner_text(), re.I) is not None)
+
     def source_observe(self, identity):
         page = self.source_page
         body = page.locator("body").inner_text()
         lower = body.lower()
+        if self.source_email_verification(lower): return {"state": "email_verification"}
         if self.source_submission_issue: return {"state": "attention", "issue": self.source_submission_issue}
         if "verify you are human" in lower or "captcha" in lower: return {"state": "attention", "issue": "humanCheck"}
         if any(x in lower for x in ("incorrect password", "wrong password", "incorrect username", "invalid username or password")): return {"state": "attention", "issue": "credentialsRejected"}
@@ -366,7 +380,10 @@ class AuthN8Browser:
             if url.path.startswith("/sessions/two-factor"): return {"state": "waiting"}
         identity_paths = {"github": "/settings/emails" if "@" in identity else "/settings/profile", "google": "/", "facebook": "/personal_info/contact_points"}
         security_paths = {"github": "/settings/security", "google": "/signinoptions/two-step-verification", "facebook": "/password_and_security/two_factor"}
-        if url.path.rstrip("/") == security_paths[self.source_service].rstrip("/"): return {"state": "mfa"}
+        if url.path.rstrip("/") == security_paths[self.source_service].rstrip("/"):
+            if self.source_shared_meta_account() and not self.source_meta_scope_approved:
+                return {"state": "attention", "issue": "sharedMetaAccount"}
+            return {"state": "mfa"}
         if url.path.rstrip("/") == identity_paths[self.source_service].rstrip("/"):
             if "@" in identity:
                 emails = set(re.findall(r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+", body, re.I))
@@ -410,6 +427,7 @@ class AuthN8Browser:
             self.source_setup_seen = False; self.source_advanced = set()
             self.source_submission_issue = None; self.source_settle_until = 0
             self.source_save_attempted = False
+            self.source_meta_scope_approved = False
             self.source_context = self.browser.new_context(no_viewport=True, accept_downloads=False)
             self.source_page = self.source_context.new_page()
             self.source_page.set_default_timeout(7000)
@@ -424,6 +442,10 @@ class AuthN8Browser:
         if op == "source_open": return {"ok": True}
         if op == "source_focus": page.bring_to_front(); return {"ok": True}
         if op == "source_observe": return self.source_observe(request["identity"])
+        if op == "source_approve_meta_scope":
+            if not self.source_shared_meta_account(): return {"ok": False}
+            self.source_meta_scope_approved = True
+            return {"ok": True}
         if op == "source_navigate":
             if not source_url_allowed(request["url"], self.source_service): raise ValueError("untrusted_destination")
             page.goto(request["url"], wait_until="domcontentloaded")
@@ -460,6 +482,9 @@ class AuthN8Browser:
             return {"ok": True}
         if op in ("source_authenticator", "source_next"):
             labels = r"^(?:Edit Authenticator app|Authenticator|Authenticator app|Authentication app)$" if op == "source_authenticator" else r"^(?:Set up authenticator|Set up authenticator app|Add authenticator app|Change authenticator app|Use your authenticator app)$"
+            if self.source_service == "facebook" and op == "source_authenticator":
+                if self.source_shared_meta_account() and not self.source_meta_scope_approved: return {"ok": False}
+                labels = r"^(?:Authentication app|Authenticator app|Manage authentication)$"
             buttons = page.get_by_role("button", name=re.compile(labels, re.I)).or_(page.get_by_role("link", name=re.compile(labels, re.I))).filter(visible=True)
             if buttons.count() != 1: return {"ok": False}
             name = buttons.inner_text().strip()
@@ -494,6 +519,7 @@ class AuthN8Browser:
             return {"ok": field.input_value().replace(" ", "") == code}
         if op == "source_setup":
             body = page.locator("body").inner_text().lower()
+            if self.source_email_verification(body): return {"state": "email_verification"}
             if self.source_setup_seen and ("two-factor authentication updated" in body or ("successfully" in body and ("authenticator" in body or "two-factor" in body))): return {"state": "accepted"}
             if (self.source_save_attempted and self.source_service == "github"
                     and urlsplit(page.url).path.rstrip("/") == "/settings/security"

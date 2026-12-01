@@ -142,7 +142,7 @@ class DemoViewModel: ObservableObject {
     private var sourceSignInAuthenticator: TransferReceipt?
     @Published var transferState: TransferState = .idle
     @Published var transferMessage = ""
-    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .assigningRecordGroup, .waitingForCode, .fillingConfirmation, .savingConfirmation, .verifyingSavedMFA, .needsTester].contains(transferState) }
+    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .assigningRecordGroup, .waitingForCode, .fillingConfirmation, .savingConfirmation, .verifyingSavedMFA, .needsTester, .waitingForEmail].contains(transferState) }
     private let sourceBrowserEnvironment: SourceBrowserEnvironment
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
@@ -1050,6 +1050,7 @@ class DemoViewModel: ObservableObject {
 
     func pauseSourceSignIn() { startup.stop(); sourceSignInController?.pause() }
     func resumeSourceSignIn() { sourceSignInController?.resume() }
+    func approveSharedMetaAccount() { sourceSignInController?.approveSharedMetaAccount() }
     func cancelSourceSignIn() { startup.stop(); sourceSignInController?.cancel() }
 
     func prepareAuthenticatorTransfer() {

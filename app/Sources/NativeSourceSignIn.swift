@@ -20,8 +20,8 @@ struct SourceBrowserEnvironment {
 }
 
 final class NativeSourceSignInDriver: SourceEnrollmentDriving {
-    private let pid: pid_t
-    private let application: AXUIElement
+    private var pid: pid_t
+    private var application: AXUIElement
     private var boundWindow: AXUIElement?
     private var boundTab: AXUIElement?
     private var formContext = UUID()
@@ -34,6 +34,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private var advancedSetup = Set<String>()
     private var choiceTarget: AXUIElement?
     private var choiceContext = UUID()
+    private var sharedMetaAccountApproved = false
 
     private struct Page {
         let state: SourceSignInPage
@@ -96,23 +97,33 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private func initialWindow(run: SourceBrowserRun) -> AXUIElement? {
         // A new Chrome window can open behind the app. Bind only the unique
         // selected tab carrying this run's marker, never another signed-in tab.
-        let windows = value(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        let matches = windows.filter { window in
-            guard nativeSelection(window) != nil else { return false }
-            let nodes = descendants(window, web: false)
-            let addresses = nodes.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
-            guard addresses.count == 1 else { return false }
-            let address = text(addresses[0], kAXValueAttribute)
-            guard let destination = URL(string: address.contains("://") ? address : "https://" + address) else { return false }
-            return run.service.permits(destination) && destination.fragment == run.marker
+        // AuthN8's owned Chrome and the tester's normal Chrome can be separate
+        // processes. Window count/frontmost guesses can select the wrong one.
+        var matches: [(pid_t, AXUIElement, AXUIElement)] = []
+        for candidate in NSWorkspace.shared.runningApplications where candidate.bundleIdentifier == "com.google.Chrome" && !candidate.isTerminated && candidate.activationPolicy == .regular {
+            let root = ChromeProcessLocator.accessibilityRoot(pid: candidate.processIdentifier)
+            let windows = value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+            for window in windows {
+                guard nativeSelection(window) != nil else { continue }
+                let nodes = descendants(window, web: false)
+                let addresses = nodes.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
+                guard addresses.count == 1 else { continue }
+                let address = text(addresses[0], kAXValueAttribute)
+                guard let destination = URL(string: address.contains("://") ? address : "https://" + address),
+                      run.service.permits(destination), destination.fragment == run.marker else { continue }
+                matches.append((candidate.processIdentifier, root, window))
+            }
         }
-        return matches.count == 1 ? matches[0] : nil
+        diagnosticCounts = ["windows": matches.count]
+        guard matches.count == 1 else { return nil }
+        pid = matches[0].0; application = matches[0].1
+        return matches[0].2
     }
     private func locate(run: SourceBrowserRun, expectedIdentity: String) -> Page {
         diagnostic = "page"; diagnosticCounts = [:]
         guard AXIsProcessTrusted() else { return Page(state: .needsAttention(.notVisible)) }
-        let front = BrowserFocus.isFrontmost(processID: pid, application: application)
         guard let window = boundWindow ?? initialWindow(run: run) else { diagnostic = "window"; return Page(state: .waiting) }
+        let front = BrowserFocus.isFrontmost(processID: pid, application: application)
         guard value(window, kAXMinimizedAttribute) as? Bool != true else { return Page(state: .needsAttention(.notVisible)) }
         let native = descendants(window, web: false)
         guard let selected = nativeSelection(window) else { diagnostic = "selection"; return Page(state: .waiting) }
@@ -145,6 +156,10 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard content.filter({ role($0) == "AXWebArea" }).count == 1 else { return Page(state: .needsAttention(.unsupportedStep)) }
         let staticLabels = content.filter { [kAXStaticTextRole, "AXHeading"].contains(role($0)) }.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
         let lowercase = staticLabels.map(normalized)
+        if run.service == .facebook, pageURL.host == "accountscenter.facebook.com",
+           lowercase.contains(where: { $0.contains("we've sent a confirmation code") && $0.contains("@") }) {
+            return Page(state: .emailVerification)
+        }
         if lowercase.contains(where: { $0.contains("captcha") || $0.contains("verify you are human") }) { return Page(state: .needsAttention(.humanCheck)) }
         if lowercase.contains(where: { $0.contains("incorrect password") || $0.contains("wrong password") || $0.contains("incorrect username") }) { return Page(state: .needsAttention(.credentialsRejected)) }
         if lowercase.contains(where: { $0.contains("incorrect code") || $0.contains("invalid authentication code") }) { return Page(state: .needsAttention(.codeRejected)) }
@@ -204,6 +219,10 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         }
         if pageURL.host == run.service.mfaURL.host && path == run.service.mfaURL.path.lowercased() {
             guard content.contains(where: { role($0) == "AXHeading" }) else { return Page(state: .waiting) }
+            if run.service == .facebook, !sharedMetaAccountApproved,
+               lowercase.contains(where: { $0.contains("meta account") }) {
+                return Page(state: .needsAttention(.sharedMetaAccount))
+            }
             return Page(state: fields.contains(where: secure) ? .needsAttention(.unsupportedStep) : .mfaSettings)
         }
         let identityURL = run.service.identityURL(for: expectedIdentity)
@@ -225,6 +244,10 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             if run.service == .github && expectedIdentity.contains("@"), !emails.isEmpty {
                 return Page(state: .identity(matches: emails.contains(expectedIdentity.lowercased())))
             }
+            if run.service == .facebook, expectedIdentity.contains("@"), !emails.isEmpty,
+               content.contains(where: { role($0) == "AXHeading" && labelled($0, ["contact info"]) }) {
+                return Page(state: .identity(matches: emails.contains(expectedIdentity.lowercased())))
+            }
             if expectedIdentity.contains("@"), emails.count == 1 { return Page(state: .identity(matches: emails.contains(expectedIdentity.lowercased()))) }
             return Page(state: .waiting)
         }
@@ -242,6 +265,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         return clickCenter(target, allowed: {
             allowed() && self.locate(run: run, expectedIdentity: "").state == page.state
         })
+    }
+    func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), run.service == .facebook,
+              locate(run: run, expectedIdentity: "").state == .needsAttention(.sharedMetaAccount) else { return false }
+        sharedMetaAccountApproved = true
+        return true
     }
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let window = boundWindow, let tab = boundTab,
@@ -346,7 +375,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         switch run.service {
         case .github: labels = ["edit authenticator app"]
         case .google: labels = ["authenticator", "authenticator app", "set up authenticator"]
-        case .facebook: labels = ["authentication app", "authenticator app"]
+        case .facebook: labels = ["authentication app", "authenticator app", "manage authentication"]
         }
         let actions = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) && labelled($0, labels) && enabled($0) }
         guard actions.count == 1, allowed() else { return false }
@@ -367,6 +396,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation {
         let page = locate(run: run, expectedIdentity: "")
         if case .form = page.state { return .signIn(page.state) }
+        if page.state == .emailVerification { return .signIn(.emailVerification) }
         guard let content = setupContent(run: run) else { return .waiting }
         let labels = content.filter { [kAXStaticTextRole, "AXHeading"].contains(role($0)) }.flatMap { self.labels($0) + [text($0, kAXValueAttribute)] }
         let lower = labels.joined(separator: " ").lowercased()

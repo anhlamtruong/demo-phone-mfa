@@ -7,6 +7,36 @@ from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, sou
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_meta_email_confirmation_is_not_an_authenticator_code(self):
+        browser = AuthN8Browser()
+        browser.source_service = "facebook"
+        class Page:
+            url = "https://accountscenter.facebook.com/password_and_security/two_factor"
+            def locator(self, selector):
+                self.test_selector = selector
+                return self
+            def inner_text(self):
+                return "Authenticity Verification We've sent a confirmation code to f*****e@example.invalid."
+        browser.source_page = Page()
+        self.assertIsNone(browser.source_form())
+        self.assertEqual(browser.source_observe("fixture@example.invalid"), {"state":"email_verification"})
+
+    def test_shared_meta_scope_requires_explicit_approval(self):
+        browser = AuthN8Browser()
+        browser.source_service = "facebook"; browser.source_run = "fixture"
+        class Page:
+            url = "https://accountscenter.facebook.com/password_and_security/two_factor"
+            def locator(self, selector): return self
+            def inner_text(self): return "Meta Account Your two-factor authentication is set up"
+            def get_by_role(self, role, **kw):
+                self.match = role == "heading" and kw == {"name":"Meta Account", "exact":True}
+                return self
+            def count(self): return 1 if self.match else 0
+        browser.source_page = Page(); browser.source_form = lambda: None
+        self.assertEqual(browser.source_observe("fixture@example.invalid"), {"state":"attention", "issue":"sharedMetaAccount"})
+        self.assertEqual(browser.source_call({"op":"source_approve_meta_scope", "run":"fixture"}), {"ok":True})
+        self.assertEqual(browser.source_observe("fixture@example.invalid"), {"state":"mfa"})
+
     def test_failure_diagnostics_keep_only_fixed_reason_codes(self):
         self.assertEqual(safe_failure_reason(ValueError("group_accounts_unavailable")), "group_accounts_unavailable")
         self.assertEqual(safe_failure_reason(TimeoutError("secret DOM contents")), "page_not_ready")

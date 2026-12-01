@@ -93,7 +93,7 @@ struct SourceBrowserRun: Equatable {
 
 enum SourceFormKind: String, Hashable { case username, password, primary, totp }
 enum SourceSignInIssue: String, Equatable {
-    case notVisible, contextChanged, humanCheck, unsupportedStep, credentialsRejected, codeRejected, phoneNeeded, identityMismatch, expired, actionUncertain, userPaused
+    case notVisible, contextChanged, humanCheck, unsupportedStep, credentialsRejected, codeRejected, phoneNeeded, identityMismatch, expired, actionUncertain, userPaused, sharedMetaAccount, emailNeeded
     var message: String {
         switch self {
         case .notVisible: return "Keep this service window visible, then resume."
@@ -107,6 +107,8 @@ enum SourceSignInIssue: String, Equatable {
         case .expired: return "The tester assignment expired. Load a renewed assignment."
         case .actionUncertain: return "The last browser action could not be confirmed. Review the browser before continuing."
         case .userPaused: return "Service sign-in paused."
+        case .sharedMetaAccount: return "This Meta Account shares two-factor authentication across its linked profiles and devices. Confirm this scope before continuing."
+        case .emailNeeded: return "Meta needs the verification code sent to your email. Complete that check in the browser; the app will continue automatically."
         }
     }
 }
@@ -115,6 +117,7 @@ enum SourceSignInPage: Equatable {
     case waiting
     case focusRequired
     case authenticatorChoice(context: UUID)
+    case emailVerification
     case form(SourceFormKind, context: UUID)
     case sessionPresent
     case identity(matches: Bool)
@@ -123,7 +126,7 @@ enum SourceSignInPage: Equatable {
 }
 
 enum SourceSignInState: Equatable {
-    case opening, waiting, entering(SourceFormKind), waitingForResult, readingPhone, readingAuthN8, checkingIdentity, readyForMFA
+    case opening, waiting, entering(SourceFormKind), waitingForResult, readingPhone, readingAuthN8, checkingIdentity, readyForMFA, waitingForEmail
     case paused(SourceSignInIssue), stopped(SourceSignInIssue), cancelled
     var message: String {
         switch self {
@@ -135,6 +138,7 @@ enum SourceSignInState: Equatable {
         case .readingAuthN8: return "Reading a fresh code from the imported AuthN8 authenticator…"
         case .checkingIdentity: return "Verifying the signed-in account…"
         case .readyForMFA: return "Signed-in identity verified. Security page opened; authenticator setup is next."
+        case .waitingForEmail: return SourceSignInIssue.emailNeeded.message
         case .paused(let issue), .stopped(let issue): return issue.message
         case .cancelled: return "Service sign-in cancelled."
         }
@@ -157,12 +161,14 @@ protocol SourceSignInDriving: AnyObject {
     func clearTransientPassword(run: SourceBrowserRun)
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func chooseAuthenticator(run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool
+    func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
 }
 extension SourceSignInDriving {
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
     func suspendActions() {}
     func resumeActions() {}
     func chooseAuthenticator(run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool { false }
+    func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
 }
 
 final class SourceSignInController {
@@ -215,6 +221,7 @@ final class SourceSignInController {
             case .readingAuthN8: reason = "readingAuthN8"
             case .checkingIdentity: reason = "checkingIdentity"
             case .readyForMFA: reason = "readyForMFA"
+            case .waitingForEmail: reason = "emailNeeded"
             case .paused(let issue), .stopped(let issue): reason = issue.rawValue
             case .cancelled: reason = "cancelled"
             }
@@ -238,6 +245,13 @@ final class SourceSignInController {
         settingsRequested = false
         methodChoices = []
         gate.set(true); driver.resumeActions(); waitingSince = nil; update(.waiting); tick()
+    }
+    func approveSharedMetaAccount() {
+        guard state == .paused(.sharedMetaAccount) else { return }
+        gate.set(true); driver.resumeActions()
+        action(expected: .needsAttention(.sharedMetaAccount)) { driver, run, allowed in
+            driver.approveSharedMetaAccount(run: run, allowed: allowed)
+        }
     }
     func cancel() {
         driver.suspendActions()
@@ -281,6 +295,10 @@ final class SourceSignInController {
     }
     private func handle(_ page: SourceSignInPage) {
         switch page {
+        case .emailVerification:
+            if state != .waitingForEmail { waitingSince = clock() }
+            if clock().timeIntervalSince(waitingSince ?? clock()) > 600 { pause(.emailNeeded) }
+            else { update(.waitingForEmail) }
         case .focusRequired:
             action { _, _, allowed in allowed() }
         case .authenticatorChoice(let context):

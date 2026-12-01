@@ -61,7 +61,7 @@ extension AuthN8ImportDriving {
 
 enum TransferState: Equatable {
     case idle, preparing, readingPhone, capturing, importing, waitingForCode, fillingConfirmation, awaitingConfirmation, awaitingOriginalWindow, awaitingFinalSave, readyToConfirm, verified, cancelled
-    case paused, codeExpired, assigningRecordGroup, recordGroupUnavailable, savingConfirmation, verifyingSavedMFA, needsTester, needsReconciliation, sourceNotVisible, failed
+    case paused, codeExpired, assigningRecordGroup, recordGroupUnavailable, savingConfirmation, verifyingSavedMFA, needsTester, needsReconciliation, sourceNotVisible, failed, waitingForEmail
     var message: String {
         switch self {
         case .idle: return "Ready to prepare the AuthN8 transfer."
@@ -84,6 +84,7 @@ enum TransferState: Equatable {
         case .codeExpired: return "The AuthN8 code expired before it was entered. Choose Refresh code to get a new one."
         case .cancelled: return "Transfer cancelled. Any completed AuthN8 import is retained."
         case .needsTester: return "Open authenticator setup in the service window. The app will watch for its QR code."
+        case .waitingForEmail: return "Meta sent an email verification code. Complete that check in the browser; the app will continue automatically."
         case .needsReconciliation: return "An earlier import may already exist. Check it in AuthN8 before creating another."
         case .failed: return "The last step could not be verified. Review the current browser window before continuing."
         case .sourceNotVisible: return "The existing service window could not be controlled. Preparing an app-managed sign-in."
@@ -381,10 +382,14 @@ final class AuthenticatorTransferController {
             if !source.openAuthenticator(run: sourceRun, allowed: { self.allowed }) { update(.needsTester) }
             var material: AuthenticatorMaterial?
             var attempted = Set<String>()
-            let deadline = Date().addingTimeInterval(180)
+            var deadline = Date().addingTimeInterval(180)
+            var emailDeadline: Date?
             while allowed && Date() < deadline && material == nil {
                 switch source.observeSetup(run: sourceRun) {
                 case .material(let value): material = value
+                case .signIn(.emailVerification):
+                    if emailDeadline == nil { emailDeadline = Date().addingTimeInterval(600); deadline = emailDeadline! }
+                    update(.waitingForEmail)
                 case .signIn(.form(let kind, let context)):
                     let key = kind.rawValue + context.uuidString
                     guard !attempted.contains(key) else { Thread.sleep(forTimeInterval: 1); continue }

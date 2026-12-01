@@ -105,6 +105,10 @@ struct SourceSignInView: View {
                     if let active = vm.activeSourceService, vm.completedSourceService == nil {
                         Divider()
                         Text(active.name + ": " + vm.sourceLoginState.message).fontWeight(.medium)
+                        if vm.sourceLoginState == .paused(.sharedMetaAccount) {
+                            Button("Allow shared Meta Account transfer") { vm.approveSharedMetaAccount() }
+                                .buttonStyle(.borderedProminent)
+                        }
                         HStack {
                             Button("Pause") { vm.pauseSourceSignIn() }
                             Button("Resume") { vm.resumeSourceSignIn() }
