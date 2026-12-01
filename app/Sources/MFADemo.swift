@@ -1095,6 +1095,10 @@ class DemoViewModel: ObservableObject {
             return
         }
         do {
+            if service == .slack, sourceLogins[service] == nil,
+               let email = UserDefaults.standard.string(forKey:"SlackIdentity."+slackWorkspaceHost), SlackPasswordRecoveryPolicy.validEmail(email) {
+                sourceLogins[service] = SourceCredentials(username:email,password:"",identity:email,workspaceHost:slackWorkspaceHost)
+            }
             let credentials = sourceLogins[service]
             sourceSignInController?.cancel()
             let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory, mode: useManaged ? .incognito : .regularProfile,
@@ -1210,6 +1214,7 @@ class DemoViewModel: ObservableObject {
                 guard let self = self else { return }
                 let prior = self.sourceLogins[service]
                 self.sourceLogins[service] = SourceCredentials(username: identity, password: prior?.password ?? "", identity: identity, workspaceHost: service == .slack ? self.slackWorkspaceHost : nil)
+                if service == .slack { UserDefaults.standard.set(identity,forKey:"SlackIdentity."+self.slackWorkspaceHost) }
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
             sourceDriverForTransfer = driver as? SourceEnrollmentDriving

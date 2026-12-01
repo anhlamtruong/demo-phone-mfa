@@ -129,7 +129,7 @@ enum SourceCredentialResponse {
     }
 }
 enum SourceSignInIssue: String, Equatable {
-    case notVisible, contextChanged, humanCheck, unsupportedStep, credentialsRejected, codeRejected, phoneNeeded, identityMismatch, expired, actionUncertain, userPaused, sharedMetaAccount, emailNeeded, credentialsNeeded, workspaceNeeded, managedBySSO, factorAlreadyEnabled
+    case notVisible, contextChanged, humanCheck, unsupportedStep, credentialsRejected, codeRejected, phoneNeeded, identityMismatch, expired, actionUncertain, userPaused, sharedMetaAccount, emailNeeded, credentialsNeeded, workspaceNeeded, managedBySSO, factorAlreadyEnabled, googleIdentityNeeded, googleSignInNeeded
     var message: String {
         switch self {
         case .notVisible: return "Keep this service window visible, then resume."
@@ -149,6 +149,8 @@ enum SourceSignInIssue: String, Equatable {
         case .workspaceNeeded: return "Choose the Slack workspace for this transfer."
         case .managedBySSO: return "This workspace manages authentication through its identity provider. Local Slack MFA cannot be changed here."
         case .factorAlreadyEnabled: return "Slack already has two-factor authentication. Review its supported authenticator-change option before continuing."
+        case .googleIdentityNeeded: return "Choose the Google email used for this Slack workspace."
+        case .googleSignInNeeded: return "Complete Google's sign-in check in the browser. The app will continue when Slack opens."
         }
     }
 }
@@ -389,6 +391,13 @@ final class SourceSignInController {
             if clock().timeIntervalSince(waitingSince!) > 30 { pause(.unsupportedStep) }
             else { update(.waiting) }
         case .needsAttention(let issue):
+            if issue == .googleIdentityNeeded { requestedForm = .username; pause(.credentialsNeeded); return }
+            if issue == .googleSignInNeeded {
+                if waitingSince == nil { waitingSince = clock() }
+                if clock().timeIntervalSince(waitingSince!) > 600 { pause(issue) }
+                else { update(.waiting) }
+                return
+            }
             if [.credentialsRejected, .codeRejected, .identityMismatch].contains(issue) { stop(issue) }
             else { pause(issue) }
         case .form(let kind, let context):

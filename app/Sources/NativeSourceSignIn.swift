@@ -37,6 +37,9 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private var choiceContext = UUID()
     private var sharedMetaAccountApproved = false
     private var planner: ScenePlanning?
+    private var googleSignInStarted = false
+    private var googleLaunchChoice = false
+    private var googleIdentity = ""
 
     private struct Page {
         let state: SourceSignInPage
@@ -138,9 +141,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard incognito == (run.mode == .incognito) else { diagnostic = "mode"; return Page(state: boundWindow == nil ? .waiting : .needsAttention(.contextChanged)) }
         let webAreas = native.filter { role($0) == "AXWebArea" }
         let omniboxes = native.filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
-        guard webAreas.count == 1, omniboxes.count == 1, let pageURL = url(webAreas[0]), run.permits(pageURL) else { return Page(state: .waiting) }
+        guard webAreas.count == 1, omniboxes.count == 1, let pageURL = url(webAreas[0]) else { return Page(state: .waiting) }
+        let googlePage = run.service == .slack && googleSignInStarted && pageURL.scheme == "https" && pageURL.host == "accounts.google.com" && pageURL.user == nil && pageURL.password == nil && (pageURL.port == nil || pageURL.port == 443)
+        guard run.permits(pageURL) || googlePage else { return Page(state: .waiting) }
         let address = text(omniboxes[0], kAXValueAttribute)
-        guard let addressURL = URL(string: address.contains("://") ? address : "https://" + address), sameLocation(addressURL, pageURL, service: run.service) else {
+        guard let addressURL = URL(string: address.contains("://") ? address : "https://" + address),
+              googlePage ? (addressURL.scheme == pageURL.scheme && addressURL.host == pageURL.host && addressURL.path == pageURL.path && addressURL.query == pageURL.query) : sameLocation(addressURL, pageURL, service: run.service) else {
             diagnostic = "address"
             // Chrome updates its address bar before replacing the old web area.
             // Wait for both surfaces to agree; never submit into this interim state.
@@ -158,7 +164,14 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard content.filter({ role($0) == "AXWebArea" }).count == 1 else { return Page(state: .needsAttention(.unsupportedStep)) }
         let staticLabels = content.filter { [kAXStaticTextRole, "AXHeading"].contains(role($0)) }.flatMap { labels($0) + [text($0, kAXValueAttribute)] }
         let lowercase = staticLabels.map(normalized)
+        if !expectedIdentity.isEmpty { googleIdentity = expectedIdentity }
+        if googlePage { return googleSignInPage(content: content, words: lowercase) }
         if run.service == .slack {
+            let google = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0,["google","continue with google"]) }
+            if google.count == 1 && lowercase.contains(where: { $0.contains("sign in") }) {
+                googleLaunchChoice = true
+                return choicePage(google[0])
+            }
             if lowercase.contains(where: { $0.contains("single sign-on") && ($0.contains("required") || $0.contains("sign in with")) }) {
                 return Page(state: .needsAttention(.managedBySSO))
             }
@@ -292,9 +305,29 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         guard allowed(), boundFront() else { return false }
         let page = locate(run: run, expectedIdentity: "")
         guard page.state == .authenticatorChoice(context: context), let target = page.choice else { return false }
+        if run.service == .slack && googleLaunchChoice { googleSignInStarted = true; googleLaunchChoice = false }
         return clickCenter(target, allowed: {
             allowed() && self.locate(run: run, expectedIdentity: "").state == page.state
         })
+    }
+    private func choicePage(_ target: AXUIElement) -> Page {
+        if !same(target,choiceTarget) { choiceContext=UUID(); choiceTarget=target }
+        return Page(state:.authenticatorChoice(context:choiceContext),choice:target)
+    }
+    private func googleSignInPage(content: [AXUIElement], words: [String]) -> Page {
+        guard content.contains(where: { labels($0).contains(where: { $0.lowercased().contains("slack") }) }) else { return Page(state:.needsAttention(.googleSignInNeeded)) }
+        if words.contains(where:{$0.contains("choose an account")}) {
+            guard SlackPasswordRecoveryPolicy.validEmail(googleIdentity) else { return Page(state:.needsAttention(.googleIdentityNeeded)) }
+            let matches=content.filter { role($0)=="AXLink" && labels($0).contains(where: { $0.split(whereSeparator:{$0.isWhitespace}).contains(where:{$0.caseInsensitiveCompare(googleIdentity) == .orderedSame}) }) }
+            guard matches.count==1 else { return Page(state:.needsAttention(.googleSignInNeeded)) }
+            return choicePage(matches[0])
+        }
+        if words.contains(where:{$0.contains("you're signing back in to slack")}),
+           content.contains(where:{ labels($0).contains(where:{$0.lowercased().contains(googleIdentity.lowercased())}) }), !googleIdentity.isEmpty {
+            let buttons=content.filter { role($0)==kAXButtonRole && enabled($0) && labelled($0,["continue"]) }
+            if buttons.count==1 { return choicePage(buttons[0]) }
+        }
+        return Page(state:.needsAttention(.googleSignInNeeded))
     }
     func approveSharedMetaAccount(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), run.service == .facebook,

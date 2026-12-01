@@ -156,13 +156,17 @@ final class SlackPasswordRecovery {
         guard focus(surface.pid,surface.app,surface.window) else { return .waitingForEmail }
         let resetLinks = content.filter { role($0) == "AXLink" && named($0,"Choose a New Password") }
         if resetLinks.isEmpty {
-            let messages = content.filter { role($0) == "AXLink" && label($0).hasPrefix("Inbox Reset your password -") }
+            let messages = content.filter { role($0) == "AXLink" && label($0).contains("Reset your password -") }
             FlowLog.shared.record(.browserObservation,service:.slack,run:run.id,reason:"mailMessage",counts:["matches":messages.count])
             guard messages.count == 1 else { return .waitingForEmail }
             _ = NativeWebInput.click(messages[0],window:surface.window,allowed:{self.gate.allowed})
             return .waitingForEmail
         }
-        let rows = content.filter { role($0) == "AXRow" }.map(label)
+        let rows = content.filter { role($0) == "AXRow" }.map { row in
+            let direct=label(row)
+            if !direct.isEmpty { return direct }
+            return nodes(row).filter { ["AXStaticText","AXLink"].contains(role($0)) }.map(label).joined(separator:" ").trimmingCharacters(in:.whitespacesAndNewlines)
+        }
         let headersMatch = SlackPasswordRecoveryPolicy.matchesHeaders(sender:rows.first(where:{$0.hasPrefix("from:")}) ?? "",
             recipient:rows.first(where:{$0.hasPrefix("to:")}) ?? "", signature:rows.first(where:{$0.hasPrefix("signed-by:")}) ?? "",email:email)
         FlowLog.shared.record(.browserObservation,service:.slack,run:run.id,reason:"mailHeaders",counts:["matches":headersMatch ? 1:0,"fields":rows.count])

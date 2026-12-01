@@ -71,7 +71,19 @@ struct SourceSignInTests {
         try focusFailureDoesNotSubmit()
         try metaEmailAndSharedScope()
         try slackSessionRequestsOnlyMissingPassword()
+        try googleIdentityDoesNotRequestSlackPassword()
         print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
+    }
+    static func googleIdentityDoesNotRequestSlackPassword() throws {
+        let driver = Driver()
+        let controller = try SourceSignInController(run: SourceBrowserRun(service: .slack,profileDirectory:"Default",workspaceHost:"fixture.slack.com"),credentials:nil,expiresAt:Date().addingTimeInterval(600),driver:driver) { _,_,_ in preconditionFailure("No phone challenge") }
+        driver.page = .needsAttention(.googleIdentityNeeded); controller.tick()
+        eventually { controller.state == .paused(.credentialsNeeded) }
+        precondition(controller.requestedForm == .username)
+        try controller.supplyCredentials(SourceCredentials(username:"fixture@example.invalid",password:"",identity:"fixture@example.invalid",workspaceHost:"fixture.slack.com"))
+        driver.page = .needsAttention(.googleSignInNeeded); controller.tick(); pump()
+        precondition(driver.submissions.isEmpty && !controller.submittedPassword)
+        controller.cancel()
     }
     static func slackSessionRequestsOnlyMissingPassword() throws {
         let driver = Driver()
