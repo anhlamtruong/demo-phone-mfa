@@ -455,12 +455,22 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             return false
         }
         let fields = descendants(window, web: false).filter { role($0) == kAXTextFieldRole && labelled($0, ["address and search bar"]) }
-        guard fields.count == 1, allowed(), boundFront(),
-              AXUIElementSetAttributeValue(fields[0], kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
-              AXUIElementSetAttributeValue(fields[0], kAXValueAttribute as CFString, destination.absoluteString as CFString) == .success,
-              text(fields[0], kAXValueAttribute) == destination.absoluteString else {
+        guard fields.count == 1, allowed(), boundFront() else {
             FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id, reason: "address", counts: ["fields": fields.count])
             return false
+        }
+        let field = fields[0]
+        let assigned = AXUIElementSetAttributeValue(field,kAXFocusedAttribute as CFString,kCFBooleanTrue) == .success &&
+            AXUIElementSetAttributeValue(field,kAXValueAttribute as CFString,destination.absoluteString as CFString) == .success && text(field,kAXValueAttribute) == destination.absoluteString
+        if !assigned {
+            // Chrome can refuse AXValue while its address bar is settling.
+            // Use normal input in the same bound window, with focus checked
+            // for every character, instead of abandoning a valid session.
+            guard type(destination.absoluteString,into:field,allowed:{allowed() && self.boundFront()}),
+                  text(field,kAXValueAttribute) == destination.absoluteString else {
+                FlowLog.shared.record(.browserNavigate,service:run.service,run:run.id,reason:"address")
+                return false
+            }
         }
         let result = allowed() && boundFront() && press(36)
         FlowLog.shared.record(.browserNavigate, service: run.service, run: run.id, reason: result ? "success" : "failed")
