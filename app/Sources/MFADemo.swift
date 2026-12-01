@@ -819,12 +819,27 @@ class DemoViewModel: ObservableObject {
 
     private func advanceStartup() {
         guard checkTimer != nil, !provisioningInProgress, !restoringSavedAssignment, credentialsProvisioned else { return }
+        let previouslyVerified = startup.service.map { hasVerifiedAuthenticator($0) } ?? false
         let action = startup.next(permissionsReady: setupAccessSnapshot.permissionsReady,
-            phoneReady: setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,
+            phoneReady: previouslyVerified || setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,
             loginReady: startup.service.flatMap { sourceLogins[$0] } != nil, sourceActive: sourceSignInController != nil)
         switch action {
         case .openAuthN8: openDashboard()
-        case .startService(let service): beginSourceSignIn(service, transferAfterSignIn: true, saveAutomatically: true)
+        case .startService(let service):
+            if previouslyVerified {
+                // Restore the durable completed result. A new sign-in is an
+                // explicit Test sign-in action, not a prerequisite to showing
+                // the next service whenever the app is reopened.
+                activeSourceService = service
+                sourceLoginState = .readyForMFA
+                sourceLoginStates[service] = .readyForMFA
+                transferState = .verified
+                transferMessage = service.name + " was saved and verified in AuthN8."
+                sourceLoginMessage = transferMessage
+                screen = .serviceSignIn
+            } else {
+                beginSourceSignIn(service, transferAfterSignIn: true, saveAutomatically: true)
+            }
         case nil: break
         }
     }
