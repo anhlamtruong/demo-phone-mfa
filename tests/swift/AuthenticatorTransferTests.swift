@@ -27,6 +27,8 @@ private final class ImportedCodeDriver: AuthN8ImportDriving {
 private final class AutoFillSource: SourceEnrollmentDriving {
     let material: AuthenticatorMaterial
     var fills = 0, accepted = false, locked = false
+    var saves = 0, lockOnFill = false, saveSucceeds = true
+    var beforeSave: (() -> Void)?
     var filledCode: String?
     init(material: AuthenticatorMaterial) { self.material = material }
     func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { .mfaSettings }
@@ -39,7 +41,15 @@ private final class AutoFillSource: SourceEnrollmentDriving {
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { filledCode == code }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { locked && !accepted }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
-        guard allowed() else { return false }; fills += 1; filledCode = code; return true
+        guard allowed() else { return false }; fills += 1; filledCode = code
+        if lockOnFill { locked = true }
+        return true
+    }
+    func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), locked else { return false }
+        beforeSave?(); saves += 1
+        if saveSucceeds { accepted = true }
+        return saveSucceeds
     }
 }
 private final class RecordAPI: AuthN8RecordCodeReading {
@@ -84,6 +94,14 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         let unrelated = try store.load(assignment: UUID(), service: .github, identity: identity)
         precondition(restored?.stage == "imported")
         precondition(unrelated == nil)
+        try store.archiveUnconfirmed(assignment: assignment, service: .github, identity: identity)
+        let afterArchive = try store.load(assignment: assignment, service: .github, identity: identity)
+        precondition(afterArchive == nil)
+        let archived = root.appendingPathComponent("Superseded").appendingPathComponent(operation.uuidString.lowercased() + ".json")
+        let retained = try JSONDecoder().decode(TransferReceipt.self, from: Data(contentsOf: archived))
+        precondition(retained.stage == "imported" && retained.operation == operation)
+        do { try store.archiveUnconfirmed(assignment: assignment, service: .github, identity: identity); preconditionFailure("Repeated archive") }
+        catch CheckpointFailure.invalid {}
         let now = Date()
         precondition(!TransferAcceptanceGate.canVerify(observedAt: nil, expiresAt: now.addingTimeInterval(15), acceptedAt: now))
         precondition(!TransferAcceptanceGate.canVerify(observedAt: now, expiresAt: now.addingTimeInterval(-1), acceptedAt: now))
@@ -92,7 +110,54 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         try automaticFill(material)
         try automaticFill(material, locksAfterEntry: true)
         try automaticFill(material, usesGroup: true, groupInitiallyAvailable: false)
+        try automaticSave(material, confirms: true)
+        try automaticSave(material, confirms: false)
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
+    }
+
+    static func automaticSave(_ material: AuthenticatorMaterial, confirms: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assignment = UUID()
+        let login = ProvisionedAuthN8Login(version: 1, run_id: assignment, tester_id: UUID(),
+            expires_at: Date().addingTimeInterval(600).timeIntervalSince1970, expected_team: "Fixture team", otp_available: false,
+            authn8: AuthN8AssignedCredentials(email: "fixture@example.invalid", password: "public-password"))
+        let enrollment = StoredEnrollment(invitation: OnboardingInvitation(runID: assignment, token: String(repeating: "a", count: 43)), login: login)
+        let source = AutoFillSource(material: material), destination = ImportedCodeDriver()
+        source.lockOnFill = true; source.saveSucceeds = confirms; destination.allowsImport = true
+        let store = TransferReceiptStore(root: root)
+        source.beforeSave = {
+            let pending = try! store.load(assignment: assignment, service: .github, identity: "fixture")
+            precondition(pending?.stage == "savePending", "Save was sent before journaling the attempt")
+        }
+        let run = try SourceBrowserRun(service: .github, profileDirectory: "Default")
+        let destinationRun = try AuthN8BrowserRun(profileDirectory: "Default")
+        let credentials = SourceCredentials(username: "fixture", password: "public-password", identity: "fixture")
+        let controller = AuthenticatorTransferController(sourceRun: run, destinationRun: destinationRun,
+            source: source, destination: destination, credentials: credentials, enrollment: enrollment,
+            recordAPI: RecordAPI(), automaticallySave: true, store: store) { _, _, _ in
+                preconditionFailure("Unexpected phone challenge")
+            }
+        defer { controller.cancel() }
+        controller.start()
+        let deadline = Date().addingTimeInterval(5)
+        while controller.state != .verifyingSavedMFA && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(controller.state == .verifyingSavedMFA && source.saves == 1)
+        let pending = try store.load(assignment: assignment, service: .github, identity: "fixture")
+        precondition(pending?.stage == (confirms ? "saved" : "savePending"))
+        precondition(pending?.stage != "verified", "Clicking Save alone cannot verify the transferred factor")
+        controller.cancel()
+        let resumed = AuthenticatorTransferController(sourceRun: run, destinationRun: destinationRun,
+            source: source, destination: destination, credentials: credentials, enrollment: enrollment,
+            recordAPI: RecordAPI(), automaticallySave: true, store: store) { _, _, _ in
+                preconditionFailure("Unexpected phone challenge")
+            }
+        defer { resumed.cancel() }
+        resumed.start()
+        let restored = Date().addingTimeInterval(2)
+        while resumed.state != .verifyingSavedMFA && Date() < restored { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(resumed.state == .verifyingSavedMFA && source.saves == 1,
+                     "A saved or uncertain attempt must be verified without repeating Save")
     }
     static func automaticFill(_ material: AuthenticatorMaterial, locksAfterEntry: Bool = false,
                               usesGroup: Bool = false, groupInitiallyAvailable: Bool = true) throws {

@@ -105,7 +105,7 @@ struct ProvisionedAuthN8Login: Decodable, CustomStringConvertible, CustomDebugSt
         try record_group?.validate()
         if let pinned = pinned {
             guard pinned.invitation == invitation, pinned.testerID == tester_id,
-                  pinned.recordGroup == record_group,
+                  (pinned.recordGroup == nil || pinned.recordGroup == record_group),
                   pinned.expectedTeam == expected_team, pinned.email.caseInsensitiveCompare(authn8.email) == .orderedSame else {
                 throw ProvisioningClientError.invalidResponse
             }

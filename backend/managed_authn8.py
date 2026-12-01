@@ -67,6 +67,7 @@ class AuthN8Browser:
         self.source_advanced = set()
         self.source_submission_issue = None
         self.source_settle_until = 0
+        self.source_save_attempted = False
 
     def check(self):
         if self.cancelled.is_set(): raise ValueError("paused")
@@ -395,6 +396,7 @@ class AuthN8Browser:
             self.source_run, self.source_service = run, request["service"]
             self.source_setup_seen = False; self.source_advanced = set()
             self.source_submission_issue = None; self.source_settle_until = 0
+            self.source_save_attempted = False
             self.source_context = self.browser.new_context(no_viewport=True, accept_downloads=False)
             self.source_page = self.source_context.new_page()
             self.source_page.set_default_timeout(7000)
@@ -458,6 +460,15 @@ class AuthN8Browser:
             return {"matches": sum(v.replace(" ", "") == code for v in values) == 1}
         if op == "source_confirmation_locked":
             return {"locked": self.confirmation_locked_for_save()}
+        if op == "source_save_confirmation":
+            if self.source_save_attempted or not self.confirmation_locked_for_save():
+                return {"ok": False}
+            # One submission per browser run. The native controller journals
+            # savePending first and verifies through a separate private login.
+            self.source_save_attempted = True
+            self.source_ensure(request)
+            page.get_by_role("button", name="Save", exact=True).filter(visible=True).click()
+            return {"ok": True}
         if op == "source_fill_confirmation":
             code = request.get("code", "")
             if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code) or self.source_form() is not None:
@@ -471,6 +482,11 @@ class AuthN8Browser:
         if op == "source_setup":
             body = page.locator("body").inner_text().lower()
             if self.source_setup_seen and ("two-factor authentication updated" in body or ("successfully" in body and ("authenticator" in body or "two-factor" in body))): return {"state": "accepted"}
+            if (self.source_save_attempted and self.source_service == "github"
+                    and urlsplit(page.url).path.rstrip("/") == "/settings/security"
+                    and "authenticator app" in body and "configured" in body
+                    and self.confirmation_field() is None):
+                return {"state": "accepted"}
             form = self.source_form()
             if form: return {"state": "form", "kind": form[0]}
             if "qr" not in body and "scan" not in body: return {"state": "waiting"}

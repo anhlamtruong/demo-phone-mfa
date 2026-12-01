@@ -7,6 +7,39 @@ from backend.managed_authn8 import AuthN8Browser, main, source_url_allowed, trus
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_save_requires_locked_verification_and_runs_once(self):
+        browser = AuthN8Browser()
+        class Page:
+            url = "https://github.com/settings/security"
+            clicks = 0
+            def get_by_role(self, role, **kw):
+                self.expected_button = (role, kw)
+                return self
+            def filter(self, **kw): return self
+            def click(self): self.clicks += 1
+        page = Page()
+        browser.source_page = page; browser.source_service = "github"; browser.source_run = "fixture"
+        browser.confirmation_locked_for_save = lambda: False
+        request = {"op":"source_save_confirmation", "run":"fixture"}
+        self.assertEqual(browser.source_call(request), {"ok":False})
+        self.assertEqual(page.clicks, 0)
+        browser.confirmation_locked_for_save = lambda: True
+        self.assertEqual(browser.source_call(request), {"ok":True})
+        self.assertEqual(browser.source_call(request), {"ok":False})
+        self.assertEqual(page.clicks, 1)
+        self.assertEqual(page.expected_button, ("button", {"name":"Save", "exact":True}))
+
+    def test_paused_or_rebound_run_cannot_save(self):
+        browser = AuthN8Browser()
+        class Page:
+            url = "https://github.com/settings/security"
+            def get_by_role(self, *args, **kw): raise AssertionError("Unexpected Save")
+        browser.source_page = Page(); browser.source_service = "github"; browser.source_run = "fixture"
+        browser.confirmation_locked_for_save = lambda: True
+        with self.assertRaises(ValueError): browser.source_call({"op":"source_save_confirmation", "run":"other"})
+        browser.cancelled.set()
+        with self.assertRaises(ValueError): browser.source_call({"op":"source_save_confirmation", "run":"fixture"})
+
     def group_fixture(self):
         browser = AuthN8Browser()
         browser.expected_team, browser.expected_email = "Fixture Team", "member@example.invalid"

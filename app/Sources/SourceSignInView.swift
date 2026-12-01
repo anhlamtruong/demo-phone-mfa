@@ -13,7 +13,7 @@ struct SourceSignInView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Sign in to your services").font(.system(size: 25, weight: .bold))
-            Text("Start a service transfer. The app signs in, prepares the authenticator in AuthN8, and fills the verification code. Confirm the final change at the service.")
+            Text("Start a service transfer. The app signs in, prepares AuthN8, and enters its verification code. GitHub transfers save the change automatically and check a fresh private sign-in.")
                 .foregroundStyle(.secondary)
             Button("Use supplied service logins") { vm.loadSourceLogins() }
                 .disabled(vm.restoringSavedAssignment || vm.provisioningInProgress)
@@ -29,10 +29,15 @@ struct SourceSignInView: View {
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true) }
+                    Button("Start \(item.name) transfer") { vm.beginSourceSignIn(item, transferAfterSignIn: true, saveAutomatically: true) }
                         .disabled(vm.transferBusy || vm.sourceLogins[item] == nil || vm.restoringSavedAssignment || vm.provisioningInProgress)
                     if vm.hasImportedAuthenticator(item) {
                         Button("Verify imported MFA") { vm.verifyImportedAuthenticator(item) }
+                            .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
+                    }
+                    if vm.hasUnconfirmedAuthenticator(item) {
+                        Button("Restart unconfirmed transfer") { vm.restartUnconfirmedTransfer(item) }
+                            .help("Keep the previous AuthN8 record for recovery and start a new transfer. GitHub will save automatically after code verification.")
                             .disabled(vm.transferBusy || vm.restoringSavedAssignment || vm.provisioningInProgress)
                     }
                 }.padding(10).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))

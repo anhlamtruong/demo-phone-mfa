@@ -134,9 +134,10 @@ class DemoViewModel: ObservableObject {
     private var transferController: AuthenticatorTransferController?
     private var managedSourceActive = false
     private var pendingTransfer = false
+    private var automaticallySaveCurrentTransfer = false
     @Published var transferState: TransferState = .idle
     @Published var transferMessage = ""
-    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .assigningRecordGroup, .waitingForCode, .fillingConfirmation, .needsTester].contains(transferState) }
+    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .assigningRecordGroup, .waitingForCode, .fillingConfirmation, .savingConfirmation, .verifyingSavedMFA, .needsTester].contains(transferState) }
     private let sourceBrowserEnvironment: SourceBrowserEnvironment
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
@@ -714,7 +715,24 @@ class DemoViewModel: ObservableObject {
         guard let enrollment = enrollment, let credentials = sourceLogins[service],
               let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
                   service: service, identity: credentials.identity) else { return false }
-        return saved.stage == "imported" || saved.stage == "verified"
+        return ["imported", "savePending", "saved", "verified"].contains(saved.stage)
+    }
+    func hasUnconfirmedAuthenticator(_ service: SourceService) -> Bool {
+        guard let enrollment = enrollment, let credentials = sourceLogins[service],
+              let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
+                  service: service, identity: credentials.identity) else { return false }
+        return saved.stage == "imported"
+    }
+    func restartUnconfirmedTransfer(_ service: SourceService) {
+        guard !transferBusy, let enrollment = enrollment, let credentials = sourceLogins[service] else { return }
+        transferController?.cancel()
+        do {
+            try TransferReceiptStore().archiveUnconfirmed(assignment: enrollment.invitation.runID,
+                service: service, identity: credentials.identity)
+            beginSourceSignIn(service, managed: true, transferAfterSignIn: true, saveAutomatically: true)
+        } catch {
+            sourceLoginMessage = "The existing transfer could not be safely restarted. Its record was retained."
+        }
     }
 
     func verifyImportedAuthenticator(_ service: SourceService) {
@@ -722,7 +740,7 @@ class DemoViewModel: ObservableObject {
               let credentials = sourceLogins[service],
               let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
                   service: service, identity: credentials.identity),
-              saved.stage == "imported" || saved.stage == "verified" else {
+              ["imported", "savePending", "saved", "verified"].contains(saved.stage) else {
             sourceLoginMessage = "Sign in to the assigned AuthN8 account and load this service's login before verifying its existing import."
             return
         }
@@ -730,14 +748,16 @@ class DemoViewModel: ObservableObject {
     }
 
     func beginSourceSignIn(_ service: SourceService, managed: Bool = false, transferAfterSignIn: Bool = false,
+                           saveAutomatically: Bool = false,
                            verification: TransferReceipt? = nil) {
         if verification == nil, let enrollment = enrollment, let credentials = sourceLogins[service],
            let saved = try? TransferReceiptStore().load(assignment: enrollment.invitation.runID,
-               service: service, identity: credentials.identity), saved.stage == "verified" {
+               service: service, identity: credentials.identity), ["savePending", "saved", "verified"].contains(saved.stage) {
             verifyImportedAuthenticator(service)
             return
         }
         let useManaged = managed || (managedSourceActive && activeSourceService == service)
+        automaticallySaveCurrentTransfer = transferAfterSignIn && saveAutomatically && verification == nil
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
         guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile, let credentials = sourceLogins[service] else {
             sourceLoginMessage = "Complete Accessibility and Chrome profile setup, then load this service's login."
@@ -826,7 +846,8 @@ class DemoViewModel: ObservableObject {
         signInController?.finishForImport()
         let controller = AuthenticatorTransferController(sourceRun: sourceRun, destinationRun: run,
             source: source, destination: destination, credentials: credentials, enrollment: enrollment,
-            recordAPI: provisioningClient as? AuthN8RecordCodeReading) { [weak self] service, account, completion in
+            recordAPI: provisioningClient as? AuthN8RecordCodeReading,
+            automaticallySave: automaticallySaveCurrentTransfer) { [weak self] service, account, completion in
                 guard let self = self, self.accessibilityOK, self.screenRecordingOK else { completion(.failure(.componentUnavailable)); return nil }
                 return self.phoneBridge.sourceCode(service: service, account: account, completion: completion)
             }
@@ -835,7 +856,15 @@ class DemoViewModel: ObservableObject {
             guard let self = self, let controller = controller, self.transferController === controller else { return }
             self.transferState = state; self.transferMessage = state.message
             if state == .sourceNotVisible, !self.managedSourceActive, self.managedDriver != nil {
-                DispatchQueue.main.async { self.beginSourceSignIn(service, managed: true, transferAfterSignIn: true) }
+                let saveAutomatically = self.automaticallySaveCurrentTransfer
+                DispatchQueue.main.async { self.beginSourceSignIn(service, managed: true, transferAfterSignIn: true, saveAutomatically: saveAutomatically) }
+            }
+            if state == .verifyingSavedMFA, self.automaticallySaveCurrentTransfer {
+                DispatchQueue.main.async { [weak self, weak controller] in
+                    guard let self = self, let controller = controller,
+                          self.transferController === controller, self.transferState == .verifyingSavedMFA else { return }
+                    self.verifyImportedAuthenticator(service)
+                }
             }
         }
         screen = .serviceSignIn; transferState = .preparing; transferMessage = TransferState.preparing.message

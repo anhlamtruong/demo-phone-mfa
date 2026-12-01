@@ -38,11 +38,13 @@ protocol SourceEnrollmentDriving: SourceSignInDriving {
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool
+    func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool
 }
 extension SourceEnrollmentDriving {
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { false }
+    func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
 }
 enum DestinationTransferObservation { case waiting, form, created, unavailable }
 protocol AuthN8ImportDriving: AuthN8SignInDriving {
@@ -59,7 +61,7 @@ extension AuthN8ImportDriving {
 
 enum TransferState: Equatable {
     case idle, preparing, readingPhone, capturing, importing, waitingForCode, fillingConfirmation, awaitingConfirmation, awaitingOriginalWindow, awaitingFinalSave, readyToConfirm, verified, cancelled
-    case paused, codeExpired, assigningRecordGroup, recordGroupUnavailable, needsTester, needsReconciliation, sourceNotVisible, failed
+    case paused, codeExpired, assigningRecordGroup, recordGroupUnavailable, savingConfirmation, verifyingSavedMFA, needsTester, needsReconciliation, sourceNotVisible, failed
     var message: String {
         switch self {
         case .idle: return "Ready to prepare the AuthN8 transfer."
@@ -74,6 +76,8 @@ enum TransferState: Equatable {
         case .awaitingConfirmation: return "The app could not fill the verification field. Retry Fill, or copy the code into the service."
         case .awaitingOriginalWindow: return "Paste the copied AuthN8 code in the original service setup window and confirm there. Then choose Verify imported MFA above to check it with a fresh sign-in."
         case .awaitingFinalSave: return "The service has locked the verification field and enabled Save. Confirm the pending change there, then choose Verify imported MFA. No code needs to be entered again."
+        case .savingConfirmation: return "Saving the verified authenticator at the service…"
+        case .verifyingSavedMFA: return "Checking the saved authenticator with a fresh private sign-in…"
         case .readyToConfirm: return "Code detected: the service field contains the fresh AuthN8 code. Confirm in the service now; the app will check the result."
         case .verified: return "The service accepted the AuthN8 authenticator."
         case .paused: return "Transfer paused. Resume continues from the saved import, if one was created."
@@ -129,7 +133,7 @@ final class ImportedAuthenticatorCodeRequest: PhoneOperationRequest {
                 if deliver { DispatchQueue.main.async { if self.allowed { completion(result) } } }
             }
             func active() -> Bool { allowed && Date().timeIntervalSince1970 < enrollment.expiresAt }
-            guard active(), receipt.assignment == enrollment.invitation.runID, receipt.stage == "imported" || receipt.stage == "verified" else {
+            guard active(), receipt.assignment == enrollment.invitation.runID, ["imported", "savePending", "saved", "verified"].contains(receipt.stage) else {
                 finish(.failure(.invalidResponse)); return
             }
             driver.resumeActions()
@@ -221,7 +225,7 @@ final class TransferReceiptStore {
         guard metadata.isSymbolicLink != true, (metadata.fileSize ?? .max) <= 8192 else { throw CheckpointFailure.invalid }
         let receipt = try JSONDecoder().decode(TransferReceipt.self, from: Data(contentsOf: path))
         guard receipt.assignment == assignment, receipt.service == service, receipt.identityDigest == Self.digest(identity),
-              ["importPending", "imported", "verified"].contains(receipt.stage),
+              ["importPending", "imported", "savePending", "saved", "verified"].contains(receipt.stage),
               receipt.materialDigest == nil || receipt.materialDigest?.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil,
               receipt.name == Self.name(service: service, operation: receipt.operation) else { throw CheckpointFailure.invalid }
         return receipt
@@ -248,6 +252,16 @@ final class TransferReceiptStore {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
         let handle = try FileHandle(forWritingTo: path); try handle.synchronize(); try handle.close()
     }
+    func archiveUnconfirmed(assignment: UUID, service: SourceService, identity: String) throws {
+        guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CheckpointFailure.invalid }
+        guard let receipt = try load(assignment: assignment, service: service, identity: identity),
+              receipt.stage == "imported" else { throw CheckpointFailure.invalid }
+        let archive = root.appendingPathComponent("Superseded")
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard try archive.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CheckpointFailure.invalid }
+        let destination = archive.appendingPathComponent(receipt.operation.uuidString.lowercased() + ".json")
+        try FileManager.default.moveItem(at: file(assignment: assignment, service: service, identity: identity), to: destination)
+    }
 }
 
 final class AuthenticatorTransferController {
@@ -265,11 +279,14 @@ final class AuthenticatorTransferController {
     private let worker = DispatchQueue(label: "com.demo.mfa.transfer")
     private let readPhone: SourceSignInController.ReadPhone
     private let recordAPI: AuthN8RecordCodeReading?
+    private let automaticallySave: Bool
     private var codeRequest: ImportedAuthenticatorCodeRequest?
     private var receipt: TransferReceipt?
     private var createdMaterialDigest: String?
     private var confirmationIsBound = false
     private var codeGeneration = UUID()
+    private var saveGeneration = UUID()
+    private var saveAttempted = false
     private var codeObservedAt: Date?
     private var codeExpiresAt: Date?
     private(set) var code: SourcePhoneCode?
@@ -278,11 +295,13 @@ final class AuthenticatorTransferController {
     init(sourceRun: SourceBrowserRun, destinationRun: AuthN8BrowserRun, source: SourceEnrollmentDriving,
          destination: AuthN8ImportDriving, credentials: SourceCredentials, enrollment: StoredEnrollment,
          recordAPI: AuthN8RecordCodeReading? = nil,
+         automaticallySave: Bool = false,
          store: TransferReceiptStore = TransferReceiptStore(),
          readPhone: @escaping SourceSignInController.ReadPhone) {
         self.sourceRun = sourceRun; self.destinationRun = destinationRun; self.source = source; self.destination = destination
         self.credentials = credentials; self.enrollment = enrollment; self.readPhone = readPhone
         self.recordAPI = recordAPI
+        self.automaticallySave = automaticallySave
         self.store = store
     }
     private var allowed: Bool { gate.allowed && Date().timeIntervalSince1970 < enrollment.expiresAt }
@@ -300,6 +319,7 @@ final class AuthenticatorTransferController {
         guard state != .verified && state != .cancelled else { return }
         lifecycleLock.lock(); paused = true; resumeTicket = nil; gate.set(false); lifecycleLock.unlock()
         codeRequest?.cancel(); codeRequest = nil
+        saveGeneration = UUID()
         source.suspendActions(); destination.suspendActions(); code = nil; update(.paused)
     }
     func resume() {
@@ -323,6 +343,7 @@ final class AuthenticatorTransferController {
     func cancel() {
         lifecycleLock.lock(); paused = false; resumeTicket = nil; gate.set(false); lifecycleLock.unlock()
         codeRequest?.cancel(); codeRequest = nil
+        saveGeneration = UUID()
         source.suspendActions(); destination.suspendActions(); code = nil; update(.cancelled)
     }
     func start() { worker.async { [weak self] in self?.run() } }
@@ -334,6 +355,9 @@ final class AuthenticatorTransferController {
                 receipt = saved
                 createdMaterialDigest = saved.materialDigest
                 if saved.stage == "verified" { update(.verified); return }
+                if saved.stage == "savePending" || saved.stage == "saved" {
+                    update(.verifyingSavedMFA); return
+                }
                 if saved.stage == "importPending" {
                     guard allowed, destination.openImportedRecord(run: destinationRun, name: saved.name,
                         expectedTeam: enrollment.expectedTeam, allowed: { self.allowed }),
@@ -475,8 +499,44 @@ final class AuthenticatorTransferController {
         guard allowed, confirmationIsBound, source.confirmationLockedForSave(run: sourceRun),
               TransferConfirmationBinding.matches(createdDigest: createdMaterialDigest, observed: source.observeSetup(run: sourceRun)) else { return false }
         DispatchQueue.main.async { self.code = nil }
+        if automaticallySave {
+            beginAutomaticSave()
+            return true
+        }
         update(.awaitingFinalSave)
         return true
+    }
+    private func beginAutomaticSave() {
+        guard allowed, !saveAttempted, var pending = receipt, pending.stage == "imported" else { return }
+        saveAttempted = true
+        pending.stage = "savePending"
+        do { try store.save(pending, identity: credentials.identity); receipt = pending }
+        catch { update(.failed); return }
+        saveGeneration = UUID()
+        let generation = saveGeneration
+        update(.savingConfirmation)
+        guard source.saveConfirmation(run: sourceRun, allowed: { self.allowed }) else {
+            // The click can have reached the service even if observation timed
+            // out. Check the imported factor instead of submitting Save twice.
+            update(.verifyingSavedMFA); return
+        }
+        pollAutomaticSave(generation: generation, deadline: Date().addingTimeInterval(15))
+    }
+    private func pollAutomaticSave(generation: UUID, deadline: Date) {
+        worker.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self = self, self.allowed, self.saveGeneration == generation,
+                  var saved = self.receipt, saved.stage == "savePending" else { return }
+            if case .accepted = self.source.observeSetup(run: self.sourceRun) {
+                saved.stage = "saved"
+                do { try self.store.save(saved, identity: self.credentials.identity); self.receipt = saved }
+                catch { self.update(.failed); return }
+                self.update(.verifyingSavedMFA)
+            } else if Date() >= deadline {
+                self.update(.verifyingSavedMFA)
+            } else {
+                self.pollAutomaticSave(generation: generation, deadline: deadline)
+            }
+        }
     }
     private func fillAvailableCode(_ code: SourcePhoneCode) -> Bool {
         guard allowed, confirmationIsBound, code.expiresAt > Date(),
@@ -516,11 +576,11 @@ final class AuthenticatorTransferController {
         guard allowed, confirmationIsBound, var receipt = receipt, receipt.stage == "imported",
               TransferAcceptanceGate.canVerify(observedAt: codeObservedAt, expiresAt: codeExpiresAt, acceptedAt: Date()),
               case .accepted = source.observeSetup(run: sourceRun) else { return false }
-        receipt.stage = "verified"
+        receipt.stage = automaticallySave ? "saved" : "verified"
         do {
             try store.save(receipt, identity: credentials.identity); self.receipt = receipt
             DispatchQueue.main.async { self.code = nil }
-            update(.verified); return true
+            update(automaticallySave ? .verifyingSavedMFA : .verified); return true
         } catch { update(.failed); return false }
     }
     func checkServiceResult() {

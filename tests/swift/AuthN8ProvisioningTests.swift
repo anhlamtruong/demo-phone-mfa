@@ -146,7 +146,9 @@ struct AuthN8ProvisioningTests {
         }
         rejects { try login().validate(invitation: invite(), pinned: pinned, now: now) }
         let legacy = StoredEnrollment(invitation: invite(), login: login())
-        rejects { try assigned.validate(invitation: invite(), pinned: legacy, now: now) }
+        // A legacy assignment had no group to pin. The first authenticated
+        // group becomes its pin; an existing group cannot change or disappear.
+        try assigned.validate(invitation: invite(), pinned: legacy, now: now)
     }
     static func recordObservationTests() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

@@ -350,6 +350,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, ["save"]) }
         return fields.count == 1 && buttons.count == 1
     }
+    func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), confirmationLockedForSave(run: run), let content = setupContent(run: run) else { return false }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, ["save"]) }
+        guard buttons.count == 1 else { return false }
+        return clickCenter(buttons[0], allowed: { allowed() && self.setupContent(run: run) != nil })
+    }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard capturedSetup, allowed(), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil,
               let content = setupContent(run: run) else { return false }

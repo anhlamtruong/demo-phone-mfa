@@ -1,5 +1,5 @@
 {
-  "status": "validated_not_executed",
+  "status": "deployed",
   "change_set": "record-group-16a5907ef665",
   "change_set_arn": "arn:aws:cloudformation:us-east-1:617394174723:changeSet/record-group-16a5907ef665/908b2f80-f029-4d15-a3c5-370a4c615ad7",
   "stack": "demo-phone-mfa-onboarding",
@@ -48,5 +48,15 @@
   ],
   "runtime_iam_unchanged": true,
   "cloudtrail_management_writes_recorded": true,
-  "approval_required_before_execution": true
+  "approval_required_before_execution": true,
+  "approval_received": true,
+  "stack_status": "UPDATE_COMPLETE",
+  "operation_id": "6c6a6439-abd0-4007-bf07-9cbc7c4db6a6",
+  "operation_status": "SUCCEEDED",
+  "live_configuration_probe": {
+    "http_status": 200,
+    "assignment_matches": true,
+    "group_matches": true,
+    "credentials_available": true
+  }
 }
