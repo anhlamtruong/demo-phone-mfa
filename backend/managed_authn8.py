@@ -96,6 +96,7 @@ class AuthN8Browser:
         self.source_confirmation_binding = None
         self.source_advanced = set()
         self.source_submission_issue = None
+        self.source_retrying_credentials = False
         self.source_settle_until = 0
         self.source_save_attempted = False
         self.source_meta_scope_approved = False
@@ -403,12 +404,12 @@ class AuthN8Browser:
         page = self.source_page
         body = page.locator("body").inner_text()
         lower = body.lower()
+        if time.monotonic() < self.source_settle_until: return {"state": "waiting"}
         if self.source_email_verification(lower): return {"state": "email_verification"}
         if self.source_submission_issue: return {"state": "attention", "issue": self.source_submission_issue}
         if "verify you are human" in lower or "captcha" in lower: return {"state": "attention", "issue": "humanCheck"}
-        if any(x in lower for x in ("incorrect password", "password is incorrect", "wrong password", "incorrect username", "invalid username or password")): return {"state": "attention", "issue": "credentialsRejected"}
+        if not self.source_retrying_credentials and any(x in lower for x in ("incorrect password", "password is incorrect", "wrong password", "incorrect username", "invalid username or password")): return {"state": "attention", "issue": "credentialsRejected"}
         if "incorrect code" in lower or "invalid authentication code" in lower: return {"state": "attention", "issue": "codeRejected"}
-        if time.monotonic() < self.source_settle_until: return {"state": "waiting"}
         if "verify your device" in lower or "device verification" in lower: return {"state": "attention", "issue": "unsupportedStep"}
         if self.source_service == "aws" and (urlsplit(page.url).hostname or "").endswith("signin.aws.amazon.com"):
             kind = "Root user" if self.aws_account["kind"] == "root" else "IAM user"
@@ -584,6 +585,7 @@ class AuthN8Browser:
             self.source_setup_seen = False; self.source_advanced = set()
             self.source_material_digest = None; self.source_confirmation_binding = None
             self.source_submission_issue = None; self.source_settle_until = 0
+            self.source_retrying_credentials = False
             self.source_save_attempted = False
             self.source_meta_scope_approved = False
             self.source_workspace_host = request.get("workspace_host")
@@ -610,6 +612,10 @@ class AuthN8Browser:
         if op == "source_open": return {"ok": True}
         if op == "source_focus": page.bring_to_front(); return {"ok": True}
         if op == "source_observe": return self.source_observe(request["identity"])
+        if op == "source_prepare_credential_retry":
+            self.source_submission_issue = None; self.source_settle_until = 0
+            self.source_retrying_credentials = True
+            return {"ok":True}
         if op == "source_password_setup":
             if self.source_service != "slack" or urlsplit(page.url).hostname != self.source_workspace_host: return {"ok": False}
             link = page.get_by_role("link", name="Need to create or reset your Slack password?", exact=True).filter(visible=True)
@@ -674,11 +680,8 @@ class AuthN8Browser:
                 except PlaywrightTimeoutError:
                     self.source_ensure(request)
                     if self.source_form() is not None: raise
-            body = page.locator("body").inner_text().lower()
-            if any(x in body for x in ("incorrect password", "password is incorrect", "wrong password", "incorrect username", "invalid username or password")):
-                self.source_submission_issue = "credentialsRejected"
-            elif "incorrect code" in body or "invalid authentication code" in body:
-                self.source_submission_issue = "codeRejected"
+            self.source_submission_issue = None
+            self.source_retrying_credentials = False
             self.source_settle_until = time.monotonic() + 2
             return {"ok": True}
         if op == "source_clear":

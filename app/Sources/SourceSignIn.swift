@@ -165,7 +165,7 @@ enum SourceSignInIssue: String, Equatable {
         case .contextChanged: return "Return to the service window opened by this run, then resume."
         case .humanCheck: return "Complete the service's human verification in the browser. The app will continue afterward."
         case .unsupportedStep: return "This service step needs attention in the browser. Complete it, then resume."
-        case .credentialsRejected: return "The service did not accept the assigned credentials. Automatic retry stopped."
+        case .credentialsRejected: return "The service did not accept this login. Enter an updated password to retry."
         case .codeRejected: return "The service did not accept the phone code. Automatic retry stopped."
         case .phoneNeeded: return "The app needs the matching phone code. Check phone harness, then resume."
         case .identityMismatch: return "The signed-in account is different from the assigned account."
@@ -238,6 +238,7 @@ protocol SourceSignInDriving: AnyObject {
     func setPlanner(_ planner: ScenePlanning)
     func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool
     func requestPasswordSetup(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
+    func prepareCredentialRetry(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
 }
 extension SourceSignInDriving {
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
@@ -248,6 +249,7 @@ extension SourceSignInDriving {
     func setPlanner(_ planner: ScenePlanning) {}
     func recoverUnknown(run: SourceBrowserRun, allowed: @escaping () -> Bool) -> Bool { false }
     func requestPasswordSetup(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
+    func prepareCredentialRetry(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
 }
 
 final class SourceSignInController {
@@ -286,7 +288,7 @@ final class SourceSignInController {
     init(run: SourceBrowserRun, credentials: SourceCredentials?, expiresAt: Date, driver: SourceSignInDriving,
          clock: @escaping () -> Date = Date.init, worker: DispatchQueue = DispatchQueue(label: "com.demo.mfa.source-signin"),
          usesImportedAuthenticator: Bool = false, readPhone: @escaping ReadPhone) throws {
-        try credentials?.validate(allowMissingPassword: run.service == .slack || run.service == .aws)
+        try credentials?.validate(allowMissingPassword: true)
         self.run = run; self.credentials = credentials; self.expectedIdentity = credentials?.identity ?? ""
         self.totpAccount = credentials?.totpAccount ?? credentials?.username ?? ""
         self.expiresAt = expiresAt; self.driver = driver; self.readPhone = readPhone; self.clock = clock; self.worker = worker
@@ -339,10 +341,18 @@ final class SourceSignInController {
     }
     func supplyCredentials(_ value: SourceCredentials) throws {
         try value.validate(allowMissingPassword: requestedForm == .username)
-        guard state == .paused(.credentialsNeeded) else { return }
+        let retrying = state == .paused(.credentialsRejected)
+        guard state == .paused(.credentialsNeeded) || retrying else { return }
         if !expectedIdentity.isEmpty && expectedIdentity.caseInsensitiveCompare(value.identity) != .orderedSame { throw ProvisioningClientError.invalidResponse }
         credentials = value; expectedIdentity = value.identity; totpAccount = value.totpAccount ?? value.username
-        requestedForm = nil; resume()
+        requestedForm = nil
+        if retrying {
+            attempted = []; submittedAt = [:]; submittedPassword = false
+            if !identityVerified { identityRequested = false }
+            settingsRequested = false; methodChoices = []
+            gate.set(true); driver.resumeActions(); waitingSince = nil
+            action { driver, run, allowed in driver.prepareCredentialRetry(run: run, allowed: allowed) }
+        } else { resume() }
     }
     func cancel() {
         driver.suspendActions()
@@ -421,6 +431,12 @@ final class SourceSignInController {
             if clock().timeIntervalSince(waitingSince!) > 30 { pause(.unsupportedStep) }
             else { update(.waiting) }
         case .needsAttention(let issue):
+            if issue == .credentialsRejected {
+                requestedForm = expectedIdentity.isEmpty ? .primary : .password
+                credentials = nil
+                pause(.credentialsRejected)
+                return
+            }
             if issue == .identityNeeded { requestedForm = .username; pause(.credentialsNeeded); return }
             if issue == .googleIdentityNeeded { requestedForm = .username; pause(.credentialsNeeded); return }
             if issue == .googleSignInNeeded {
@@ -429,7 +445,7 @@ final class SourceSignInController {
                 else { update(.waiting) }
                 return
             }
-            if [.credentialsRejected, .codeRejected, .identityMismatch].contains(issue) { stop(issue) }
+            if [.codeRejected, .identityMismatch].contains(issue) { stop(issue) }
             else { pause(issue) }
         case .form(let kind, let context):
             waitingSince = nil

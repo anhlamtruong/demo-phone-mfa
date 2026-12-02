@@ -20,6 +20,8 @@ private final class Driver: SourceSignInDriving {
     var choiceResult: SourceSignInPage?
     var focusAllowed = true
     var metaApprovals = 0
+    var credentialRetries = 0
+    var retryPage: SourceSignInPage?
     func observe(run: SourceBrowserRun, expectedIdentity: String) -> SourceSignInPage { page }
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         guard allowed() && page == .form(kind, context: context) else { return false }
@@ -30,6 +32,12 @@ private final class Driver: SourceSignInDriving {
         destinations.append(url); return true
     }
     func clearTransientPassword(run: SourceBrowserRun) { cleared += 1 }
+    func prepareCredentialRetry(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }
+        credentialRetries += 1
+        if let retryPage = retryPage { page = retryPage }
+        return true
+    }
     func focus(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), focusAllowed else { return false }
         focusCount += 1
@@ -73,7 +81,33 @@ struct SourceSignInTests {
         try slackSessionRequestsOnlyMissingPassword()
         try googleIdentityDoesNotRequestSlackPassword()
         try existingSessionWithoutCredentials()
+        try rejectedCredentialsWaitForAnExplicitReplacement()
         print("PASS: source sign-in sequencing, exact origins, TOTP on demand, context and cancellation guards")
+    }
+    static func rejectedCredentialsWaitForAnExplicitReplacement() throws {
+        for service in [SourceService.github, .google, .slack, .aws] {
+            let target = service == .aws ? AWSAccountSelection(kind: .iamUser, accountID: "123456789012", username: "fixture") : nil
+            let workspace = service == .slack ? "fixture.slack.com" : nil
+            let run = try SourceBrowserRun(service: service, profileDirectory: "Default", workspaceHost: workspace, awsAccount: target)
+            let identity = target?.identity ?? "fixture@example.invalid"
+            let driver = Driver(), context = UUID()
+            driver.page = .form(.primary, context: context)
+            let controller = try SourceSignInController(run: run,
+                credentials: SourceCredentials(username: target?.username ?? identity, password: "public-bad", identity: identity, workspaceHost: workspace, awsAccount: target),
+                expiresAt: Date().addingTimeInterval(600), driver: driver) { _,_,_ in preconditionFailure("No phone challenge") }
+            controller.tick(); eventually { driver.submissions.count == 1 }; pump()
+            driver.page = .needsAttention(.credentialsRejected); controller.tick()
+            eventually { controller.state == .paused(.credentialsRejected) }
+            for _ in 0..<3 { controller.tick(); pump() }
+            precondition(driver.submissions.count == 1 && controller.requestedForm == .password)
+            driver.retryPage = .form(.primary, context: context)
+            try controller.supplyCredentials(SourceCredentials(username: target?.username ?? identity, password: "public-replacement", identity: identity, workspaceHost: workspace, awsAccount: target))
+            eventually { driver.credentialRetries == 1 }; pump()
+            precondition(!controller.submittedPassword, "The replacement is not accepted before it is submitted")
+            controller.tick(); eventually { driver.submissions.count == 2 }
+            precondition(driver.destinations.isEmpty && controller.run.id == run.id, "Credential retry must keep the current browser run")
+            controller.cancel()
+        }
     }
     static func existingSessionWithoutCredentials() throws {
         for service in [SourceService.github, .google] {
@@ -207,7 +241,9 @@ struct SourceSignInTests {
         precondition(logins.count == 1 && logins[.github]?.password == "literal$(not-executed)")
         precondition(logins[.github]?.identity == "fixture")
         precondition(!String(describing: logins[.github]!).contains("literal"))
-        for invalid in ["GITHUB_USERNAME=fixture", "GITHUB_USERNAME=a\nGITHUB_USERNAME=b\nGITHUB_PASSWORD=x"] {
+        let partial = try SourceCredentialFile.parse(Data("GITHUB_USERNAME=fixture\n".utf8))
+        precondition(partial[.github]?.password == "", "A known username can reuse a session before asking for a password")
+        for invalid in ["GITHUB_PASSWORD=without-username", "GITHUB_USERNAME=a\nGITHUB_USERNAME=b\nGITHUB_PASSWORD=x"] {
             do { _ = try SourceCredentialFile.parse(Data(invalid.utf8)); preconditionFailure() } catch {}
         }
     }

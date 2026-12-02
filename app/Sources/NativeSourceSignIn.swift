@@ -44,6 +44,8 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private var verifiedAWSRun: UUID?
     private var verifiedAWSPage: AXUIElement?
     private let createdAt = Date()
+    private var retryingCredentials = false
+    private var resultSettlesAt = Date.distantPast
 
     private struct Page {
         let state: SourceSignInPage
@@ -208,8 +210,9 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
            lowercase.contains(where: { $0.contains("we've sent a confirmation code") && $0.contains("@") }) {
             return Page(state: .emailVerification)
         }
+        if Date() < resultSettlesAt { return Page(state: .waiting) }
         if lowercase.contains(where: { $0.contains("captcha") || $0.contains("verify you are human") }) { return Page(state: .needsAttention(.humanCheck)) }
-        if lowercase.contains(where: SourceCredentialResponse.isRejected) { return Page(state: .needsAttention(.credentialsRejected)) }
+        if !retryingCredentials && lowercase.contains(where: SourceCredentialResponse.isRejected) { return Page(state: .needsAttention(.credentialsRejected)) }
         if lowercase.contains(where: { $0.contains("incorrect code") || $0.contains("invalid authentication code") }) { return Page(state: .needsAttention(.codeRejected)) }
         let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && enabled($0) }
         let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) }
@@ -343,6 +346,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         let page = locate(run: run, expectedIdentity: expectedIdentity)
         FlowLog.shared.record(.browserObservation, service: run.service, run: run.id, reason: diagnostic, counts: diagnosticCounts)
         return page.state
+    }
+    func prepareCredentialRetry(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), boundFront(), let page = setupURL(run: run), run.permits(page) else { return false }
+        retryingCredentials = true; resultSettlesAt = .distantPast
+        priorFields = []; priorKind = nil; formContext = UUID()
+        return true
     }
     func chooseAuthenticator(run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         guard allowed(), boundFront() else { return false }
@@ -484,6 +493,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         FlowLog.shared.record(.browserSubmit, service: run.service, run: run.id, reason: "inputEntered")
         guard unchanged() else { return false }
         let result = clickCenter(submit, allowed: unchanged)
+        if result { retryingCredentials = false; resultSettlesAt = Date().addingTimeInterval(2) }
         FlowLog.shared.record(.browserSubmit, service: run.service, run: run.id, reason: result ? "submitClicked" : "inputInterrupted")
         return result
     }

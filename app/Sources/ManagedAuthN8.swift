@@ -205,6 +205,9 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
     }
     func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && run.permits(url) && call("navigate", ["url": url.absoluteString])?["ok"] as? Bool == true }
     func clearTransientPassword(run: SourceBrowserRun) { if run == self.run { _ = call("clear") } }
+    func prepareCredentialRetry(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        run == self.run && allowed() && call("prepare_credential_retry")?["ok"] as? Bool == true
+    }
     func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("authenticator")?["ok"] as? Bool == true }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("next")?["ok"] as? Bool == true }
     func prepareConfirmation(run: SourceBrowserRun, materialDigest: String, allowed: () -> Bool) -> Bool {

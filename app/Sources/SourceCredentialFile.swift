@@ -57,11 +57,11 @@ enum SourceCredentialFile {
                       let account = fields["AWS_ACCOUNT_ID"] else { throw ProvisioningClientError.invalidResponse }
                 aws = AWSAccountSelection(kind: kind, accountID: account, username: username)
                 try aws?.validate()
-            } else if password == nil { throw ProvisioningClientError.invalidResponse }
+            }
             let credentials = SourceCredentials(username: username, password: password ?? "",
                 identity: aws?.identity ?? fields[prefix + "_ACCOUNT_IDENTITY"] ?? username,
                 totpAccount: fields[prefix + "_DUO_ACCOUNT"], awsAccount: aws)
-            try credentials.validate(allowMissingPassword: service == .aws); result[service] = credentials
+            try credentials.validate(allowMissingPassword: true); result[service] = credentials
         }
         guard !result.isEmpty else { throw ProvisioningClientError.invalidResponse }
         return result

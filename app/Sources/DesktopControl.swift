@@ -191,7 +191,7 @@ extension DemoViewModel {
             ("keychain","Unlock saved assignment",keychainAccessChecked),("phone","Connect your iPhone",iphoneConnected)]
         var request:[String:Any]=["kind":"none"]
         if sourceLoginState == .paused(.sharedMetaAccount) { request=["kind":"metaScope","message":sourceLoginState.message] }
-        else if showSourceCredentials { request=["kind":"credentials","field":missingCredentialKind.rawValue,"service":activeSourceService?.rawValue ?? "","username":activeSourceService.flatMap { sourceLogins[$0]?.username } ?? ""] }
+        else if showSourceCredentials { request=["kind":"credentials","field":missingCredentialKind.rawValue,"service":activeSourceService?.rawValue ?? "","username":activeSourceService.flatMap { sourceLogins[$0]?.username } ?? "","message":sourceLoginState.message] }
         else if showSlackWorkspace { request=["kind":"workspace"] }
         else if showSlackPasswordSetup { request=["kind":"slackPassword","ready":slackPasswordSetupState == .ready,"message":slackPasswordSetupState.message] }
         else if showAWSAccount { request=["kind":"awsAccount","service":"aws","message":sourceLoginMessage] }
