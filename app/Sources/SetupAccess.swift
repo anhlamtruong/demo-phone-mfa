@@ -53,6 +53,12 @@ struct SetupAccessSnapshot {
 
     var permissionsReady: Bool { accessibility && screenRecording && appManagement && chromeProfile && keychain }
 
+    var observations: [(SetupAccessStep, Bool)] {
+        [(.accessibility, accessibility), (.screenRecording, screenRecording),
+         (.appManagement, appManagement), (.chromeProfile, chromeProfile),
+         (.keychain, keychain), (.phone, phone)]
+    }
+
     var next: SetupAccessStep {
         if !accessibility { return .accessibility }
         if !screenRecording { return .screenRecording }
@@ -64,28 +70,70 @@ struct SetupAccessSnapshot {
     }
 }
 
+enum SetupAccessAuditOutcome: String {
+    case requested, observedReady, observedMissing, paused, resumed, completed
+}
+
+enum SetupAccessAuditActor: String { case app, system }
+
+struct SetupAccessAuditEvent {
+    let runID: UUID
+    let step: SetupAccessStep
+    let outcome: SetupAccessAuditOutcome
+    let actor: SetupAccessAuditActor
+
+    var logFields: [String: String] {
+        ["run_id": runID.uuidString.lowercased(), "step_id": step.rawValue,
+         "outcome": outcome.rawValue, "actor": actor.rawValue]
+    }
+}
+
 final class SetupAccessCoordinator {
     private(set) var active = false
     private(set) var step: SetupAccessStep = .accessibility
     private var requested: Set<SetupAccessStep> = []
+    private var observations: [SetupAccessStep: Bool] = [:]
+    private var auditRunID = UUID()
     var onRequest: ((SetupAccessStep) -> Void)?
     var onUpdate: ((SetupAccessStep, Bool) -> Void)?
+    var onAudit: ((SetupAccessAuditEvent) -> Void)?
+
+    private func audit(_ outcome: SetupAccessAuditOutcome, step: SetupAccessStep, actor: SetupAccessAuditActor) {
+        onAudit?(SetupAccessAuditEvent(runID: auditRunID, step: step, outcome: outcome, actor: actor))
+    }
 
     func start(_ snapshot: SetupAccessSnapshot) {
+        auditRunID = UUID(); observations = [:]
         active = true; requested = []; refresh(snapshot)
     }
     func refresh(_ snapshot: SetupAccessSnapshot) {
         guard active else { return }
+        for (item, ready) in snapshot.observations where observations[item] != ready {
+            observations[item] = ready
+            audit(ready ? .observedReady : .observedMissing, step: item, actor: .system)
+        }
         step = snapshot.next
-        if step == .complete { active = false }
+        if step == .complete {
+            active = false
+            audit(.completed, step: .complete, actor: .app)
+        }
         onUpdate?(step, active)
         guard active, requested.insert(step).inserted else { return }
+        audit(.requested, step: step, actor: .app)
         onRequest?(step)
     }
     func retry(_ snapshot: SetupAccessSnapshot) {
         requested.remove(step)
-        if !active { active = true }
+        if !active {
+            active = true
+            audit(.resumed, step: snapshot.next, actor: .app)
+        }
         refresh(snapshot)
     }
-    func stop() { active = false; onUpdate?(step, false) }
+    func stop() {
+        guard active else { return }
+        active = false
+        audit(.paused, step: step, actor: .app)
+        onUpdate?(step, false)
+    }
 }
