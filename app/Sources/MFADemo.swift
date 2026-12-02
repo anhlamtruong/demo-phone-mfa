@@ -1704,7 +1704,7 @@ struct ContentView: View {
                 }
             }
         }
-        .onDisappear { if !DesktopControlHost.requested { vm.suspendVisibleWork() } }
+        .onDisappear { if !DesktopControlHost.shared.isAttached { vm.suspendVisibleWork() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             vm.refreshChecks()
         }

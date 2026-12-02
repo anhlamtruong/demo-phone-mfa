@@ -231,8 +231,8 @@ struct SourceSignInView: View {
             Divider()
             Button("Setup Checklist") { vm.pauseSourceSignIn(); vm.screen = .setup }
         }.padding(28).onDisappear { entry.password = "" }
-        .sheet(isPresented: $vm.showSourceCredentials) { RequestedSourceCredentials(vm: vm) }
-        .sheet(isPresented: $vm.showSlackWorkspace) { SlackWorkspaceEntry(vm: vm) }
-        .sheet(isPresented: $vm.showSlackPasswordSetup) { SlackPasswordSetupEntry(vm: vm) }
+        .sheet(isPresented: Binding(get: { vm.showSourceCredentials && !DesktopControlHost.shared.isAttached }, set: { vm.showSourceCredentials = $0 })) { RequestedSourceCredentials(vm: vm) }
+        .sheet(isPresented: Binding(get: { vm.showSlackWorkspace && !DesktopControlHost.shared.isAttached }, set: { vm.showSlackWorkspace = $0 })) { SlackWorkspaceEntry(vm: vm) }
+        .sheet(isPresented: Binding(get: { vm.showSlackPasswordSetup && !DesktopControlHost.shared.isAttached }, set: { vm.showSlackPasswordSetup = $0 })) { SlackPasswordSetupEntry(vm: vm) }
     }
 }

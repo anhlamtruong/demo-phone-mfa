@@ -32,6 +32,7 @@ final class DesktopControlHost {
     private var handled = Set<String>()
     private var orderedIDs: [String] = []
     private let worker = DispatchQueue(label:"com.demo.mfa.desktop-control")
+    var isAttached: Bool { descriptor >= 0 }
 
     func attach(_ model: DemoViewModel) -> Bool {
         guard Self.requested else { return false }
