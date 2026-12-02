@@ -339,7 +339,7 @@ class DemoViewModel: ObservableObject {
         self.enrollmentStore = enrollmentStore
         self.serviceCredentialStore = serviceCredentialStore
         self.useManagedAuthN8 = managedDestination
-        self.startup = StartupAutomation(enabled: managedDestination && !ProcessInfo.processInfo.arguments.contains("--setup-only"), service: StartupPreferences.service)
+        self.startup = StartupAutomation(enabled: managedDestination && !ProcessInfo.processInfo.arguments.contains("--setup-only"), service: DesktopControlHost.requested ? nil : StartupPreferences.service)
         self.checkpointStore = checkpointStore
         self.browserEnvironment = browserEnvironment
         self.sourceBrowserEnvironment = sourceBrowserEnvironment
@@ -1695,8 +1695,16 @@ struct ContentView: View {
         }
         .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
         .focusedSceneValue(\.openAssignedLink, { vm.showAssignedLinkPrompt() })
-        .onAppear { vm.startPollingChecks() }
-        .onDisappear { vm.suspendVisibleWork() }
+        .onAppear {
+            vm.startPollingChecks()
+            if DesktopControlHost.shared.attach(vm) {
+                DispatchQueue.main.async {
+                    NSApp.setActivationPolicy(.accessory)
+                    NSApp.windows.first(where:{$0.title == "MFA Onboarding"})?.orderOut(nil)
+                }
+            }
+        }
+        .onDisappear { if !DesktopControlHost.requested { vm.suspendVisibleWork() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             vm.refreshChecks()
         }

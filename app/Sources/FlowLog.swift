@@ -10,6 +10,7 @@ enum FlowEvent: String {
     case browserDriver
     case managedBrowser
     case aiPlan
+    case desktopControl
 }
 
 final class FlowLog {
