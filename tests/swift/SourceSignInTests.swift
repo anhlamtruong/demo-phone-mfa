@@ -196,8 +196,10 @@ struct SourceSignInTests {
         precondition(vm.screen == .serviceSignIn && opened.count == 1 && opened[0].service == .github)
         vm.selectedProfileID = "Profile 2"
         precondition(vm.sourceLoginState == .paused(.contextChanged))
+        vm.showSourceCredentials = true; vm.showSlackWorkspace = true
         vm.cancelSourceSignIn()
         precondition(vm.sourceLoginState == .cancelled)
+        precondition(!vm.showSourceCredentials && !vm.showSlackWorkspace && !vm.showAWSAccount)
     }
     static func credentialIntake() throws {
         let bytes = Data("AUTHN8_PASSWORD=ignored\nGITHUB_USERNAME=fixture\nGITHUB_PASSWORD='literal$(not-executed)'\n".utf8)

@@ -1300,6 +1300,8 @@ class DemoViewModel: ObservableObject {
     func cancelSourceSignIn() {
         cancelSlackPasswordSetup()
         showAWSAccount = false
+        showSourceCredentials = false
+        showSlackWorkspace = false
         startup.stop()
         if let service = activeSourceService { pendingCredentialSave.removeValue(forKey: service) }
         sourceSignInController?.cancel()
