@@ -429,7 +429,8 @@ class DemoViewModel: ObservableObject {
     }
 
     func restoreAssignmentAfterSetupIfReady() {
-        guard !setupAccessActive, !setupAccessPaused, !triedRestoringEnrollment, accessibilityOK, screenRecordingOK, chromeProfileAccessOK else { return }
+        guard !setupAccessActive, !setupAccessPaused, !triedRestoringEnrollment, accessibilityOK, screenRecordingOK,
+              appManagementGranted == true, chromeProfileAccessOK else { return }
         restoreAssignedProvisioning()
     }
 
@@ -754,7 +755,8 @@ class DemoViewModel: ObservableObject {
 
     func startPollingChecks() {
         checkTimer?.invalidate()
-        if !didRequestMirroring && !setupAccessPaused { openPhoneMirroring() }
+        // SetupAccessCoordinator opens Mirroring when the phone step is reached.
+        // Polling must not open another setup surface ahead of the current permission.
         phoneMonitor.start()
         restoreSourceLogins()
         if SetupAccessPreferences.shouldResume && !setupAccessPaused { startAccessSetup() }
