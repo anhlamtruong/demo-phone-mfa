@@ -173,6 +173,7 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
             openAttempted = true
             var fields: [String: Any] = ["service": run.service.rawValue, "url": run.startURL.absoluteString]
             if let workspace = run.workspaceHost { fields["workspace_host"] = workspace }
+            if let aws = run.awsAccount { fields["aws_account"] = ["kind": aws.kind.rawValue, "accountID": aws.accountID, "username": aws.username] }
             opened = call("open", fields)?["ok"] as? Bool == true
         }
         guard opened else { return .waiting }
@@ -202,7 +203,7 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
     func submit(_ kind: SourceFormKind, values: [String], run: SourceBrowserRun, context: UUID, allowed: () -> Bool) -> Bool {
         run == self.run && context == self.context && allowed() && call("submit", ["kind": kind.rawValue, "values": values])?["ok"] as? Bool == true
     }
-    func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && run.service.permits(url) && call("navigate", ["url": url.absoluteString])?["ok"] as? Bool == true }
+    func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && run.permits(url) && call("navigate", ["url": url.absoluteString])?["ok"] as? Bool == true }
     func clearTransientPassword(run: SourceBrowserRun) { if run == self.run { _ = call("clear") } }
     func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("authenticator")?["ok"] as? Bool == true }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("next")?["ok"] as? Bool == true }
@@ -221,6 +222,13 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
         return .waiting
     }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { run == self.run && call("contains", ["code": code])?["matches"] as? Bool == true }
+    func confirmationCodeCount(run: SourceBrowserRun) -> Int { run.service == .aws ? 2 : 1 }
+    func confirmationContains(codes: [String], run: SourceBrowserRun) -> Bool {
+        run == self.run && call("contains_codes", ["codes": codes])?["matches"] as? Bool == true
+    }
+    func fillConfirmationCodes(_ codes: [String], run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        run == self.run && allowed() && call("fill_confirmation_codes", ["codes": codes])?["ok"] as? Bool == true
+    }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { run == self.run && call("confirmation_locked")?["locked"] as? Bool == true }
     func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         run == self.run && allowed() && call("save_confirmation")?["ok"] as? Bool == true

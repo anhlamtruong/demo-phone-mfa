@@ -11,6 +11,14 @@ RECORD = "00000000-0000-4000-8000-000000001234"
 
 
 class RecordOTPTests(unittest.TestCase):
+    def test_aws_uses_the_same_assigned_group_record_boundary(self):
+        api = Mock(); api.imported_code.return_value = {"record_id": RECORD, "code": "123456"}
+        broker = handler.Broker(RecordStore(), api, clock=lambda: 1500)
+        request = self.request(); request["body"] = json.dumps({"run_id": RUN1, "name": "AWS · MFA transfer 1234abcd"})
+        result = broker.handle(request, require_authorizer=True)
+        self.assertEqual(result["name"], "AWS · MFA transfer 1234abcd")
+        self.assertEqual(result["record_id"], RECORD)
+
     def request(self):
         request = event(handler.RECORD_OTP_PATH)
         request["body"] = json.dumps({"run_id": RUN1, "name": NAME})

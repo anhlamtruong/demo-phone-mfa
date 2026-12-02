@@ -259,7 +259,7 @@ def read_source_code(request, timeout=300):
     if not isinstance(request, dict) or set(request) != {"request_id", "service", "account"}:
         raise ValueError("invalid_code_request")
     if (not isinstance(request["request_id"], str) or not isinstance(request["service"], str)
-            or str(UUID(request["request_id"])) != request["request_id"] or request["service"] not in {"facebook", "github", "google"}
+            or str(UUID(request["request_id"])) != request["request_id"] or request["service"] not in {"facebook", "github", "google", "aws"}
             or not isinstance(request["account"], str) or not 0 < len(request["account"]) <= 320
             or any(ord(c) < 32 for c in request["account"])):
         raise ValueError("invalid_code_request")

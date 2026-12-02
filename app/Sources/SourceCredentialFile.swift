@@ -31,8 +31,8 @@ enum SourceCredentialFile {
     }
     static func parse(_ data: Data) throws -> [SourceService: SourceCredentials] {
         guard data.count <= 65536, let text = String(data: data, encoding: .utf8) else { throw ProvisioningClientError.invalidResponse }
-        let prefixes: [SourceService: String] = [.facebook: "FB", .github: "GITHUB", .slack: "SLACK", .google: "GOOGLE"]
-        let names = Set(prefixes.values.flatMap { prefix in ["USERNAME", "PASSWORD", "ACCOUNT_IDENTITY", "DUO_ACCOUNT"].map { prefix + "_" + $0 } })
+        let prefixes: [SourceService: String] = [.facebook: "FB", .github: "GITHUB", .slack: "SLACK", .google: "GOOGLE", .aws: "AWS"]
+        let names = Set(prefixes.values.flatMap { prefix in ["USERNAME", "PASSWORD", "ACCOUNT_IDENTITY", "DUO_ACCOUNT"].map { prefix + "_" + $0 } }).union(["AWS_ACCOUNT_ID", "AWS_USER_TYPE"])
         var fields: [String: String] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -50,10 +50,18 @@ enum SourceCredentialFile {
         for (service, prefix) in prefixes {
             let username = fields[prefix + "_USERNAME"], password = fields[prefix + "_PASSWORD"]
             if username == nil && password == nil { continue }
-            guard let username = username, let password = password else { throw ProvisioningClientError.invalidResponse }
-            let credentials = SourceCredentials(username: username, password: password,
-                identity: fields[prefix + "_ACCOUNT_IDENTITY"] ?? username, totpAccount: fields[prefix + "_DUO_ACCOUNT"])
-            try credentials.validate(); result[service] = credentials
+            guard let username = username else { throw ProvisioningClientError.invalidResponse }
+            var aws: AWSAccountSelection?
+            if service == .aws {
+                guard let kind = fields["AWS_USER_TYPE"].flatMap(AWSAccountSelection.Kind.init(rawValue:)),
+                      let account = fields["AWS_ACCOUNT_ID"] else { throw ProvisioningClientError.invalidResponse }
+                aws = AWSAccountSelection(kind: kind, accountID: account, username: username)
+                try aws?.validate()
+            } else if password == nil { throw ProvisioningClientError.invalidResponse }
+            let credentials = SourceCredentials(username: username, password: password ?? "",
+                identity: aws?.identity ?? fields[prefix + "_ACCOUNT_IDENTITY"] ?? username,
+                totpAccount: fields[prefix + "_DUO_ACCOUNT"], awsAccount: aws)
+            try credentials.validate(allowMissingPassword: service == .aws); result[service] = credentials
         }
         guard !result.isEmpty else { throw ProvisioningClientError.invalidResponse }
         return result

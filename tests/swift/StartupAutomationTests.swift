@@ -24,6 +24,17 @@ struct StartupAutomationTests {
         startup = StartupAutomation(enabled: true, service: .github)
         startup.didStartService()
         precondition(next(true, true, true, true) == nil)
+        startup = StartupAutomation(enabled: true)
+        for service in SourceService.migrationOrder {
+            startup.selectService(service)
+            precondition(next(true, true, true, true, true, true) == nil, "An active service must not overlap the next one")
+            precondition(next(true, true, true, true) == .startService(service))
+            precondition(next(true, true, true, true) == nil)
+        }
+        startup.stop(); startup.selectService(.github)
+        precondition(next(true, true, true, true) == nil)
+        startup.resume()
+        precondition(next(true, true, true, true) == .startService(.github))
 
         let name = "MFAOnboarding-fixture-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!

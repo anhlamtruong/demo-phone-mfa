@@ -4,6 +4,10 @@ struct AuthN8RecordCode: CustomStringConvertible, CustomDebugStringConvertible {
     let recordID: UUID
     let name: String
     let value: String
+    let observedAt: Date
+    init(recordID: UUID, name: String, value: String, observedAt: Date = Date()) {
+        self.recordID = recordID; self.name = name; self.value = value; self.observedAt = observedAt
+    }
     var description: String { "AuthN8RecordCode(redacted)" }
     var debugDescription: String { description }
 }
@@ -29,6 +33,7 @@ extension AuthN8ProvisioningClient {
               value.observed_at < value.expires_at, value.code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil else {
             throw ProvisioningClientError.invalidResponse
         }
-        return AuthN8RecordCode(recordID: value.record_id, name: name, value: value.code)
+        return AuthN8RecordCode(recordID: value.record_id, name: name, value: value.code,
+                                observedAt: Date(timeIntervalSince1970: value.observed_at))
     }
 }

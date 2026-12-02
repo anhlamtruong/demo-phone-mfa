@@ -59,12 +59,27 @@ def source_url_allowed(url, service):
     value = urlsplit(url)
     allowed = value.hostname in SOURCE_HOSTS.get(service, set())
     if service == "slack": allowed = value.hostname == "slack.com" or bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*\.slack\.com", value.hostname or ""))
+    if service == "aws":
+        allowed = value.hostname in {"console.aws.amazon.com", "signin.aws.amazon.com"} or bool(re.fullmatch(
+            r"(?:[a-z]{2}(?:-gov)?-[a-z]+-[0-9]\.(?:console|signin)|[0-9]{12}\.signin)\.aws\.amazon\.com", value.hostname or ""))
     return value.scheme == "https" and allowed and not value.username and not value.password and value.port in (None, 443)
 
 
 def trusted(url):
     parts = urlsplit(url)
     return parts.scheme == "https" and parts.hostname == "authn8.com" and not parts.username and not parts.password and parts.port in (None, 443)
+
+
+def validate_aws_account(target):
+    if (not isinstance(target, dict) or set(target) != {"kind", "accountID", "username"} or
+            target["kind"] not in {"root", "iamUser"} or not isinstance(target["accountID"], str) or
+            not re.fullmatch(r"[0-9]{12}", target["accountID"]) or not isinstance(target["username"], str) or
+            not 0 < len(target["username"]) <= 320):
+        raise ValueError("invalid_aws_account")
+    if (target["kind"] == "iamUser" and not re.fullmatch(r"[A-Za-z0-9_+=,.@-]{1,64}", target["username"]) or
+            target["kind"] == "root" and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", target["username"])):
+        raise ValueError("invalid_aws_account")
+    return dict(target)
 
 
 class AuthN8Browser:
@@ -86,6 +101,22 @@ class AuthN8Browser:
         self.source_meta_scope_approved = False
         self.source_workspace_host = None
         self.source_plan = None
+        self.aws_account = None
+        self.aws_identity_verified = False
+
+    def aws_security_page(self):
+        value = urlsplit(self.source_page.url)
+        return (source_url_allowed(self.source_page.url, "aws") and
+                (value.hostname == "console.aws.amazon.com" or value.hostname.endswith(".console.aws.amazon.com")) and
+                ("security_credentials" in value.fragment or "security_credentials" in value.path))
+
+    def aws_identity_match(self, body):
+        arns = set(re.findall(r"arn:aws(?:-us-gov|-cn)?:iam::[0-9]{12}:(?:root|user/[A-Za-z0-9_+=,.@/-]+)", body))
+        if not arns: return None
+        if len(arns) != 1 or not self.aws_account: return False
+        arn = next(iter(arns)); target = self.aws_account
+        if target["kind"] == "root": return arn == "arn:aws:iam::" + target["accountID"] + ":root"
+        return arn.startswith("arn:aws:iam::" + target["accountID"] + ":user/") and arn.rsplit("/", 1)[-1] == target["username"]
 
     def check(self):
         if self.cancelled.is_set(): raise ValueError("paused")
@@ -310,6 +341,14 @@ class AuthN8Browser:
             raise ValueError("untrusted_source")
         if self.source_service == "slack" and urlsplit(self.source_page.url).hostname not in {self.source_workspace_host, "slack.com", "app.slack.com"}:
             raise ValueError("untrusted_source")
+        if self.source_service == "aws":
+            host = urlsplit(self.source_page.url).hostname or ""
+            account = host.split(".")[0]
+            if re.fullmatch(r"[0-9]{12}", account) and account != self.aws_account["accountID"]:
+                raise ValueError("untrusted_source")
+            if self.aws_security_page() and self.aws_identity_match(self.source_page.locator("body").inner_text()) is False:
+                self.aws_identity_verified = False
+                raise ValueError("untrusted_source")
         if self.source_confirmation_binding and self.source_confirmation_binding["url"] != self.source_page.url:
             self.source_confirmation_binding = None
             self.source_material_digest = None
@@ -322,18 +361,19 @@ class AuthN8Browser:
         login = (self.source_service == "github" and (path in ("/login", "/session") or path.startswith("/sessions/two-factor") or "confirm access" in body)) or \
             (self.source_service == "google" and urlsplit(page.url).hostname == "accounts.google.com") or \
             (self.source_service == "facebook" and any(p in path for p in ("login", "checkpoint", "two_step", "auth_platform"))) or \
-            (self.source_service == "slack" and ("signin" in path or "checkcookie" in path or path == "/sudo" or ("2fa" in path and "confirm your password" in body)))
+            (self.source_service == "slack" and ("signin" in path or "checkcookie" in path or path == "/sudo" or ("2fa" in path and "confirm your password" in body))) or \
+            (self.source_service == "aws" and (urlsplit(page.url).hostname or "").endswith("signin.aws.amazon.com"))
         if not login or "scan the qr" in body or "set up your authenticator" in body: return None
         def one(selectors):
             for selector in selectors:
                 loc = page.locator(selector).filter(visible=True)
                 if loc.count() == 1: return loc
             return None
-        user = one(["input#login_field", "input[name=email]", "input[type=email]", "input[autocomplete=username]"])
+        user = one(["input#login_field", "input[name=email]", "input[type=email]", "input[autocomplete=username]", "input[name=username]", "input#username"])
         password = one(["input[type=password]"])
-        code = one(["input[autocomplete=one-time-code]", "input[name=otp]", "input[name=app_otp]", "input[name=approvals_code]"])
+        code = one(["input[autocomplete=one-time-code]", "input[name=otp]", "input[name=app_otp]", "input[name=approvals_code]", "input[name=mfaCode]", "input#mfaCode"])
         if code is None:
-            loc = page.get_by_role("textbox", name=re.compile(r"^(?:Enter (?:the )?(?:verification )?code|Authentication code|Verification code|Code|Login code|6.digit code)$", re.I)).filter(visible=True)
+            loc = page.get_by_role("textbox", name=re.compile(r"^(?:Enter (?:the )?(?:verification )?code|Authentication code|Verification code|Code|Login code|6.digit code|MFA code|MFA token)$", re.I)).filter(visible=True)
             if loc.count() == 1: code = loc
         submit_scope = page
         anchor = code if code is not None else password if password is not None else user
@@ -370,6 +410,11 @@ class AuthN8Browser:
         if "incorrect code" in lower or "invalid authentication code" in lower: return {"state": "attention", "issue": "codeRejected"}
         if time.monotonic() < self.source_settle_until: return {"state": "waiting"}
         if "verify your device" in lower or "device verification" in lower: return {"state": "attention", "issue": "unsupportedStep"}
+        if self.source_service == "aws" and (urlsplit(page.url).hostname or "").endswith("signin.aws.amazon.com"):
+            kind = "Root user" if self.aws_account["kind"] == "root" else "IAM user"
+            radio = page.get_by_role("radio", name=kind, exact=True).filter(visible=True)
+            if radio.count() == 1 and not radio.is_checked():
+                radio.check(); return {"state":"waiting"}
         if self.source_service == "slack":
             password_path = page.get_by_role("link", name=re.compile(r"sign in with (?:a |your )?password|use (?:a |your )?password", re.I)).filter(visible=True)
             if password_path.count() == 1 and "password-method" not in self.source_advanced:
@@ -378,6 +423,18 @@ class AuthN8Browser:
         form = self.source_form()
         if form: return {"state": "form", "kind": form[0]}
         url = urlsplit(page.url)
+        if self.source_service == "aws":
+            if self.aws_security_page():
+                match = self.aws_identity_match(body)
+                if match is False:
+                    self.aws_identity_verified = False
+                    return {"state":"attention", "issue":"identityMismatch"}
+                if match is True:
+                    self.aws_identity_verified = True
+                    target = self.aws_account
+                    return {"state":"observed_identity", "identity":"aws:"+target["kind"]+":"+target["accountID"]+":"+target["username"].lower()}
+                return {"state":"mfa"} if self.aws_identity_verified else {"state":"waiting"}
+            return {"state":"waiting"} if (url.hostname or "").endswith("signin.aws.amazon.com") else {"state":"session"}
         if self.source_service == "slack":
             if "single sign-on" in lower and ("required" in lower or "sign in with" in lower):
                 return {"state":"attention", "issue":"managedBySSO"}
@@ -414,6 +471,18 @@ class AuthN8Browser:
                 return {"state": "attention", "issue": "sharedMetaAccount"}
             return {"state": "mfa"}
         if url.path.rstrip("/") == identity_paths[self.source_service].rstrip("/"):
+            if not identity and self.source_service in {"github", "google"}:
+                if self.source_service == "github":
+                    links = page.get_by_role("link", name=re.compile(r"^(?:Go to your personal profile|Your profile)$", re.I)).filter(visible=True)
+                    destinations = [urlsplit(node.get_attribute("href") or "") for node in links.all()]
+                    profiles = {url.path.strip("/") for url in destinations if url.hostname in (None, "github.com") and url.scheme in ("", "https")}
+                    profiles = {name for name in profiles if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", name)}
+                    if len(profiles) == 1: return {"state":"observed_identity", "identity":profiles.pop()}
+                if self.source_service == "google":
+                    labels = [node.get_attribute("aria-label") or "" for node in page.locator('[aria-label*="Google Account"]').filter(visible=True).all()]
+                    emails = {value.lower() for value in re.findall(r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+", " ".join(labels), re.I)}
+                    if len(emails) == 1: return {"state":"observed_identity", "identity":emails.pop()}
+                return {"state":"attention", "issue":"identityNeeded"}
             if "@" in identity:
                 emails = set(re.findall(r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+", body, re.I))
                 return {"state": "identity", "matches": identity.lower() in {v.lower() for v in emails}}
@@ -430,7 +499,13 @@ class AuthN8Browser:
         return field if field.count() == 1 else None
 
     def confirmation_button_name(self):
-        return "Verify Code" if self.source_service == "slack" else "Verify" if self.source_service == "google" else "Save"
+        return "Verify Code" if self.source_service == "slack" else "Verify" if self.source_service == "google" else "Add MFA" if self.source_service == "aws" else "Save"
+
+    def aws_confirmation_fields(self):
+        if not self.aws_identity_verified or not self.aws_security_page(): return None
+        first = self.source_page.get_by_label(re.compile(r"^MFA code 1$", re.I)).filter(visible=True)
+        second = self.source_page.get_by_label(re.compile(r"^MFA code 2$", re.I)).filter(visible=True)
+        return [first, second] if first.count() == second.count() == 1 else None
 
     def google_confirmation_ready(self):
         binding = self.source_confirmation_binding
@@ -479,6 +554,11 @@ class AuthN8Browser:
         # A disabled field alone can mean loading or an error. Require the
         # same captured setup, a complete code, and an enabled final Save.
         # This is only readiness for the tester's Save, never success proof.
+        if self.source_service == "aws":
+            fields = self.aws_confirmation_fields()
+            button = self.source_page.get_by_role("button", name="Add MFA", exact=True).filter(visible=True)
+            return (self.source_setup_seen and fields is not None and
+                    all(re.fullmatch(r"\d{6}", f.input_value()) for f in fields) and button.count() == 1 and button.is_enabled())
         if not self.source_setup_seen or self.source_service not in {"github","slack","google"} or self.source_form() is not None:
             return False
         if self.source_service == "google" and not self.google_confirmation_ready(): return False
@@ -496,8 +576,9 @@ class AuthN8Browser:
             self.check()
             from uuid import UUID
             run = str(UUID(request["run"]))
-            if request["service"] not in {"github", "google", "facebook", "slack"}: raise ValueError("invalid_service")
+            if request["service"] not in {"github", "google", "facebook", "slack", "aws"}: raise ValueError("invalid_service")
             if not source_url_allowed(request["url"], request["service"]): raise ValueError("untrusted_destination")
+            aws = validate_aws_account(request.get("aws_account")) if request["service"] == "aws" else None
             if self.source_context: self.source_context.close()
             self.source_run, self.source_service = run, request["service"]
             self.source_setup_seen = False; self.source_advanced = set()
@@ -506,6 +587,7 @@ class AuthN8Browser:
             self.source_save_attempted = False
             self.source_meta_scope_approved = False
             self.source_workspace_host = request.get("workspace_host")
+            self.aws_account = aws; self.aws_identity_verified = False
             if self.source_service == "slack" and not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.slack\.com", self.source_workspace_host or ""):
                 raise ValueError("invalid_workspace")
             self.source_context = self.browser.new_context(no_viewport=True, accept_downloads=False)
@@ -514,6 +596,7 @@ class AuthN8Browser:
                 if frame == self.source_page.main_frame:
                     self.source_material_digest = None
                     self.source_confirmation_binding = None
+                    self.aws_identity_verified = False
             self.source_page.on("framenavigated", navigation)
             self.source_page.set_default_timeout(7000)
             def scope(route):
@@ -535,7 +618,7 @@ class AuthN8Browser:
             return {"ok": True}
         if op == "source_plan_controls":
             from uuid import uuid4
-            forbidden = re.compile(r"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|verify code|password|passkey", re.I)
+            forbidden = re.compile(r"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|\bverify\b|add mfa|enable mfa|password|passkey", re.I)
             controls, nodes = [], {}
             for role in ("button", "link"):
                 for node in page.get_by_role(role).filter(visible=True).all():
@@ -603,6 +686,17 @@ class AuthN8Browser:
             if passwords.count() == 1: passwords.fill("")
             return {"ok": True}
         if op in ("source_authenticator", "source_next"):
+            if self.source_service == "aws":
+                if not self.aws_identity_verified or not self.aws_security_page(): return {"ok":False}
+                name = page.get_by_label(re.compile(r"^Device name$", re.I)).filter(visible=True)
+                if name.count() == 1 and not name.input_value():
+                    name.fill("AuthN8-"+self.source_run[:8]); return {"ok":True}
+                radio = page.get_by_role("radio", name="Authenticator app", exact=True).filter(visible=True)
+                if radio.count() == 1 and not radio.is_checked(): radio.check(); return {"ok":True}
+                choices = r"^(?:Assign MFA device|Show QR code|Next)$"
+                action = page.get_by_role("button", name=re.compile(choices, re.I)).filter(visible=True)
+                if action.count() != 1: return {"ok":False}
+                action.click(); return {"ok":True}
             labels = r"^(?:Edit Authenticator app|Authenticator|Authenticator app|Authentication app)$" if op == "source_authenticator" else r"^(?:Set up authenticator|Set up authenticator app|Add authenticator app|Change authenticator app|Use your authenticator app)$"
             if self.source_service == "facebook" and op == "source_authenticator":
                 if self.source_shared_meta_account() and not self.source_meta_scope_approved: return {"ok": False}
@@ -620,6 +714,16 @@ class AuthN8Browser:
             if self.source_service == "google" and not self.google_confirmation_ready(): return {"matches": False}
             values = page.locator("input:visible").evaluate_all("els => els.map(el => el.value)")
             return {"matches": sum(v.replace(" ", "") == code for v in values) == 1}
+        if op in ("source_contains_codes", "source_fill_confirmation_codes"):
+            codes = request.get("codes")
+            fields = self.aws_confirmation_fields() if self.source_service == "aws" else None
+            if (not self.source_setup_seen or fields is None or not isinstance(codes, list) or len(codes) != 2 or
+                    codes[0] == codes[1] or not all(isinstance(c, str) and re.fullmatch(r"\d{6}", c) for c in codes)):
+                return {"matches":False} if op == "source_contains_codes" else {"ok":False}
+            if op == "source_fill_confirmation_codes":
+                for field, code in zip(fields, codes): self.source_ensure(request); field.fill(code)
+            matches = all(field.input_value() == code for field, code in zip(fields, codes))
+            return {"matches":matches} if op == "source_contains_codes" else {"ok":matches}
         if op == "source_confirmation_locked":
             return {"locked": self.confirmation_locked_for_save()}
         if op == "source_prepare_confirmation":
@@ -647,6 +751,11 @@ class AuthN8Browser:
             return {"ok": field.input_value().replace(" ", "") == code}
         if op == "source_setup":
             body = page.locator("body").inner_text().lower()
+            if self.source_service == "aws":
+                if not self.aws_identity_verified or not self.aws_security_page() or self.aws_identity_match(page.locator("body").inner_text()) is False:
+                    return {"state":"waiting"}
+                if self.source_save_attempted and "mfa" in body and ("successfully" in body or "assigned" in body):
+                    return {"state":"accepted"}
             if self.source_email_verification(body): return {"state": "email_verification"}
             if self.source_setup_seen and ("two-factor authentication updated" in body or ("successfully" in body and ("authenticator" in body or "two-factor" in body))): return {"state": "accepted"}
             if self.source_save_attempted and self.source_service == "slack" and ("backup codes" in body or "two-factor authentication is active" in body):

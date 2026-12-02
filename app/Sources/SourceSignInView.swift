@@ -209,7 +209,9 @@ struct SourceSignInView: View {
                         if vm.transferState == .awaitingConfirmation || vm.transferState == .awaitingOriginalWindow || vm.transferState == .readyToConfirm {
                             HStack {
                                 if vm.transferState == .awaitingConfirmation { Button("Retry automatic fill") { vm.fillTransferCode() } }
-                                Button("Copy fresh AuthN8 code") { vm.copyTransferCode() }
+                                if vm.activeSourceService != .aws {
+                                    Button("Copy fresh AuthN8 code") { vm.copyTransferCode() }
+                                }
                                 Button("Refresh code") { vm.refreshTransferCode() }
                                 if vm.transferState != .awaitingOriginalWindow { Button("Check service result") { vm.checkTransferResult() } }
                             }

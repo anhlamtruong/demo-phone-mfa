@@ -27,6 +27,11 @@ struct StartupAutomation {
         return .startService(service)
     }
     mutating func stop() { stopped = true }
+    mutating func resume() { stopped = false }
+    mutating func selectService(_ next: SourceService?) {
+        guard next != service else { return }
+        service = next; startedService = false
+    }
     mutating func didStartService() { startedService = true }
 }
 

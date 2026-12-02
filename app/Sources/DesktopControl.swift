@@ -10,7 +10,7 @@ struct DesktopControlRequest: Decodable, CustomStringConvertible {
     let username: String?
     let password: String?
     let confirmation: String?
-    static let actions: Set<String> = ["snapshot", "setup", "setup-pause", "setup-resume", "reveal-app", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "authn8-private", "authn8-profile", "extension-setup", "assignment", "service-start", "service-credentials", "credentials", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-repeat", "transfer-restart", "transfer-refresh", "transfer-retry", "transfer-copy", "meta-scope", "shutdown"]
+    static let actions: Set<String> = ["snapshot", "setup", "setup-pause", "setup-resume", "reveal-app", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "authn8-private", "authn8-profile", "extension-setup", "assignment", "service-start", "service-credentials", "credentials", "aws-account", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-repeat", "transfer-restart", "transfer-refresh", "transfer-retry", "transfer-copy", "meta-scope", "shutdown"]
     static func parse(_ data: Data) throws -> DesktopControlRequest {
         guard data.count <= 32768, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
               Set(object.keys).isSubset(of:["id","action","service","value","username","password","confirmation"]) else { throw Failure.invalid }
@@ -134,12 +134,13 @@ final class DesktopControlHost {
         case "assignment":
             guard let raw=request.value,let url=URL(string:raw) else { return failure(request) };vm.acceptOnboardingURL(url)
         case "service-start":
-            guard let service=service,!vm.transferBusy else { return failure(request) };vm.beginSourceSignIn(service,transferAfterSignIn:true,saveAutomatically:true)
+            guard let service=service,!vm.transferBusy else { return failure(request) };vm.startServiceFlow(service)
         case "service-credentials":
             guard let service=service,let username=request.username,let password=request.password else { return failure(request) };vm.setSourceLogin(service,username:username,password:password)
         case "credentials":
             guard let password=request.password else { return failure(request) };vm.supplyRequestedCredentials(username:request.username ?? "",password:password)
         case "slack-workspace": guard let value=request.value else { return failure(request) };vm.selectSlackWorkspace(value)
+        case "aws-account": guard let value=request.value else { return failure(request) };vm.selectAWSAccount(value)
         case "slack-password-start": vm.startSlackPasswordSetup()
         case "slack-password-submit":
             guard let password=request.password,let confirmation=request.confirmation else { return failure(request) };vm.submitSlackPasswordSetup(password:password,confirmation:confirmation)
@@ -193,11 +194,12 @@ extension DemoViewModel {
         else if showSourceCredentials { request=["kind":"credentials","field":missingCredentialKind.rawValue,"service":activeSourceService?.rawValue ?? "","username":activeSourceService.flatMap { sourceLogins[$0]?.username } ?? ""] }
         else if showSlackWorkspace { request=["kind":"workspace"] }
         else if showSlackPasswordSetup { request=["kind":"slackPassword","ready":slackPasswordSetupState == .ready,"message":slackPasswordSetupState.message] }
+        else if showAWSAccount { request=["kind":"awsAccount","service":"aws","message":sourceLoginMessage] }
         return ["version":1,"access":access.map {["id":$0.0,"title":$0.1,"ready":$0.2]},
                 "setupMessage":setupAccessMessage,"setupActive":setupAccessActive,"setupPaused":setupAccessPaused,"phoneMessage":phoneSetupStatus,"authn8Ready":testerIdentityVerified,"authn8CanResume":signInState.canResume,
                 "assignmentReady":credentialsProvisioned,"assignmentMessage":provisioningMessage,"authn8Message":authn8Status,"browserMode":authn8ModeLabel,"managedBrowser":useManagedAuthN8,"extensionReady":extensionInstalled,
                 "profiles":chromeProfiles.map {["id":$0.id,"name":$0.name]},"selectedProfile":selectedProfileID,
-                "services":SourceService.allCases.map { ["id":$0.rawValue,"name":$0.name,"message":sourceProgressMessage($0),"verified":hasVerifiedAuthenticator($0),"imported":hasImportedAuthenticator($0),"hasCredentials":sourceLogins[$0] != nil] },
+                "services":SourceService.migrationOrder.map { ["id":$0.rawValue,"name":$0.name,"message":sourceProgressMessage($0),"verified":hasVerifiedAuthenticator($0),"imported":hasImportedAuthenticator($0),"hasCredentials":sourceLogins[$0] != nil] },
                 "activeService":activeSourceService?.rawValue ?? "","sourceMessage":sourceLoginState.message,"transferMessage":transferState.message,
                 "transferPhase":String(describing:transferState),"sourcePhase":String(describing:sourceLoginState),
                 "busy":transferBusy,"request":request,"canScanSources":canDiscoverSources,"sourceScanRunning":sourceScanRunning,

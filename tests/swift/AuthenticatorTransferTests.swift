@@ -29,6 +29,8 @@ private final class AutoFillSource: SourceEnrollmentDriving {
     var fills = 0, accepted = false, locked = false
     var saves = 0, lockOnFill = false, saveSucceeds = true
     var requiresNext = false, nexts = 0
+    var requiresPair = false
+    var filledCodes: [String] = []
     var beforeSave: (() -> Void)?
     var filledCode: String?
     init(material: AuthenticatorMaterial) { self.material = material }
@@ -48,6 +50,12 @@ private final class AutoFillSource: SourceEnrollmentDriving {
         return true
     }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
+    func confirmationCodeCount(run: SourceBrowserRun) -> Int { requiresPair ? 2 : 1 }
+    func confirmationContains(codes: [String], run: SourceBrowserRun) -> Bool { filledCodes == codes }
+    func fillConfirmationCodes(_ codes: [String], run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard allowed(), codes.count == 2, codes[0] != codes[1] else { return false }
+        filledCodes = codes; fills += 1; locked = lockOnFill; return true
+    }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { filledCode == code }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { locked && !accepted }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
@@ -136,10 +144,12 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         try automaticSave(material, confirms: false)
         let google = try AuthenticatorMaterial(uri: publicURI.replacingOccurrences(of: "GitHub", with: "Google"), service: .google)
         try automaticSave(google, confirms: true, service: .google, requiresNext: true)
+        let aws = try AuthenticatorMaterial(uri: publicURI.replacingOccurrences(of: "GitHub", with: "AWS"), service: .aws)
+        try automaticSave(aws, confirms: true, service: .aws, requiresPair: true)
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
     }
 
-    static func automaticSave(_ material: AuthenticatorMaterial, confirms: Bool, service: SourceService = .github, requiresNext: Bool = false) throws {
+    static func automaticSave(_ material: AuthenticatorMaterial, confirms: Bool, service: SourceService = .github, requiresNext: Bool = false, requiresPair: Bool = false) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let assignment = UUID()
@@ -150,17 +160,23 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         let source = AutoFillSource(material: material), destination = ImportedCodeDriver()
         source.lockOnFill = true; source.saveSucceeds = confirms; destination.allowsImport = true
         source.requiresNext = requiresNext
+        source.requiresPair = requiresPair
         let store = TransferReceiptStore(root: root)
         source.beforeSave = {
             let pending = try! store.load(assignment: assignment, service: service, identity: "fixture")
             precondition(pending?.stage == "savePending", "Save was sent before journaling the attempt")
         }
-        let run = try SourceBrowserRun(service: service, profileDirectory: "Default")
+        let target = service == .aws ? AWSAccountSelection(kind: .iamUser, accountID: "123456789012", username: "fixture") : nil
+        let run = try SourceBrowserRun(service: service, profileDirectory: "Default", awsAccount: target)
         let destinationRun = try AuthN8BrowserRun(profileDirectory: "Default")
         let credentials = SourceCredentials(username: "fixture", password: "public-password", identity: "fixture")
+        let pairReader: AuthenticatorTransferController.ReadPair? = requiresPair ? { _, waiting, reply in
+            waiting(); reply(.success(ConsecutiveAuthenticatorCodes(first: "123456", second: "654321", expiresAt: Date().addingTimeInterval(20))))
+            return nil
+        } : nil
         let controller = AuthenticatorTransferController(sourceRun: run, destinationRun: destinationRun,
             source: source, destination: destination, credentials: credentials, enrollment: enrollment,
-            recordAPI: RecordAPI(), automaticallySave: true, store: store) { _, _, _ in
+            recordAPI: RecordAPI(), automaticallySave: true, store: store, readPair: pairReader) { _, _, _ in
                 preconditionFailure("Unexpected phone challenge")
             }
         defer { controller.cancel() }
@@ -169,6 +185,7 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         while controller.state != .verifyingSavedMFA && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         precondition(controller.state == .verifyingSavedMFA && source.saves == 1)
         precondition(!requiresNext || source.nexts == 1, "The app must advance from its captured QR before entering a code")
+        precondition(!requiresPair || source.filledCodes == ["123456", "654321"], "AWS must receive two separately observed codes before Save")
         let pending = try store.load(assignment: assignment, service: service, identity: "fixture")
         precondition(pending?.stage == (confirms ? "saved" : "savePending"))
         precondition(pending?.stage != "verified", "Clicking Save alone cannot verify the transferred factor")

@@ -4,10 +4,62 @@ import json
 import unittest
 from unittest.mock import patch
 
-from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, source_url_allowed, trusted
+from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, source_url_allowed, trusted, validate_aws_account
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def aws_fixture(self):
+        browser = AuthN8Browser(); browser.source_service = "aws"; browser.source_run = "fixture"
+        browser.aws_account = {"kind":"iamUser", "accountID":"123456789012", "username":"tester"}
+        browser.source_form = lambda: None
+        class Field:
+            value = ""
+            def count(self): return 1
+            def filter(self, **kw): return self
+            def input_value(self): return self.value
+            def fill(self, value): self.value = value
+        class Button:
+            def count(self): return 1
+            def filter(self, **kw): return self
+            def is_enabled(self): return True
+            def click(self): page.saves += 1
+        class Body:
+            def inner_text(self): return "User ARN arn:aws:iam::123456789012:user/team/tester Scan QR code"
+        class Page:
+            url = "https://console.aws.amazon.com/iam/home#/security_credentials"
+            saves = 0
+            def locator(self, selector): return Body()
+            def get_by_label(self, expression): return first if "1" in expression.pattern else second
+            def get_by_role(self, role, **kw):
+                assert kw == {"name":"Add MFA", "exact":True}
+                return Button()
+        page = Page(); first = Field(); second = Field(); browser.source_page = page
+        return browser, page, first, second
+
+    def test_aws_two_codes_are_bound_to_the_selected_identity(self):
+        browser, page, first, second = self.aws_fixture()
+        self.assertEqual(browser.source_call({"op":"source_observe", "run":"fixture", "identity":""}),
+                         {"state":"observed_identity", "identity":"aws:iamUser:123456789012:tester"})
+        browser.source_setup_seen = True
+        self.assertEqual(browser.source_call({"op":"source_save_confirmation", "run":"fixture"}), {"ok":False})
+        request = {"op":"source_fill_confirmation_codes", "run":"fixture", "codes":["123456", "654321"]}
+        self.assertEqual(browser.source_call({**request, "codes":["123456", "123456"]}), {"ok":False})
+        self.assertEqual(browser.source_call(request), {"ok":True})
+        self.assertEqual([first.value, second.value], ["123456", "654321"])
+        self.assertEqual(browser.source_call({"op":"source_save_confirmation", "run":"fixture"}), {"ok":True})
+        self.assertEqual(browser.source_call({"op":"source_save_confirmation", "run":"fixture"}), {"ok":False})
+        self.assertEqual(page.saves, 1)
+        page.url = "https://999999999999.signin.aws.amazon.com/console/"
+        with self.assertRaises(ValueError): browser.source_call(request)
+
+    def test_aws_target_and_origins_do_not_accept_other_accounts_or_supplied_hosts(self):
+        target = {"kind":"root", "accountID":"123456789012", "username":"owner@example.invalid"}
+        self.assertEqual(validate_aws_account(target), target)
+        for bad in [{**target, "accountID":123456789012}, {**target, "kind":"admin"}, {**target, "username":"not-an-email"}]:
+            with self.assertRaises(ValueError): validate_aws_account(bad)
+        for url in ["http://console.aws.amazon.com/", "https://console.aws.amazon.com.evil.invalid/", "https://user@console.aws.amazon.com/"]:
+            self.assertFalse(source_url_allowed(url, "aws"))
+
     def google_confirmation_fixture(self):
         browser = AuthN8Browser()
         browser.source_service = "google"; browser.source_run = "fixture"

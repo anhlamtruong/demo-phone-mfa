@@ -256,7 +256,7 @@ class Broker:
             raise ProvisioningError(400, "invalid_request")
         run_id = canonical_id(body["run_id"])
         if path == RECORD_OTP_PATH and (not isinstance(body["name"], str) or
-                re.fullmatch(r"(?:GitHub|Slack|Facebook|Google) · MFA transfer [0-9a-f]{8}", body["name"]) is None):
+                re.fullmatch(r"(?:GitHub|Slack|Facebook|Google|AWS) · MFA transfer [0-9a-f]{8}", body["name"]) is None):
             raise ProvisioningError(400, "invalid_request")
         if path == RECORD_OBSERVATION_PATH:
             canonical_id(body["record_id"])

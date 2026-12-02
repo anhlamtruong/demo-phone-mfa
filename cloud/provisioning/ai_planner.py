@@ -5,7 +5,7 @@ import re
 import time
 from uuid import UUID
 
-FORBIDDEN = re.compile(r"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|verify code|password|passkey", re.I)
+FORBIDDEN = re.compile(r"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|\bverify\b|add mfa|enable mfa|password|passkey", re.I)
 MODEL = "us.amazon.nova-lite-v1:0"
 
 
@@ -19,7 +19,7 @@ def validate_request(event):
     value = json.loads(raw)
     if set(value) != {"run_id", "screen_id", "service", "controls"} or value["run_id"] != auth.get("run_id") or not auth.get("tester_id"):
         raise ValueError("invalid_context")
-    if str(UUID(value["screen_id"])) != value["screen_id"] or value["service"] not in {"github", "slack", "facebook", "google"}:
+    if str(UUID(value["screen_id"])) != value["screen_id"] or value["service"] not in {"github", "slack", "facebook", "google", "aws"}:
         raise ValueError("invalid_context")
     controls = value["controls"]
     if not isinstance(controls, list) or not 1 <= len(controls) <= 30:

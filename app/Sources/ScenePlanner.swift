@@ -40,7 +40,7 @@ enum SceneControlPolicy {
     static func permits(label: String) -> Bool {
         guard !label.isEmpty, label.count <= 100, !label.contains("@"),
               label.range(of: #"\d{4,}"#, options: .regularExpression) == nil else { return false }
-        return label.range(of: #"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|verify code|password|passkey"#,
+        return label.range(of: #"delete|deactivate|disable|remove|reset|sign out|log out|purchase|buy|pay|upgrade|save|\bverify\b|add mfa|enable mfa|password|passkey"#,
                            options: [.regularExpression, .caseInsensitive]) == nil
     }
 }

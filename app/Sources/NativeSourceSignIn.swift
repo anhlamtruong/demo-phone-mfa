@@ -41,6 +41,9 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private var googleSignInStarted = false
     private var googleLaunchChoice = false
     private var googleIdentity = ""
+    private var verifiedAWSRun: UUID?
+    private var verifiedAWSPage: AXUIElement?
+    private let createdAt = Date()
 
     private struct Page {
         let state: SourceSignInPage
@@ -67,6 +70,10 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private func labelled(_ node: AXUIElement, _ names: Set<String>) -> Bool { labels(node).contains { names.contains(normalized($0)) } }
     private func same(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool { a != nil && b != nil && CFEqual(a!, b!) }
     private func enabled(_ node: AXUIElement) -> Bool { value(node, kAXEnabledAttribute) as? Bool == true }
+    private func isSelected(_ node: AXUIElement) -> Bool {
+        if let number = value(node, kAXValueAttribute) as? NSNumber { return number.boolValue }
+        return ["1", "true"].contains(text(node, kAXValueAttribute).lowercased())
+    }
     private func secure(_ node: AXUIElement) -> Bool { role(node) == "AXSecureTextField" || text(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole }
     private func url(_ node: AXUIElement) -> URL? { (value(node, kAXURLAttribute) as? URL) ?? (value(node, kAXURLAttribute) as? String).flatMap(URL.init(string:)) }
     private func sameLocation(_ a: URL, _ b: URL, service: SourceService) -> Bool {
@@ -116,7 +123,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
                 guard addresses.count == 1 else { continue }
                 let address = text(addresses[0], kAXValueAttribute)
                 guard let destination = URL(string: address.contains("://") ? address : "https://" + address),
-                      run.service.permits(destination), destination.fragment == run.marker else { continue }
+                      run.permits(destination), run.hasMarker(destination) else { continue }
                 matches.append((candidate.processIdentifier, root, window))
             }
         }
@@ -128,7 +135,10 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private func locate(run: SourceBrowserRun, expectedIdentity: String) -> Page {
         diagnostic = "page"; diagnosticCounts = [:]
         guard AXIsProcessTrusted() else { return Page(state: .needsAttention(.notVisible)) }
-        guard let window = boundWindow ?? initialWindow(run: run) else { diagnostic = "window"; return Page(state: .waiting) }
+        guard let window = boundWindow ?? initialWindow(run: run) else {
+            diagnostic = "window"
+            return Page(state: run.service == .aws && Date().timeIntervalSince(createdAt) > 5 ? .needsAttention(.notVisible) : .waiting)
+        }
         let front = BrowserFocus.isFrontmost(processID: pid, application: application)
         guard value(window, kAXMinimizedAttribute) as? Bool != true else { return Page(state: .needsAttention(.notVisible)) }
         let native = descendants(window, web: false)
@@ -156,8 +166,8 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         if boundWindow == nil {
             // Facebook's accessibility URL omits the fragment. Bind using the
             // actual address bar marker and matching document origin/path.
-            guard addressURL.fragment == run.marker,
-                  pageURL.fragment == nil || pageURL.fragment == run.marker else { diagnostic = "marker"; return Page(state: .waiting) }
+            guard run.hasMarker(addressURL),
+                  run.service == .aws || pageURL.fragment == nil || pageURL.fragment == run.marker else { diagnostic = "marker"; return Page(state: .waiting) }
             boundWindow = window; boundTab = selected
         }
         guard front, boundFront() else { diagnostic = "focus"; return Page(state: .focusRequired) }
@@ -213,8 +223,14 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         case .slack: loginPath = path.contains("signin") || path.contains("checkcookie") || path == "/sudo" ||
             (path.hasPrefix("/account/settings/2fa") && fields.contains(where: secure))
         case .google: loginPath = pageURL.host == "accounts.google.com" && (["/v3/signin", "/signin", "/servicelogin"].contains { path.hasPrefix($0) })
+        case .aws: loginPath = pageURL.host?.hasSuffix("signin.aws.amazon.com") == true
         }
         if loginPath {
+            if run.service == .aws, let target = run.awsAccount {
+                let kind = target.kind == .root ? "root user" : "iam user"
+                let choices = content.filter { role($0) == "AXRadioButton" && enabled($0) && labelled($0, [kind]) && !isSelected($0) }
+                if choices.count == 1 { return choicePage(choices[0]) }
+            }
             if lowercase.contains(where: { $0.contains("scan the qr") || $0.contains("set up your authenticator") || $0.contains("set up an authenticator") }) {
                 return Page(state: .needsAttention(.unsupportedStep))
             }
@@ -234,10 +250,14 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
                     return Page(state: .authenticatorChoice(context: choiceContext), choice: choice)
                 }
             }
-            let usernames = fields.filter { !secure($0) && labelled($0, ["email address or phone number", "email or phone", "email address", "username or email address", "email"]) }
+            var usernames = fields.filter { !secure($0) && labelled($0, ["email address or phone number", "email or phone", "email address", "username or email address", "email", "iam user name", "iam username", "user name", "root user email address"]) }
+            if let target = run.awsAccount {
+                let names: Set<String> = target.kind == .root ? ["email address", "email", "root user email address"] : ["iam user name", "iam username", "user name", "username"]
+                usernames = fields.filter { !secure($0) && labelled($0, names) }
+            }
             let slackPasswordPage = run.service == .slack && lowercase.contains { $0.contains("confirm your password") }
             let passwords = fields.filter { secure($0) && (slackPasswordPage || labelled($0, ["password", "enter your password"])) }
-            let codes = fields.filter { !secure($0) && labelled($0, ["authentication code", "verification code", "enter the verification code", "enter code", "enter the code", "code", "login code"]) }
+            let codes = fields.filter { !secure($0) && labelled($0, ["authentication code", "verification code", "enter the verification code", "enter code", "enter the code", "code", "login code", "mfa code", "mfa token", "mfa authentication code"]) }
             let submits = buttons.filter { labelled($0, ["sign in", "log in", "login", "next", "continue", "verify", "confirm", "confirm password", "sign in with email"]) }
             diagnosticCounts.merge(["usernames": usernames.count, "passwords": passwords.count, "codes": codes.count]) { _, value in value }
             if submits.count == 1 {
@@ -245,7 +265,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
                 if usernames.count == 1 && passwords.count == 1 && codes.isEmpty { kind = .primary; chosen = [usernames[0], passwords[0]] }
                 else if usernames.count == 1 && passwords.isEmpty && codes.isEmpty { kind = .username; chosen = usernames }
                 else if passwords.count == 1 && usernames.isEmpty && codes.isEmpty { kind = .password; chosen = passwords }
-                else if codes.count == 1 && passwords.isEmpty && usernames.isEmpty && lowercase.contains(where: { $0.contains("two-factor") || $0.contains("2-step") || $0.contains("authenticator") || $0.contains("verification") }) { kind = .totp; chosen = codes }
+                else if codes.count == 1 && passwords.isEmpty && usernames.isEmpty && lowercase.contains(where: { $0.contains("two-factor") || $0.contains("2-step") || $0.contains("authenticator") || $0.contains("verification") || $0.contains("multi-factor") || $0.contains("mfa") }) { kind = .totp; chosen = codes }
                 else { kind = nil; chosen = [] }
                 if let kind = kind, front {
                     diagnostic = "form"
@@ -257,6 +277,17 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             }
             diagnostic = "form"
             return Page(state: .waiting)
+        }
+        if run.service == .aws {
+            guard let target = run.awsAccount else { return Page(state: .needsAttention(.identityMismatch)) }
+            if AWSAccountSelection.isSecurityPage(pageURL) {
+                switch target.observedIdentityMatch(in: staticLabels.joined(separator: " ")) {
+                case true?: verifiedAWSRun = run.id; verifiedAWSPage = webAreas[0]; return Page(state: .observedIdentity(target.identity))
+                case false?: verifiedAWSRun = nil; verifiedAWSPage = nil; return Page(state: .needsAttention(.identityMismatch))
+                case nil: return Page(state: verifiedAWSRun == run.id && same(verifiedAWSPage, webAreas[0]) ? .mfaSettings : .waiting)
+                }
+            }
+            return Page(state: .sessionPresent)
         }
         if run.service == .slack && pageURL.host == run.workspaceHost && path.hasPrefix("/account/settings/2fa") {
             return Page(state: .mfaSettings)
@@ -275,16 +306,27 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
             let links = content.filter { role($0) == "AXLink" }
             if run.service == .github && !expectedIdentity.contains("@") {
                 let profiles = links.filter { labelled($0, ["go to your personal profile", "your profile"]) }.compactMap(url)
-                if let profile = profiles.first, profile.host == "github.com" { return Page(state: .identity(matches: profile.path.lowercased() == "/" + expectedIdentity.lowercased())) }
+                if profiles.count == 1, let profile = profiles.first, profile.host == "github.com" {
+                    if expectedIdentity.isEmpty, profile.path.split(separator: "/").count == 1 {
+                        return Page(state: .observedIdentity(String(profile.path.dropFirst())))
+                    }
+                    return Page(state: .identity(matches: profile.path.lowercased() == "/" + expectedIdentity.lowercased()))
+                }
                 let headings = content.filter { role($0) == "AXHeading" }.flatMap { descendants($0, web: true) }
                 let headingProfiles = headings.filter { role($0) == "AXLink" }.compactMap(url)
                 if let profile = headingProfiles.first(where: { $0.host == "github.com" && $0.path.split(separator: "/").count == 1 }) {
-                    return Page(state: .identity(matches: profile.path.lowercased() == "/" + expectedIdentity.lowercased()))
+                    if !expectedIdentity.isEmpty { return Page(state: .identity(matches: profile.path.lowercased() == "/" + expectedIdentity.lowercased())) }
                 }
             }
             let possibleLabels = staticLabels + content.filter { [kAXButtonRole, kAXPopUpButtonRole].contains(role($0)) }.flatMap(labels)
             let expression = try! NSRegularExpression(pattern: #"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+"#, options: .caseInsensitive)
             let emails = Set(possibleLabels.flatMap { label in expression.matches(in: label, range: NSRange(label.startIndex..., in: label)).compactMap { match in Range(match.range, in: label).map { String(label[$0]).lowercased() } } })
+            if expectedIdentity.isEmpty, [.github, .google].contains(run.service) {
+                let accountLabels = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) }.flatMap(labels).filter { $0.lowercased().contains("google account") }
+                let accountEmails = Set(accountLabels.flatMap { label in expression.matches(in: label, range: NSRange(label.startIndex..., in: label)).compactMap { match in Range(match.range, in: label).map { String(label[$0]).lowercased() } } })
+                if run.service == .google, accountEmails.count == 1, let email = accountEmails.first { return Page(state: .observedIdentity(email)) }
+                return Page(state: .needsAttention(.identityNeeded))
+            }
             if run.service == .github && expectedIdentity.contains("@"), !emails.isEmpty {
                 return Page(state: .identity(matches: emails.contains(expectedIdentity.lowercased())))
             }
@@ -505,7 +547,33 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         ["verify the code from the app", "verification code", "authentication code", "code", "6-digit authentication code", "enter code", "enter the 6-digit code"]
     }
     private func saveLabel(_ service: SourceService) -> Set<String> {
-        service == .slack ? ["verify code"] : service == .google ? ["verify"] : ["save"]
+        service == .slack ? ["verify code"] : service == .google ? ["verify"] : service == .aws ? ["add mfa"] : ["save"]
+    }
+    func confirmationCodeCount(run: SourceBrowserRun) -> Int { run.service == .aws ? 2 : 1 }
+    private func awsConfirmationFields(run: SourceBrowserRun, content: [AXUIElement]) -> [AXUIElement]? {
+        guard run.service == .aws, verifiedAWSRun == run.id, same(verifiedAWSPage, setupPage(run: run)),
+              let page = setupURL(run: run), AWSAccountSelection.isSecurityPage(page) else { return nil }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) }
+        let first = fields.filter { labelled($0, ["mfa code 1"]) }, second = fields.filter { labelled($0, ["mfa code 2"]) }
+        guard first.count == 1, second.count == 1, !same(first[0], second[0]) else { return nil }
+        return [first[0], second[0]]
+    }
+    func confirmationContains(codes: [String], run: SourceBrowserRun) -> Bool {
+        guard run.service == .aws else { return codes.count == 1 && confirmationContains(code: codes[0], run: run) }
+        guard capturedSetup, codes.count == 2, codes[0] != codes[1],
+              let content = setupContent(run: run), let fields = awsConfirmationFields(run: run, content: content) else { return false }
+        return zip(fields, codes).allSatisfy { text($0.0, kAXValueAttribute).filter { !$0.isWhitespace } == $0.1 }
+    }
+    func fillConfirmationCodes(_ codes: [String], run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        guard run.service == .aws else { return codes.count == 1 && fillConfirmationCode(codes[0], run: run, allowed: allowed) }
+        guard capturedSetup, allowed(), codes.count == 2, codes[0] != codes[1],
+              codes.allSatisfy({ $0.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil }),
+              let content = setupContent(run: run), let fields = awsConfirmationFields(run: run, content: content),
+              fields.allSatisfy(enabled) else { return false }
+        for (field, value) in zip(fields, codes) {
+            guard type(value, into: field, allowed: allowed) else { return false }
+        }
+        return confirmationContains(codes: codes, run: run)
     }
     private func googleConfirmationReady(run: SourceBrowserRun, content: [AXUIElement]) -> Bool {
         guard run.service == .google, let binding = confirmationTransition, binding.run == run.id,
@@ -535,6 +603,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         prepared = true; return true
     }
     func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
+        if run.service == .aws {
+            switch locate(run: run, expectedIdentity: "").state {
+            case .observedIdentity, .mfaSettings: break
+            default: return false
+            }
+        }
         guard allowed(), let content = setupContent(run: run) else { return false }
         let labels: Set<String>
         switch run.service {
@@ -542,6 +616,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         case .slack: labels = ["use an app", "set up two-factor authentication"]
         case .google: labels = ["authenticator", "authenticator app", "set up authenticator"]
         case .facebook: labels = ["authentication app", "authenticator app", "manage authentication"]
+        case .aws: labels = ["assign mfa device"]
         }
         let actions = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) && labelled($0, labels) && enabled($0) }
         guard actions.count == 1, allowed() else { return false }
@@ -549,6 +624,17 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let content = setupContent(run: run) else { return false }
+        if run.service == .aws {
+            let names = content.filter { role($0) == kAXTextFieldRole && enabled($0) && labelled($0, ["device name"]) }
+            if names.count == 1 && text(names[0], kAXValueAttribute).isEmpty {
+                return type("AuthN8-" + String(run.id.uuidString.lowercased().prefix(8)), into: names[0], allowed: allowed)
+            }
+            let apps = content.filter { role($0) == "AXRadioButton" && enabled($0) && labelled($0, ["authenticator app"]) && !isSelected($0) }
+            if apps.count == 1 { return clickCenter(apps[0], allowed: allowed) }
+            let actions = content.filter { [kAXButtonRole, "AXLink"].contains(role($0)) && enabled($0) && labelled($0, ["show qr code", "next"]) }
+            if actions.count == 1 { return clickCenter(actions[0], allowed: allowed) }
+            return false
+        }
         var safeLabels: Set<String> = ["set up authenticator", "set up authenticator app", "add authenticator app", "change authenticator app"]
         if run.service == .slack { safeLabels.formUnion(["use an app", "set up two-factor authentication"]) }
         if run.service == .github && content.contains(where: { role($0) == "AXHeading" && labelled($0, ["confirm access"]) }) {
@@ -562,6 +648,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     }
     func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation {
         let page = locate(run: run, expectedIdentity: "")
+        if run.service == .aws, case .needsAttention = page.state { return .needsTester }
         if case .form = page.state { return .signIn(page.state) }
         if page.state == .emailVerification { return .signIn(.emailVerification) }
         guard let content = setupContent(run: run) else { return .waiting }
@@ -593,6 +680,11 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         return matches.count == 1
     }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool {
+        if run.service == .aws {
+            guard capturedSetup, let content = setupContent(run: run), let fields = awsConfirmationFields(run: run, content: content),
+                  fields.allSatisfy({ text($0, kAXValueAttribute).range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil }) else { return false }
+            return content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, ["add mfa"]) }.count == 1
+        }
         guard capturedSetup, [.github,.slack,.google].contains(run.service), let content = setupContent(run: run),
               run.service != .google || googleConfirmationReady(run: run, content: content) else { return false }
         let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && (run.service != .github || !enabled($0)) &&
