@@ -57,6 +57,12 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
 swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
     -framework ApplicationServices -framework CoreGraphics -framework Security \
     -framework Vision -framework ScreenCaptureKit \
+    -o "$TASK_TEST_BUILD/desktop-control-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/DesktopControlTests.swift"
+"$TASK_TEST_BUILD/desktop-control-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -framework Vision -framework ScreenCaptureKit \
     -o "$TASK_TEST_BUILD/slack-password-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/SlackPasswordRecoveryTests.swift"
 "$TASK_TEST_BUILD/slack-password-tests"

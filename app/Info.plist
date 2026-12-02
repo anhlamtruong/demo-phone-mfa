@@ -39,5 +39,7 @@
     <string>MFA Onboarding accesses installed app bundles to prepare the browser components used during setup.</string>
     <key>NSSupportsAutomaticTermination</key>
     <true/>
+    <key>MFADesktopControlProtocol</key>
+    <integer>1</integer>
 </dict>
 </plist>

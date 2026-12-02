@@ -1695,8 +1695,21 @@ struct ContentView: View {
         }
         .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
         .focusedSceneValue(\.openAssignedLink, { vm.showAssignedLinkPrompt() })
-        .onAppear { vm.startPollingChecks() }
-        .onDisappear { vm.suspendVisibleWork() }
+        .onAppear {
+            let attached = DesktopControlHost.shared.attach(vm)
+            if DesktopControlHost.requested && !attached {
+                NSApp.terminate(nil)
+                return
+            }
+            vm.startPollingChecks()
+            if attached {
+                DispatchQueue.main.async {
+                    NSApp.setActivationPolicy(.accessory)
+                    NSApp.windows.first(where:{$0.title == "MFA Onboarding"})?.orderOut(nil)
+                }
+            }
+        }
+        .onDisappear { if !DesktopControlHost.shared.isAttached { vm.suspendVisibleWork() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             vm.refreshChecks()
         }

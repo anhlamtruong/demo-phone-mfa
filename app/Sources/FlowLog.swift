@@ -10,6 +10,7 @@ enum FlowEvent: String {
     case browserDriver
     case managedBrowser
     case aiPlan
+    case desktopControl
 }
 
 final class FlowLog {
@@ -25,7 +26,7 @@ final class FlowLog {
         #endif
     }
     func record(_ event: FlowEvent, service: SourceService? = nil, run: UUID? = nil,
-                reason: String? = nil, counts: [String: Int] = [:]) {
+                reason: String? = nil, counts: [String: Int] = [:], action: String? = nil) {
         #if !ONBOARDING_TESTS
         lock.lock(); defer { lock.unlock() }
         if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber,
@@ -37,6 +38,7 @@ final class FlowLog {
         var item: [String: Any] = ["time": Date().timeIntervalSince1970, "component": "app", "event": event.rawValue]
         if let service = service { item["service"] = service.rawValue }
         if let run = run { item["run_id"] = run.uuidString.lowercased() }
+        if event == .desktopControl, let action=action, DesktopControlRequest.actions.contains(action) { item["action"]=action }
         // Callers supply fixed reason labels only. Never accept free-form errors,
         // URLs, form contents, usernames, passwords or OTPs in this interface.
         let reasons = Set(["opening", "waiting", "username", "password", "primary", "totp", "waitingForResult", "readingPhone", "readingAuthN8", "paused",
