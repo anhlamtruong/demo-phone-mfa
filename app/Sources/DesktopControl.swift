@@ -10,7 +10,7 @@ struct DesktopControlRequest: Decodable, CustomStringConvertible {
     let username: String?
     let password: String?
     let confirmation: String?
-    static let actions: Set<String> = ["snapshot", "setup", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "assignment", "service-start", "service-credentials", "credentials", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-refresh", "transfer-retry", "meta-scope", "shutdown"]
+    static let actions: Set<String> = ["snapshot", "setup", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "authn8-private", "authn8-profile", "extension-setup", "assignment", "service-start", "service-credentials", "credentials", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-repeat", "transfer-restart", "transfer-refresh", "transfer-retry", "transfer-copy", "meta-scope", "shutdown"]
     static func parse(_ data: Data) throws -> DesktopControlRequest {
         guard data.count <= 32768, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
               Set(object.keys).isSubset(of:["id","action","service","value","username","password","confirmation"]) else { throw Failure.invalid }
@@ -84,7 +84,7 @@ final class DesktopControlHost {
                 finished.signal()
             }
             guard finished.wait(timeout:.now()+2) == .success,
-                  var output=try? JSONSerialization.data(withJSONObject:reply),output.count<=65536 else { continue }
+                  var output=try? JSONSerialization.data(withJSONObject:reply),output.count<=524288 else { continue }
             output.append(10)
             output.withUnsafeBytes { raw in
                 var sent=0
@@ -113,6 +113,9 @@ final class DesktopControlHost {
         case "phone-check": vm.checkPhoneConnection()
         case "authn8-open": vm.openDashboard()
         case "authn8-resume": vm.resumeAuthN8SignIn()
+        case "authn8-private": vm.selectManagedAuthN8()
+        case "authn8-profile": vm.selectBrowserMode(.regularProfile)
+        case "extension-setup": vm.openExtensionSetup()
         case "assignment":
             guard let raw=request.value,let url=URL(string:raw) else { return failure(request) };vm.acceptOnboardingURL(url)
         case "service-start":
@@ -134,8 +137,11 @@ final class DesktopControlHost {
         case "cancel": vm.cancelSourceSignIn();vm.cancelAuthenticatorTransfer()
         case "transfer-prepare": vm.prepareAuthenticatorTransfer()
         case "transfer-verify": guard let service=service else { return failure(request) };vm.verifyImportedAuthenticator(service)
+        case "transfer-repeat": guard let service=service,!vm.transferBusy else { return failure(request) };vm.repeatVerifiedTransfer(service)
+        case "transfer-restart": guard let service=service,!vm.transferBusy else { return failure(request) };vm.restartUnconfirmedTransfer(service)
         case "transfer-refresh": vm.refreshTransferCode()
         case "transfer-retry": vm.fillTransferCode()
+        case "transfer-copy": vm.copyTransferCode()
         case "meta-scope": vm.approveSharedMetaAccount()
         case "shutdown":
             vm.cancelSourceSignIn();vm.cancelAuthN8SignIn();vm.cancelProvisioning();vm.stopPollingChecks()
@@ -168,12 +174,15 @@ extension DemoViewModel {
         else if showSlackWorkspace { request=["kind":"workspace"] }
         else if showSlackPasswordSetup { request=["kind":"slackPassword","ready":slackPasswordSetupState == .ready,"message":slackPasswordSetupState.message] }
         return ["version":1,"access":access.map {["id":$0.0,"title":$0.1,"ready":$0.2]},
-                "setupMessage":setupAccessMessage,"phoneMessage":phoneSetupStatus,"authn8Ready":testerIdentityVerified,"authn8CanResume":signInState.canResume,
-                "assignmentReady":credentialsProvisioned,"assignmentMessage":provisioningMessage,"authn8Message":authn8Status,
+                "setupMessage":setupAccessMessage,"setupActive":setupAccessActive,"phoneMessage":phoneSetupStatus,"authn8Ready":testerIdentityVerified,"authn8CanResume":signInState.canResume,
+                "assignmentReady":credentialsProvisioned,"assignmentMessage":provisioningMessage,"authn8Message":authn8Status,"browserMode":authn8ModeLabel,"managedBrowser":useManagedAuthN8,"extensionReady":extensionInstalled,
                 "profiles":chromeProfiles.map {["id":$0.id,"name":$0.name]},"selectedProfile":selectedProfileID,
                 "services":SourceService.allCases.map { ["id":$0.rawValue,"name":$0.name,"message":sourceProgressMessage($0),"verified":hasVerifiedAuthenticator($0),"imported":hasImportedAuthenticator($0),"hasCredentials":sourceLogins[$0] != nil] },
                 "activeService":activeSourceService?.rawValue ?? "","sourceMessage":sourceLoginState.message,"transferMessage":transferState.message,
                 "transferPhase":String(describing:transferState),"sourcePhase":String(describing:sourceLoginState),
-                "busy":transferBusy,"request":request,"sources":sourceResults.map {["id":$0.id.rawValue,"name":$0.id.name,"status":$0.status.rawValue]}]
+                "busy":transferBusy,"request":request,"canScanSources":canDiscoverSources,"sourceScanRunning":sourceScanRunning,
+                "inventoryRunning":inventoryRunning,"inventoryMessage":inventoryMessage,
+                "inventory":inventoryAccounts.map {["id":$0.id,"issuer":$0.issuer,"account":$0.account,"selectable":$0.canSelect,"selected":selectedSourceAccountIDs.contains($0.id)]},
+                "sources":sourceResults.map {["id":$0.id.rawValue,"name":$0.id.name,"status":$0.status.rawValue]}]
     }
 }

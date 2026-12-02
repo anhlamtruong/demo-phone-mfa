@@ -339,7 +339,7 @@ class DemoViewModel: ObservableObject {
         self.enrollmentStore = enrollmentStore
         self.serviceCredentialStore = serviceCredentialStore
         self.useManagedAuthN8 = managedDestination
-        self.startup = StartupAutomation(enabled: managedDestination && !ProcessInfo.processInfo.arguments.contains("--setup-only"), service: DesktopControlHost.requested ? nil : StartupPreferences.service)
+        self.startup = StartupAutomation(enabled: managedDestination && !ProcessInfo.processInfo.arguments.contains("--setup-only"), service: StartupPreferences.service)
         self.checkpointStore = checkpointStore
         self.browserEnvironment = browserEnvironment
         self.sourceBrowserEnvironment = sourceBrowserEnvironment
