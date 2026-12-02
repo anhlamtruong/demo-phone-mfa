@@ -10,7 +10,7 @@ struct DesktopControlRequest: Decodable, CustomStringConvertible {
     let username: String?
     let password: String?
     let confirmation: String?
-    static let actions: Set<String> = ["snapshot", "setup", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "authn8-private", "authn8-profile", "extension-setup", "assignment", "service-start", "service-credentials", "credentials", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-repeat", "transfer-restart", "transfer-refresh", "transfer-retry", "transfer-copy", "meta-scope", "shutdown"]
+    static let actions: Set<String> = ["snapshot", "setup", "reveal-app", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "authn8-private", "authn8-profile", "extension-setup", "assignment", "service-start", "service-credentials", "credentials", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-repeat", "transfer-restart", "transfer-refresh", "transfer-retry", "transfer-copy", "meta-scope", "shutdown"]
     static func parse(_ data: Data) throws -> DesktopControlRequest {
         guard data.count <= 32768, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
               Set(object.keys).isSubset(of:["id","action","service","value","username","password","confirmation"]) else { throw Failure.invalid }
@@ -113,6 +113,9 @@ final class DesktopControlHost {
         switch request.action {
         case "snapshot": break
         case "setup": vm.startAccessSetup()
+        case "reveal-app":
+            // The tester needs this exact helper in macOS settings, never a caller-supplied path.
+            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
         case "refresh": vm.refreshChecks()
         case "chrome-folder": vm.chooseChromeFolder()
         case "chrome-profile":
