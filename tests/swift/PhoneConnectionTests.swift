@@ -55,6 +55,9 @@ struct PhoneConnectionTests {
         let actions = PhoneMirroringActions(isRunning: { running }, open: { launches.append($0) })
         let vm = DemoViewModel(phoneBridge: phone, phoneMirroring: actions)
         vm.startPollingChecks()
+        precondition(launches.isEmpty && !vm.openingMirroring,
+                     "Permission polling must not open the later phone step")
+        vm.openPhoneMirroring()
         precondition(launches.count == 1 && vm.openingMirroring)
         vm.stopPollingChecks()
         vm.startPollingChecks()
@@ -76,7 +79,9 @@ struct PhoneConnectionTests {
         existing.stopPollingChecks()
         existing.startPollingChecks()
         existing.stopPollingChecks()
-        precondition(existingLaunches == 1, "An existing Mirroring window is brought forward once, not only a newly launched app")
+        precondition(existingLaunches == 0, "Polling must not pull an existing Mirroring window over permission setup")
+        existing.openPhoneMirroring()
+        precondition(existingLaunches == 1, "The phone step can bring an existing Mirroring window forward")
     }
     static func monitorTests() {
         let client = FakePhoneBridge()

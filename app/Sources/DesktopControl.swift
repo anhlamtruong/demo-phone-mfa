@@ -10,7 +10,7 @@ struct DesktopControlRequest: Decodable, CustomStringConvertible {
     let username: String?
     let password: String?
     let confirmation: String?
-    static let actions: Set<String> = ["snapshot", "setup", "reveal-app", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "authn8-private", "authn8-profile", "extension-setup", "assignment", "service-start", "service-credentials", "credentials", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-repeat", "transfer-restart", "transfer-refresh", "transfer-retry", "transfer-copy", "meta-scope", "shutdown"]
+    static let actions: Set<String> = ["snapshot", "setup", "setup-pause", "setup-resume", "reveal-app", "refresh", "chrome-folder", "chrome-profile", "keychain", "phone-open", "phone-check", "authn8-open", "authn8-resume", "authn8-private", "authn8-profile", "extension-setup", "assignment", "service-start", "service-credentials", "credentials", "slack-workspace", "slack-password-start", "slack-password-submit", "source-scan", "source-skip", "source-inventory", "source-select", "resume", "pause", "cancel", "transfer-prepare", "transfer-verify", "transfer-repeat", "transfer-restart", "transfer-refresh", "transfer-retry", "transfer-copy", "meta-scope", "shutdown"]
     static func parse(_ data: Data) throws -> DesktopControlRequest {
         guard data.count <= 32768, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
               Set(object.keys).isSubset(of:["id","action","service","value","username","password","confirmation"]) else { throw Failure.invalid }
@@ -113,6 +113,8 @@ final class DesktopControlHost {
         switch request.action {
         case "snapshot": break
         case "setup": vm.startAccessSetup()
+        case "setup-pause": vm.pauseAccessSetup()
+        case "setup-resume": vm.continueAccessSetup()
         case "reveal-app":
             // The tester needs this exact helper in macOS settings, never a caller-supplied path.
             NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
@@ -192,7 +194,7 @@ extension DemoViewModel {
         else if showSlackWorkspace { request=["kind":"workspace"] }
         else if showSlackPasswordSetup { request=["kind":"slackPassword","ready":slackPasswordSetupState == .ready,"message":slackPasswordSetupState.message] }
         return ["version":1,"access":access.map {["id":$0.0,"title":$0.1,"ready":$0.2]},
-                "setupMessage":setupAccessMessage,"setupActive":setupAccessActive,"phoneMessage":phoneSetupStatus,"authn8Ready":testerIdentityVerified,"authn8CanResume":signInState.canResume,
+                "setupMessage":setupAccessMessage,"setupActive":setupAccessActive,"setupPaused":setupAccessPaused,"phoneMessage":phoneSetupStatus,"authn8Ready":testerIdentityVerified,"authn8CanResume":signInState.canResume,
                 "assignmentReady":credentialsProvisioned,"assignmentMessage":provisioningMessage,"authn8Message":authn8Status,"browserMode":authn8ModeLabel,"managedBrowser":useManagedAuthN8,"extensionReady":extensionInstalled,
                 "profiles":chromeProfiles.map {["id":$0.id,"name":$0.name]},"selectedProfile":selectedProfileID,
                 "services":SourceService.allCases.map { ["id":$0.rawValue,"name":$0.name,"message":sourceProgressMessage($0),"verified":hasVerifiedAuthenticator($0),"imported":hasImportedAuthenticator($0),"hasCredentials":sourceLogins[$0] != nil] },
