@@ -131,6 +131,8 @@ class DemoViewModel: ObservableObject {
     @Published var showSourceCredentials = false
     @Published var showSlackWorkspace = false
     @Published var showSlackPasswordSetup = false
+    @Published var showAWSAccount = false
+    @Published private(set) var awsAccount = AWSAccountSelection.restore()
     @Published private(set) var slackPasswordSetupState: SlackPasswordRecoveryState = .idle
     private var slackPasswordRecovery: SlackPasswordRecovery?
     @Published private(set) var missingCredentialKind: SourceFormKind = .password
@@ -157,7 +159,7 @@ class DemoViewModel: ObservableObject {
     private var sourceSignInAuthenticator: TransferReceipt?
     @Published var transferState: TransferState = .idle
     @Published var transferMessage = ""
-    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .assigningRecordGroup, .waitingForCode, .fillingConfirmation, .savingConfirmation, .verifyingSavedMFA, .needsTester, .waitingForEmail].contains(transferState) }
+    var transferBusy: Bool { [.preparing, .readingPhone, .capturing, .importing, .assigningRecordGroup, .waitingForCode, .waitingForSecondCode, .fillingConfirmation, .savingConfirmation, .verifyingSavedMFA, .needsTester, .waitingForEmail].contains(transferState) }
     private let sourceBrowserEnvironment: SourceBrowserEnvironment
     @Published var accessibilityOK = false
     @Published var screenRecordingOK = false
@@ -844,6 +846,7 @@ class DemoViewModel: ObservableObject {
         case .success(let logins):
             sourceSignInController?.cancel()
             sourceLogins = logins
+            if let target = logins[.aws]?.awsAccount { awsAccount = target; target.remember() }
             FlowLog.shared.record(.sourceLoginsLoaded, counts: ["services": logins.count])
             sourceLoginMessage = "Supplied logins loaded for " + SourceService.allCases.filter { logins[$0] != nil }.map(\.name).joined(separator: ", ") + ". Passwords are kept only for this app session."
         case .failure:
@@ -857,10 +860,12 @@ class DemoViewModel: ObservableObject {
 
     private func advanceStartup() {
         guard checkTimer != nil, !setupAccessPaused, !provisioningInProgress, !restoringSavedAssignment, credentialsProvisioned else { return }
+        startup.selectService(nextSourceService)
         let previouslyVerified = startup.service.map { hasVerifiedAuthenticator($0) } ?? false
-        let action = startup.next(permissionsReady: setupAccessSnapshot.permissionsReady,
-            phoneReady: previouslyVerified || startup.service == .slack || setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,
-            loginReady: startup.service == .slack || startup.service.flatMap { sourceLogins[$0] } != nil, sourceActive: sourceSignInController != nil)
+        let action = startup.next(permissionsReady: setupAccessReady,
+            phoneReady: setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,
+            loginReady: true, sourceActive: transferBusy || showAWSAccount || showSourceCredentials || showSlackWorkspace ||
+                (sourceSignInController != nil && transferState != .verified))
         switch action {
         case .openAuthN8: openDashboard()
         case .startService(let service):
@@ -881,11 +886,22 @@ class DemoViewModel: ObservableObject {
         case nil: break
         }
     }
+    func startServiceFlow(_ service: SourceService) {
+        guard service == nextSourceService else {
+            sourceLoginMessage = "Finish the current service before starting " + service.name + "."
+            return
+        }
+        startup.resume()
+        beginSourceSignIn(service, transferAfterSignIn: true, saveAutomatically: true)
+    }
 
     func setSourceLogin(_ service: SourceService, username: String, password: String) {
-        let credentials = SourceCredentials(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password,
-                                            identity: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                                            workspaceHost: service == .slack && !slackWorkspaceHost.isEmpty ? slackWorkspaceHost : nil)
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = service == .aws ? awsAccount : nil
+        let credentials = SourceCredentials(username: user, password: password,
+                                            identity: target?.identity ?? user,
+                                            workspaceHost: service == .slack && !slackWorkspaceHost.isEmpty ? slackWorkspaceHost : nil,
+                                            awsAccount: target)
         do {
             try credentials.validate()
             sourceLoginGeneration = UUID(); restoringSourceLogins = false
@@ -921,7 +937,21 @@ class DemoViewModel: ObservableObject {
         return service
     }
     var nextSourceService: SourceService? {
-        SourceService.allCases.first { ($0 == .slack || sourceLogins[$0] != nil) && !hasVerifiedAuthenticator($0) }
+        SourceService.migrationOrder.first { !hasVerifiedAuthenticator($0) }
+    }
+    func selectAWSAccount(_ raw: String) {
+        guard !transferBusy, let data = raw.data(using: .utf8), data.count <= 2048 else { return }
+        do {
+            guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  Set(fields.keys) == ["kind", "accountID", "username"] else { throw ProvisioningClientError.invalidResponse }
+            let target = try JSONDecoder().decode(AWSAccountSelection.self, from: data)
+            try target.validate()
+            if awsAccount != target { sourceLogins.removeValue(forKey: .aws) }
+            awsAccount = target; target.remember(); showAWSAccount = false
+            beginSourceSignIn(.aws, transferAfterSignIn: true, saveAutomatically: true)
+        } catch {
+            sourceLoginMessage = "Enter the 12-digit AWS account ID and the IAM username or root email for this transfer."
+        }
     }
     func selectSlackWorkspace(_ text: String) {
         let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -937,7 +967,9 @@ class DemoViewModel: ObservableObject {
     func supplyRequestedCredentials(username: String, password: String) {
         guard let service = activeSourceService, let controller = sourceSignInController else { return }
         let identity = sourceLogins[service]?.identity ?? username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = SourceCredentials(username: identity, password: password, identity: identity, workspaceHost: service == .slack ? slackWorkspaceHost : nil)
+        let user = service == .aws ? (sourceLogins[service]?.username ?? awsAccount?.username ?? username) : identity
+        let value = SourceCredentials(username: user, password: password, identity: identity, workspaceHost: service == .slack ? slackWorkspaceHost : nil,
+                                      awsAccount: service == .aws ? awsAccount : nil)
         do {
             if !password.isEmpty { pendingCredentialSave[service] = value }
             else { pendingCredentialSave.removeValue(forKey: service) }
@@ -1066,7 +1098,18 @@ class DemoViewModel: ObservableObject {
                            verification: TransferReceipt? = nil,
                            authenticatorForSignIn: TransferReceipt? = nil,
                            recoveringFromFocusLoss: Bool = false) {
+        if transferAfterSignIn && !recoveringFromFocusLoss && !setupAccessReady { startAccessSetup(); return }
         cancelSlackPasswordSetup()
+        if service == .aws {
+            guard let target = awsAccount else {
+                sourceSignInController?.cancel(); showSourceCredentials = false
+                sourceLoginMessage = "Choose the AWS account for this transfer. Organization SSO uses its identity provider's MFA."
+                activeSourceService = .aws; showAWSAccount = true; screen = .serviceSignIn; return
+            }
+            if sourceLogins[.aws] == nil {
+                sourceLogins[.aws] = SourceCredentials(username: target.username, password: "", identity: target.identity, awsAccount: target)
+            }
+        }
         if service == .slack && slackWorkspaceHost.isEmpty {
             guard !slackDiscoveryRunning else { return }
             screen = .serviceSignIn
@@ -1105,8 +1148,7 @@ class DemoViewModel: ObservableObject {
         sourceSignInAuthenticator = signInAuthenticator
         automaticallySaveCurrentTransfer = transferAfterSignIn && saveAutomatically && verification == nil
         transferController?.cancel(); transferController = nil; transferState = .idle; pendingTransfer = false
-        guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile,
-              service == .slack || sourceLogins[service] != nil else {
+        guard accessibilityOK, chromeProfileAccessOK, let profile = selectedProfile else {
             sourceLoginMessage = "Complete Accessibility and Chrome profile setup, then load this service's login."
             return
         }
@@ -1119,7 +1161,8 @@ class DemoViewModel: ObservableObject {
             sourceSignInController?.cancel()
             let run = try SourceBrowserRun(service: service, profileDirectory: profile.directory, mode: useManaged ? .incognito : .regularProfile,
                                           workspaceHost: service == .slack ? slackWorkspaceHost : nil,
-                                          browserBundleID: service == .slack && !useManaged ? slackBrowserBundleID : "com.google.Chrome")
+                                          browserBundleID: service == .slack && !useManaged ? slackBrowserBundleID : "com.google.Chrome",
+                                          awsAccount: service == .aws ? awsAccount : nil)
             let candidate: SourceSignInDriving? = useManaged ? managedDriver?.sourceDriver(run: run) : sourceBrowserEnvironment.driver()
             guard let driver = candidate else { throw ProvisioningClientError.unavailable }
             if let client = provisioningClient as? AuthN8ProvisioningClient, let assignment = enrollment {
@@ -1205,12 +1248,18 @@ class DemoViewModel: ObservableObject {
                         self.transferMessage = "A fresh private sign-in accepted the imported AuthN8 code and verified the assigned service account."
                         self.sourceLoginMessage = self.transferMessage
                         FlowLog.shared.record(.transferState, service: service, run: controller.run.id, reason: "verified")
+                        self.advanceStartup()
                     } catch {
                         self.sourceLoginMessage = "The service accepted the AuthN8 code, but the saved receipt could not be updated."
                     }
                     return
                 }
                 if state == .readyForMFA && transferAfterSignIn {
+                    if self.hasVerifiedAuthenticator(service) {
+                        self.transferState = .verified
+                        self.transferMessage = service.name + " was already verified in AuthN8."
+                        self.advanceStartup(); return
+                    }
                     guard let identity = self.sourceLogins[service]?.receiptIdentity ?? credentials?.receiptIdentity else { return }
                     if let previous = authenticatorForSignIn, let enrollment = self.enrollment {
                         do {
@@ -1229,7 +1278,9 @@ class DemoViewModel: ObservableObject {
             controller.onIdentity = { [weak self] identity in
                 guard let self = self else { return }
                 let prior = self.sourceLogins[service]
-                self.sourceLogins[service] = SourceCredentials(username: identity, password: prior?.password ?? "", identity: identity, workspaceHost: service == .slack ? self.slackWorkspaceHost : nil)
+                self.sourceLogins[service] = SourceCredentials(username: service == .aws ? (self.awsAccount?.username ?? identity) : identity,
+                    password: prior?.password ?? "", identity: identity, totpAccount: prior?.totpAccount,
+                    workspaceHost: service == .slack ? self.slackWorkspaceHost : nil, awsAccount: service == .aws ? self.awsAccount : nil)
                 if service == .slack { UserDefaults.standard.set(identity,forKey:"SlackIdentity."+self.slackWorkspaceHost) }
             }
             sourceSignInController = controller; activeSourceService = service; sourceLoginState = .opening
@@ -1244,13 +1295,15 @@ class DemoViewModel: ObservableObject {
     }
 
     func pauseSourceSignIn() { cancelSlackPasswordSetup(); startup.stop(); sourceSignInController?.pause() }
-    func resumeSourceSignIn() { sourceSignInController?.resume() }
+    func resumeSourceSignIn() { startup.resume(); sourceSignInController?.resume() }
     func approveSharedMetaAccount() { sourceSignInController?.approveSharedMetaAccount() }
     func cancelSourceSignIn() {
         cancelSlackPasswordSetup()
+        showAWSAccount = false
         startup.stop()
         if let service = activeSourceService { pendingCredentialSave.removeValue(forKey: service) }
         sourceSignInController?.cancel()
+        if sourceSignInController == nil { sourceLoginState = .cancelled }
     }
 
     func prepareAuthenticatorTransfer() {

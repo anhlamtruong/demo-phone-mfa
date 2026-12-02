@@ -74,6 +74,12 @@ swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKi
 "$TASK_TEST_BUILD/startup-tests"
 swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
     -framework ApplicationServices -framework CoreGraphics -framework Security \
+    -framework Vision -framework ScreenCaptureKit \
+    -o "$TASK_TEST_BUILD/consecutive-code-tests" \
+    "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/ConsecutiveAuthenticatorCodesTests.swift"
+"$TASK_TEST_BUILD/consecutive-code-tests"
+swiftc -parse-as-library -D ONBOARDING_TESTS -framework SwiftUI -framework AppKit \
+    -framework ApplicationServices -framework CoreGraphics -framework Security \
     -o "$TASK_TEST_BUILD/source-code-tests" \
     "$TASK_ROOT"/app/Sources/*.swift "$TASK_ROOT/tests/swift/SourceCodeTransportTests.swift"
 "$TASK_TEST_BUILD/source-code-tests"

@@ -13,11 +13,17 @@ class PlannerTests(unittest.TestCase):
 
     def test_bound_observation_only(self):
         self.assertEqual(validate_request(self.event())["service"], "slack")
-        for label in ["Disable two-factor", "Change password", "Save", "Delete account", "Verify Code", "user@example.invalid", "123456"]:
+        for label in ["Disable two-factor", "Change password", "Save", "Delete account", "Verify Code", "Verify", "Add MFA", "Enable MFA", "user@example.invalid", "123456"]:
             event=self.event(); body=json.loads(event["body"]); body["controls"][0]["label"]=label; event["body"]=json.dumps(body)
             with self.assertRaises(ValueError): validate_request(event)
         event=self.event(); event["requestContext"]["authorizer"]["lambda"]["run_id"]="other"
         with self.assertRaises(ValueError): validate_request(event)
+
+    def test_aws_can_propose_opening_the_enrollment_wizard(self):
+        event = self.event(); body = json.loads(event["body"])
+        body["service"] = "aws"; body["controls"][0]["label"] = "Assign MFA device"
+        event["body"] = json.dumps(body)
+        self.assertEqual(validate_request(event)["service"], "aws")
 
     def test_model_cannot_invent_a_control(self):
         class Client:

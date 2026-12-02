@@ -2,15 +2,17 @@ import Foundation
 import AppKit
 
 enum SourceService: String, Codable, CaseIterable, Identifiable {
-    case github, slack, facebook, google
+    case github, slack, facebook, google, aws
+    static let migrationOrder: [SourceService] = [.github, .google, .aws, .slack]
     var id: String { rawValue }
-    var name: String { rawValue == "github" ? "GitHub" : rawValue.capitalized }
+    var name: String { self == .github ? "GitHub" : self == .aws ? "AWS" : rawValue.capitalized }
     var loginURL: URL {
         switch self {
         case .facebook: return URL(string: "https://www.facebook.com/login/")!
         case .github: return URL(string: "https://github.com/login")!
         case .slack: return URL(string: "https://slack.com/signin")!
         case .google: return URL(string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F")!
+        case .aws: return URL(string: "https://console.aws.amazon.com/")!
         }
     }
     var identityURL: URL {
@@ -19,6 +21,7 @@ enum SourceService: String, Codable, CaseIterable, Identifiable {
         case .github: return URL(string: "https://github.com/settings/profile")!
         case .slack: return URL(string: "https://slack.com/signin")!
         case .google: return URL(string: "https://myaccount.google.com/")!
+        case .aws: return URL(string: "https://console.aws.amazon.com/iam/home#/security_credentials")!
         }
     }
     func identityURL(for identity: String) -> URL {
@@ -30,6 +33,7 @@ enum SourceService: String, Codable, CaseIterable, Identifiable {
         case .github: return URL(string: "https://github.com/settings/security")!
         case .slack: return URL(string: "https://slack.com/signin")!
         case .google: return URL(string: "https://myaccount.google.com/signinoptions/two-step-verification")!
+        case .aws: return identityURL
         }
     }
     func permits(_ url: URL) -> Bool {
@@ -41,6 +45,7 @@ enum SourceService: String, Codable, CaseIterable, Identifiable {
             return url.scheme == "https" && url.user == nil && url.password == nil && (url.port == nil || url.port == 443) &&
                 (url.host == "slack.com" || (url.host?.hasSuffix(".slack.com") == true && url.host!.split(separator: ".").count == 3))
         case .google: hosts = ["accounts.google.com", "myaccount.google.com"]
+        case .aws: return AWSAccountSelection.permits(url)
         }
         return url.scheme == "https" && url.host.map(hosts.contains) == true && url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
     }
@@ -52,9 +57,10 @@ struct SourceCredentials: Codable, CustomStringConvertible, CustomDebugStringCon
     let identity: String
     let totpAccount: String?
     let workspaceHost: String?
+    let awsAccount: AWSAccountSelection?
     var receiptIdentity: String { workspaceHost.map { $0 + "|" + identity } ?? identity }
-    init(username: String, password: String, identity: String, totpAccount: String? = nil, workspaceHost: String? = nil) {
-        self.username = username; self.password = password; self.identity = identity; self.totpAccount = totpAccount; self.workspaceHost = workspaceHost
+    init(username: String, password: String, identity: String, totpAccount: String? = nil, workspaceHost: String? = nil, awsAccount: AWSAccountSelection? = nil) {
+        self.username = username; self.password = password; self.identity = identity; self.totpAccount = totpAccount; self.workspaceHost = workspaceHost; self.awsAccount = awsAccount
     }
     var description: String { "SourceCredentials(redacted)" }
     var debugDescription: String { description }
@@ -69,6 +75,11 @@ struct SourceCredentials: Codable, CustomStringConvertible, CustomDebugStringCon
             throw ProvisioningClientError.invalidResponse
         }
         if let host = workspaceHost, host.range(of: #"^[a-z0-9][a-z0-9-]*\.slack\.com$"#, options: .regularExpression) == nil { throw ProvisioningClientError.invalidResponse }
+        if let awsAccount = awsAccount {
+            try awsAccount.validate()
+            guard workspaceHost == nil, awsAccount.identity == identity,
+                  awsAccount.username.caseInsensitiveCompare(username) == .orderedSame else { throw ProvisioningClientError.invalidResponse }
+        }
     }
 }
 
@@ -79,21 +90,37 @@ struct SourceBrowserRun: Equatable {
     let mode: AuthN8BrowserMode
     let workspaceHost: String?
     let browserBundleID: String
-    var identityURL: URL { workspaceHost.map { URL(string: "https://" + $0 + "/account/settings")! } ?? service.identityURL }
+    let awsAccount: AWSAccountSelection?
+    var identityURL: URL { awsAccount?.securityURL ?? workspaceHost.map { URL(string: "https://" + $0 + "/account/settings")! } ?? service.identityURL }
     var mfaURL: URL { service == .slack ? identityURL : service.mfaURL }
     var enrollmentURL: URL { workspaceHost.map { URL(string: "https://" + $0 + "/account/settings/2fa_choose")! } ?? mfaURL }
     func permits(_ url: URL) -> Bool {
         guard service.permits(url) else { return false }
+        if let target = awsAccount, let host = url.host,
+           let account = host.split(separator: ".").first,
+           account.range(of: #"^[0-9]{12}$"#, options: .regularExpression) != nil,
+           account != target.accountID { return false }
         guard service == .slack, let host = workspaceHost else { return true }
         return url.host == host || url.host == "slack.com" || url.host == "app.slack.com"
     }
     var marker: String { "mfademo-source-" + id.uuidString.lowercased() }
+    func hasMarker(_ url: URL) -> Bool {
+        if service == .aws {
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "mfa-run", value: marker)) == true
+        }
+        return url.fragment == marker
+    }
     var startURL: URL {
+        if let target = awsAccount {
+            var components = URLComponents(url: target.kind == .root ? target.securityURL : target.loginURL, resolvingAgainstBaseURL: false)!
+            components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "mfa-run", value: marker)]
+            return components.url!
+        }
         var components = URLComponents(url: service == .slack ? identityURL : service.loginURL, resolvingAgainstBaseURL: false)!
         components.fragment = marker
         return components.url!
     }
-    init(service: SourceService, profileDirectory: String, mode: AuthN8BrowserMode = .regularProfile, id: UUID = UUID(), workspaceHost: String? = nil, browserBundleID: String = "com.google.Chrome") throws {
+    init(service: SourceService, profileDirectory: String, mode: AuthN8BrowserMode = .regularProfile, id: UUID = UUID(), workspaceHost: String? = nil, browserBundleID: String = "com.google.Chrome", awsAccount: AWSAccountSelection? = nil) throws {
         guard profileDirectory == "Default" || profileDirectory.range(of: #"^Profile [0-9]+$"#, options: .regularExpression) != nil else {
             throw ChromeSetupError.invalidProfile
         }
@@ -102,7 +129,9 @@ struct SourceBrowserRun: Equatable {
                   !["app.slack.com", "api.slack.com", "www.slack.com"].contains(host) else { throw ChromeSetupError.invalidProfile }
         }
         guard SourceSessionDiscovery.browserBundles.contains(browserBundleID) else { throw ChromeSetupError.invalidProfile }
-        self.id = id; self.service = service; self.profileDirectory = profileDirectory; self.mode = mode; self.workspaceHost = workspaceHost; self.browserBundleID = browserBundleID
+        guard (service == .aws) == (awsAccount != nil) else { throw ChromeSetupError.invalidProfile }
+        try awsAccount?.validate()
+        self.id = id; self.service = service; self.profileDirectory = profileDirectory; self.mode = mode; self.workspaceHost = workspaceHost; self.browserBundleID = browserBundleID; self.awsAccount = awsAccount
     }
     func open(chromeURL: URL) throws {
         if browserBundleID != "com.google.Chrome" {
@@ -129,7 +158,7 @@ enum SourceCredentialResponse {
     }
 }
 enum SourceSignInIssue: String, Equatable {
-    case notVisible, contextChanged, humanCheck, unsupportedStep, credentialsRejected, codeRejected, phoneNeeded, identityMismatch, expired, actionUncertain, userPaused, sharedMetaAccount, emailNeeded, credentialsNeeded, workspaceNeeded, managedBySSO, factorAlreadyEnabled, googleIdentityNeeded, googleSignInNeeded
+    case notVisible, contextChanged, humanCheck, unsupportedStep, credentialsRejected, codeRejected, phoneNeeded, identityMismatch, identityNeeded, expired, actionUncertain, userPaused, sharedMetaAccount, emailNeeded, credentialsNeeded, workspaceNeeded, managedBySSO, factorAlreadyEnabled, googleIdentityNeeded, googleSignInNeeded
     var message: String {
         switch self {
         case .notVisible: return "Keep this service window visible, then resume."
@@ -140,6 +169,7 @@ enum SourceSignInIssue: String, Equatable {
         case .codeRejected: return "The service did not accept the phone code. Automatic retry stopped."
         case .phoneNeeded: return "The app needs the matching phone code. Check phone harness, then resume."
         case .identityMismatch: return "The signed-in account is different from the assigned account."
+        case .identityNeeded: return "Enter the username or email for the signed-in account to continue."
         case .expired: return "The tester assignment expired. Load a renewed assignment."
         case .actionUncertain: return "The last browser action could not be confirmed. Review the browser before continuing."
         case .userPaused: return "Service sign-in paused."
@@ -256,7 +286,7 @@ final class SourceSignInController {
     init(run: SourceBrowserRun, credentials: SourceCredentials?, expiresAt: Date, driver: SourceSignInDriving,
          clock: @escaping () -> Date = Date.init, worker: DispatchQueue = DispatchQueue(label: "com.demo.mfa.source-signin"),
          usesImportedAuthenticator: Bool = false, readPhone: @escaping ReadPhone) throws {
-        try credentials?.validate(allowMissingPassword: run.service == .slack)
+        try credentials?.validate(allowMissingPassword: run.service == .slack || run.service == .aws)
         self.run = run; self.credentials = credentials; self.expectedIdentity = credentials?.identity ?? ""
         self.totpAccount = credentials?.totpAccount ?? credentials?.username ?? ""
         self.expiresAt = expiresAt; self.driver = driver; self.readPhone = readPhone; self.clock = clock; self.worker = worker
@@ -308,7 +338,7 @@ final class SourceSignInController {
         }
     }
     func supplyCredentials(_ value: SourceCredentials) throws {
-        try value.validate(allowMissingPassword: run.service == .slack && requestedForm == .username)
+        try value.validate(allowMissingPassword: requestedForm == .username)
         guard state == .paused(.credentialsNeeded) else { return }
         if !expectedIdentity.isEmpty && expectedIdentity.caseInsensitiveCompare(value.identity) != .orderedSame { throw ProvisioningClientError.invalidResponse }
         credentials = value; expectedIdentity = value.identity; totpAccount = value.totpAccount ?? value.username
@@ -391,6 +421,7 @@ final class SourceSignInController {
             if clock().timeIntervalSince(waitingSince!) > 30 { pause(.unsupportedStep) }
             else { update(.waiting) }
         case .needsAttention(let issue):
+            if issue == .identityNeeded { requestedForm = .username; pause(.credentialsNeeded); return }
             if issue == .googleIdentityNeeded { requestedForm = .username; pause(.credentialsNeeded); return }
             if issue == .googleSignInNeeded {
                 if waitingSince == nil { waitingSince = clock() }
@@ -441,7 +472,7 @@ final class SourceSignInController {
             }
             identityRequested = true; update(.checkingIdentity)
             waitingSince = nil; navigationAt = clock()
-            let destination = run.service == .slack ? run.identityURL : run.service.identityURL(for: expectedIdentity)
+            let destination = run.service == .slack || run.service == .aws ? run.identityURL : run.service.identityURL(for: expectedIdentity)
             action { driver, run, allowed in driver.navigate(to: destination, run: run, allowed: allowed) }
         case .identity(let matches):
             guard matches else { stop(.identityMismatch); return }
@@ -451,6 +482,22 @@ final class SourceSignInController {
             waitingSince = nil; navigationAt = clock()
             action { driver, run, allowed in driver.navigate(to: run.mfaURL, run: run, allowed: allowed) }
         case .observedIdentity(let identity):
+            if run.service == .aws {
+                guard let target = run.awsAccount, target.identity == identity,
+                      expectedIdentity.isEmpty || expectedIdentity == identity else { stop(.identityMismatch); return }
+                expectedIdentity = identity; identityVerified = true; onIdentity?(identity)
+                credentials = nil; gate.set(false); update(.readyForMFA)
+                return
+            }
+            if run.service == .github || run.service == .google {
+                let valid = identity.count <= 320 && (identity.contains("@") ||
+                    (run.service == .github && identity.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"#, options: .regularExpression) != nil))
+                guard valid, expectedIdentity.isEmpty || expectedIdentity.caseInsensitiveCompare(identity) == .orderedSame else { stop(.identityMismatch); return }
+                expectedIdentity = identity; totpAccount = credentials?.totpAccount ?? identity; identityVerified = true
+                onIdentity?(identity); settingsRequested = true
+                action { driver, run, allowed in driver.navigate(to: run.mfaURL, run: run, allowed: allowed) }
+                return
+            }
             guard run.service == .slack, identity.count <= 320, identity.contains("@"),
                   expectedIdentity.isEmpty || expectedIdentity.caseInsensitiveCompare(identity) == .orderedSame else { stop(.identityMismatch); return }
             expectedIdentity = identity; totpAccount = identity

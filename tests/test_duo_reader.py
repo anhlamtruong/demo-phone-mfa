@@ -15,6 +15,11 @@ def boxes(code="123 456"):
 
 
 class DuoReaderTest(unittest.TestCase):
+    def test_aws_alias_still_requires_the_exact_account(self):
+        rows = [{"label":"Amazon Web Services - Third-Party", "account":"tester@example.invalid"}]
+        self.assertEqual(duo_reader.target_cards(rows, "aws", "tester@example.invalid"), rows)
+        self.assertEqual(duo_reader.target_cards(rows, "aws", "another@example.invalid"), [])
+
     def test_numbered_duplicate_needs_verified_physical_position(self):
         data = [
             {"text": "Example - Third-Party", "y": 100},

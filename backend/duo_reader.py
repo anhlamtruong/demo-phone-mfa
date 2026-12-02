@@ -13,7 +13,8 @@ def card_account_digest(account):
 def target_cards(records, service, account, binding=None):
     """Match the requested account, or an explicit tester-selected alias."""
     def issuer(card):
-        return re.sub(r"(?:\s*[-–—]\s*)?Third-Party$", "", card["label"], flags=re.I).strip().casefold()
+        value = re.sub(r"(?:\s*[-–—]\s*)?Third-Party$", "", card["label"], flags=re.I).strip().casefold()
+        return "aws" if value in {"aws", "amazon web services", "amazonwebservices"} else value
     if binding:
         # A top-row selection is scoped to this login by the bridge. A changed
         # list order or account label invalidates it; never silently rebind.
