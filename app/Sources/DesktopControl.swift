@@ -98,7 +98,7 @@ final class DesktopControlHost {
     private func handle(_ request:DesktopControlRequest)->[String:Any] {
         guard let vm=model else { return ["id":request.id,"ok":false,"error":"unavailable"] }
         if request.action != "snapshot",handled.contains(request.id) { return ["id":request.id,"ok":true,"duplicate":true,"state":vm.desktopSnapshot] }
-        if request.action != "snapshot" { FlowLog.shared.record(.desktopControl,reason:"start",counts:["stage":DesktopControlRequest.actions.sorted().firstIndex(of:request.action) ?? -1]) }
+        if request.action != "snapshot" { FlowLog.shared.record(.desktopControl,reason:"start",action:request.action) }
         let service=request.service.flatMap(SourceService.init(rawValue:))
         switch request.action {
         case "snapshot": break
@@ -151,12 +151,12 @@ final class DesktopControlHost {
         if request.action != "snapshot" {
             handled.insert(request.id);orderedIDs.append(request.id)
             if orderedIDs.count>256 { handled.remove(orderedIDs.removeFirst()) }
-            FlowLog.shared.record(.desktopControl,reason:"success",counts:["stage":DesktopControlRequest.actions.sorted().firstIndex(of:request.action) ?? -1])
+            FlowLog.shared.record(.desktopControl,reason:"success",action:request.action)
         }
         return ["id":request.id,"ok":true,"state":vm.desktopSnapshot]
     }
     private func failure(_ request:DesktopControlRequest)->[String:Any] {
-        FlowLog.shared.record(.desktopControl,reason:"failed",counts:["stage":DesktopControlRequest.actions.sorted().firstIndex(of:request.action) ?? -1])
+        FlowLog.shared.record(.desktopControl,reason:"failed",action:request.action)
         return ["id":request.id,"ok":false,"error":"invalid_request"]
     }
     deinit { if descriptor>=0 { close(descriptor) };if let path=path { unlink(path) } }
