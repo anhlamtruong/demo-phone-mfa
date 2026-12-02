@@ -357,6 +357,9 @@ class DemoViewModel: ObservableObject {
             SetupAccessPreferences.rememberActive(active)
         }
         setupAccess.onRequest = { [weak self] step in self?.requestSetupAccess(step) }
+        setupAccess.onAudit = { event in
+            FlowLog.shared.record(.setupAccess, setupAudit: event)
+        }
         phoneMonitor.onUpdate = { [weak self] in
             guard let self = self else { return }
             self.iphoneConnected = self.phoneMonitor.isReady
