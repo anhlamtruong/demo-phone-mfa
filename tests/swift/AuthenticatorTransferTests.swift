@@ -28,6 +28,7 @@ private final class AutoFillSource: SourceEnrollmentDriving {
     let material: AuthenticatorMaterial
     var fills = 0, accepted = false, locked = false
     var saves = 0, lockOnFill = false, saveSucceeds = true
+    var requiresNext = false, nexts = 0
     var beforeSave: (() -> Void)?
     var filledCode: String?
     init(material: AuthenticatorMaterial) { self.material = material }
@@ -36,7 +37,16 @@ private final class AutoFillSource: SourceEnrollmentDriving {
     func navigate(to url: URL, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
     func clearTransientPassword(run: SourceBrowserRun) {}
     func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { allowed() }
-    func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation { accepted ? .accepted : .material(material) }
+    func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation {
+        if accepted { return .accepted }
+        if requiresNext && nexts > 0 { return .confirmation(materialDigest: TransferConfirmationBinding.digest(material)) }
+        return .material(material)
+    }
+    func prepareConfirmation(run: SourceBrowserRun, materialDigest: String, allowed: () -> Bool) -> Bool {
+        guard allowed(), materialDigest == TransferConfirmationBinding.digest(material) else { return false }
+        if requiresNext && nexts == 0 { nexts += 1 }
+        return true
+    }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool { filledCode == code }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { locked && !accepted }
@@ -77,6 +87,9 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         precondition(!TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .waiting))
         let changed = try AuthenticatorMaterial(uri: publicURI.replacingOccurrences(of: "GEZDGNBV", with: "JBSWY3DP"), service: .github)
         precondition(!TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .material(changed)))
+        precondition(TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .confirmation(materialDigest: createdDigest)))
+        precondition(!TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .confirmation(materialDigest: TransferConfirmationBinding.digest(changed))))
+        precondition(!TransferConfirmationBinding.matches(createdDigest: createdDigest, observed: .confirmation(materialDigest: "invalid")))
         for uri in [publicURI + "&secret=OTHER", publicURI + "#unexpected", publicURI.replacingOccurrences(of: "digits=6", with: "digits=8"), publicURI.replacingOccurrences(of: "issuer=GitHub", with: "issuer=Unrelated")] {
             precondition((try? AuthenticatorMaterial(uri: uri, service: .github)) == nil)
         }
@@ -121,10 +134,12 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         try automaticFill(material, usesGroup: true, groupInitiallyAvailable: false)
         try automaticSave(material, confirms: true)
         try automaticSave(material, confirms: false)
+        let google = try AuthenticatorMaterial(uri: publicURI.replacingOccurrences(of: "GitHub", with: "Google"), service: .google)
+        try automaticSave(google, confirms: true, service: .google, requiresNext: true)
         print("PASS: setup URI binding, redaction, durable single import permit and secret-free receipt")
     }
 
-    static func automaticSave(_ material: AuthenticatorMaterial, confirms: Bool) throws {
+    static func automaticSave(_ material: AuthenticatorMaterial, confirms: Bool, service: SourceService = .github, requiresNext: Bool = false) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let assignment = UUID()
@@ -134,12 +149,13 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         let enrollment = StoredEnrollment(invitation: OnboardingInvitation(runID: assignment, token: String(repeating: "a", count: 43)), login: login)
         let source = AutoFillSource(material: material), destination = ImportedCodeDriver()
         source.lockOnFill = true; source.saveSucceeds = confirms; destination.allowsImport = true
+        source.requiresNext = requiresNext
         let store = TransferReceiptStore(root: root)
         source.beforeSave = {
-            let pending = try! store.load(assignment: assignment, service: .github, identity: "fixture")
+            let pending = try! store.load(assignment: assignment, service: service, identity: "fixture")
             precondition(pending?.stage == "savePending", "Save was sent before journaling the attempt")
         }
-        let run = try SourceBrowserRun(service: .github, profileDirectory: "Default")
+        let run = try SourceBrowserRun(service: service, profileDirectory: "Default")
         let destinationRun = try AuthN8BrowserRun(profileDirectory: "Default")
         let credentials = SourceCredentials(username: "fixture", password: "public-password", identity: "fixture")
         let controller = AuthenticatorTransferController(sourceRun: run, destinationRun: destinationRun,
@@ -152,7 +168,8 @@ private final class RecordAPI: AuthN8RecordCodeReading {
         let deadline = Date().addingTimeInterval(5)
         while controller.state != .verifyingSavedMFA && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         precondition(controller.state == .verifyingSavedMFA && source.saves == 1)
-        let pending = try store.load(assignment: assignment, service: .github, identity: "fixture")
+        precondition(!requiresNext || source.nexts == 1, "The app must advance from its captured QR before entering a code")
+        let pending = try store.load(assignment: assignment, service: service, identity: "fixture")
         precondition(pending?.stage == (confirms ? "saved" : "savePending"))
         precondition(pending?.stage != "verified", "Clicking Save alone cannot verify the transferred factor")
         controller.cancel()

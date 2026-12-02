@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import unittest
@@ -7,6 +8,84 @@ from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, sou
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def google_confirmation_fixture(self):
+        browser = AuthN8Browser()
+        browser.source_service = "google"; browser.source_run = "fixture"
+        material = "otpauth://totp/Google:fixture?secret=GEZDGNBVGY3TQOJQ&issuer=Google"
+        browser.source_setup_seen = True; browser.source_material_digest = hashlib.sha256(material.encode()).hexdigest()
+        browser.capture_source_material = lambda: material
+        browser.source_form = lambda: None
+        class Field:
+            value = ""
+            def filter(self, **kw): return self
+            def count(self): return int(page.step == "confirmation")
+            def input_value(self): return self.value
+            def fill(self, value): self.value = value
+            def is_disabled(self): return False
+            def get_attribute(self, name): return None
+        class Button:
+            def __init__(self, name): self.name = name
+            def filter(self, **kw): return self
+            def count(self):
+                if self.name == "Next": return int(page.step == "qr")
+                return page.verify_count if page.step == "confirmation" else 0
+            def is_enabled(self): return True
+            def click(self):
+                if self.name == "Next": page.nexts += 1; page.step = "confirmation"
+                else: page.saves += 1; page.step = "done"
+        class Body:
+            def inner_text(self): return "Authenticator added successfully" if page.step == "done" else "Scan QR code" if page.step == "qr" else "Enter code"
+        class Page:
+            url = "https://myaccount.google.com/signinoptions/two-step-verification/authenticator"
+            step = "qr"; nexts = 0; saves = 0; verify_count = 1
+            def get_by_label(self, *args, **kw): return field
+            def get_by_role(self, role, **kw): return Button(kw["name"])
+            def locator(self, selector):
+                if selector == "body": return Body()
+                return field
+        page = Page(); field = Field(); browser.source_page = page
+        return browser, page, field
+
+    def test_google_next_preserves_captured_setup_binding_and_saves_once(self):
+        browser, page, field = self.google_confirmation_fixture()
+        digest = browser.source_material_digest
+        request = {"op":"source_prepare_confirmation", "run":"fixture", "material_digest":digest}
+        self.assertEqual(browser.source_call({**request, "material_digest":"b"*64}), {"ok":False})
+        self.assertEqual(page.nexts, 0)
+        self.assertEqual(browser.source_call(request), {"ok":True})
+        self.assertEqual(browser.source_call(request), {"ok":True})
+        self.assertEqual(page.nexts, 1)
+        self.assertEqual(browser.source_call({"op":"source_setup", "run":"fixture"}),
+                         {"state":"confirmation", "material_digest":digest})
+        self.assertEqual(browser.source_call({"op":"source_fill_confirmation", "run":"fixture", "code":"123456"}), {"ok":True})
+        self.assertEqual(browser.source_call({"op":"source_save_confirmation", "run":"fixture"}), {"ok":True})
+        self.assertEqual(browser.source_call({"op":"source_save_confirmation", "run":"fixture"}), {"ok":False})
+        self.assertEqual(page.saves, 1)
+
+    def test_google_confirmation_rejects_navigation_ambiguous_fields_and_pause(self):
+        browser, page, field = self.google_confirmation_fixture()
+        request = {"op":"source_prepare_confirmation", "run":"fixture", "material_digest":browser.source_material_digest}
+        self.assertEqual(browser.source_call(request), {"ok":True})
+        page.verify_count = 2
+        with self.assertRaises(ValueError): browser.source_call({"op":"source_fill_confirmation", "run":"fixture", "code":"123456"})
+        self.assertEqual(field.value, "")
+        page.verify_count = 1
+        browser.cancelled.set()
+        with self.assertRaises(ValueError): browser.source_call(request)
+        browser.cancelled.clear()
+        page.url = "https://myaccount.google.com/"
+        self.assertEqual(browser.source_call(request), {"ok":False})
+        self.assertIsNone(browser.source_confirmation_binding)
+        self.assertIsNone(browser.source_material_digest)
+
+    def test_google_rechecks_qr_before_entering_confirmation(self):
+        browser, page, _ = self.google_confirmation_fixture()
+        digest = browser.source_material_digest
+        browser.capture_source_material = lambda: "otpauth://totp/Google:changed?secret=JBSWY3DPEHPK3PXP&issuer=Google"
+        self.assertEqual(browser.source_call({"op":"source_prepare_confirmation", "run":"fixture", "material_digest":digest}), {"ok":False})
+        self.assertEqual(page.nexts, 0)
+        self.assertIsNone(browser.source_confirmation_binding)
+
     def test_password_setup_only_clicks_the_requested_slack_workspace(self):
         browser = AuthN8Browser()
         browser.source_service = "slack"; browser.source_workspace_host = "fixture.slack.com"; browser.source_run = "fixture"
