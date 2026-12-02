@@ -13,6 +13,11 @@ import AppKit
         }
         let request=try DesktopControlRequest.parse(Data(#"{"id":"fixture-1","action":"credentials","username":"fixture@example.invalid","password":"fixture-private"}"#.utf8))
         precondition(request.action=="credentials" && !request.description.contains("fixture-private"))
+        for action in ["setup-pause", "setup-resume"] {
+            let data = try JSONSerialization.data(withJSONObject: ["id": "setup-fixture", "action": action])
+            let control = try DesktopControlRequest.parse(data)
+            precondition(control.action == action)
+        }
         for text in [#"{"id":"a","action":"shell","value":"rm -rf /"}"#,
                      #"{"id":"a","action":"snapshot","seed":"fixture-private"}"#,
                      #"{"id":"bad\nidentifier","action":"snapshot"}"#] {
@@ -22,6 +27,11 @@ import AppKit
         vm.setSourceLogin(.github,username:"fixture@example.invalid",password:"fixture-private")
         let output=try JSONSerialization.data(withJSONObject:vm.desktopSnapshot)
         precondition(!String(decoding:output,as:UTF8.self).contains("fixture-private"))
+        vm.pauseAccessSetup()
+        precondition(vm.desktopSnapshot["setupPaused"] as? Bool == true)
+        vm.refreshChecks()
+        precondition(vm.desktopSnapshot["setupPaused"] as? Bool == true && !vm.setupAccessActive,
+                     "Readiness polling must not undo an explicit setup pause")
         print("PASS: desktop control accepts only bounded, whitelisted requests and redacts descriptions")
     }
 }

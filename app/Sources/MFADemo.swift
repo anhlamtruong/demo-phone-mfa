@@ -165,6 +165,7 @@ class DemoViewModel: ObservableObject {
     private var appManagementCheckRunning = false
     @Published private(set) var keychainAccessChecked = false
     @Published private(set) var setupAccessActive = false
+    @Published private(set) var setupAccessPaused = SetupAccessPreferences.isPaused
     @Published private(set) var setupAccessMessage = "Prepare all access before starting a transfer."
     private let setupAccess = SetupAccessCoordinator()
     @Published private(set) var iphoneConnected = false
@@ -428,7 +429,7 @@ class DemoViewModel: ObservableObject {
     }
 
     func restoreAssignmentAfterSetupIfReady() {
-        guard !setupAccessActive, !triedRestoringEnrollment, accessibilityOK, screenRecordingOK, chromeProfileAccessOK else { return }
+        guard !setupAccessActive, !setupAccessPaused, !triedRestoringEnrollment, accessibilityOK, screenRecordingOK, chromeProfileAccessOK else { return }
         restoreAssignedProvisioning()
     }
 
@@ -719,11 +720,21 @@ class DemoViewModel: ObservableObject {
 
     func startAccessSetup() {
         guard !isRunning, !transferBusy else { return }
+        setupAccessPaused = false
+        SetupAccessPreferences.rememberPaused(false)
         screen = .setup
         setupAccess.start(setupAccessSnapshot)
     }
-    func continueAccessSetup() { setupAccess.retry(setupAccessSnapshot) }
-    func pauseAccessSetup() { setupAccess.stop() }
+    func continueAccessSetup() {
+        setupAccessPaused = false
+        SetupAccessPreferences.rememberPaused(false)
+        setupAccess.retry(setupAccessSnapshot)
+    }
+    func pauseAccessSetup() {
+        setupAccessPaused = true
+        SetupAccessPreferences.rememberPaused(true)
+        setupAccess.stop()
+    }
     private func advanceAccessSetup() { setupAccess.refresh(setupAccessSnapshot) }
     private func requestSetupAccess(_ step: SetupAccessStep) {
         switch step {
@@ -743,10 +754,10 @@ class DemoViewModel: ObservableObject {
 
     func startPollingChecks() {
         checkTimer?.invalidate()
-        if !didRequestMirroring { openPhoneMirroring() }
+        if !didRequestMirroring && !setupAccessPaused { openPhoneMirroring() }
         phoneMonitor.start()
         restoreSourceLogins()
-        if SetupAccessPreferences.shouldResume { startAccessSetup() }
+        if SetupAccessPreferences.shouldResume && !setupAccessPaused { startAccessSetup() }
         refreshChecks()
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshChecks() }
@@ -843,7 +854,7 @@ class DemoViewModel: ObservableObject {
     }
 
     private func advanceStartup() {
-        guard checkTimer != nil, !provisioningInProgress, !restoringSavedAssignment, credentialsProvisioned else { return }
+        guard checkTimer != nil, !setupAccessPaused, !provisioningInProgress, !restoringSavedAssignment, credentialsProvisioned else { return }
         let previouslyVerified = startup.service.map { hasVerifiedAuthenticator($0) } ?? false
         let action = startup.next(permissionsReady: setupAccessSnapshot.permissionsReady,
             phoneReady: previouslyVerified || startup.service == .slack || setupAccessReady, authN8Open: browserRun != nil, authN8Verified: testerIdentityVerified,

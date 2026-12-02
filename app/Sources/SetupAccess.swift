@@ -15,6 +15,18 @@ enum SetupAccessPreferences {
         return UserDefaults.standard.bool(forKey: "ResumeAccessSetup")
         #endif
     }
+    static var isPaused: Bool {
+        #if ONBOARDING_TESTS
+        return false
+        #else
+        return UserDefaults.standard.bool(forKey: "PauseAccessSetup")
+        #endif
+    }
+    static func rememberPaused(_ value: Bool) {
+        #if !ONBOARDING_TESTS
+        UserDefaults.standard.set(value, forKey: "PauseAccessSetup")
+        #endif
+    }
     static func rememberProfile(_ value: String) {
         #if !ONBOARDING_TESTS
         UserDefaults.standard.set(value, forKey: "SelectedTesterChromeProfile")
