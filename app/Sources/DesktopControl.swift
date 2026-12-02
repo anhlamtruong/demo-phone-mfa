@@ -31,6 +31,7 @@ final class DesktopControlHost {
     private var model: DemoViewModel?
     private var handled = Set<String>()
     private var orderedIDs: [String] = []
+    private var parentWatch: Timer?
     private let worker = DispatchQueue(label:"com.demo.mfa.desktop-control")
     var isAttached: Bool { descriptor >= 0 }
 
@@ -56,6 +57,14 @@ final class DesktopControlHost {
         guard bound==0, chmod(target,0o600)==0, listen(fd,4)==0 else { close(fd); return false }
         self.descriptor=fd; self.path=target; self.model=model
         ProcessInfo.processInfo.disableAutomaticTermination("MFA desktop workflow")
+        let ownerPID:pid_t? = args.firstIndex(of:"--desktop-parent").flatMap { index in
+            args.indices.contains(index+1) ? pid_t(args[index+1]) : nil
+        }
+        let timer=Timer(timeInterval:2,repeats:true) { [weak self] _ in
+            let parentStopped = ownerPID.map { $0>1 && kill($0,0) != 0 && errno == ESRCH } ?? false
+            if parentStopped || !FileManager.default.fileExists(atPath:target) { self?.shutdown() }
+        }
+        RunLoop.main.add(timer,forMode:.common);parentWatch=timer
         worker.async { [weak self] in self?.serve(fd) }
         return true
     }
@@ -145,8 +154,7 @@ final class DesktopControlHost {
         case "transfer-copy": vm.copyTransferCode()
         case "meta-scope": vm.approveSharedMetaAccount()
         case "shutdown":
-            vm.cancelSourceSignIn();vm.cancelAuthN8SignIn();vm.cancelProvisioning();vm.stopPollingChecks()
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            shutdown()
         default: return failure(request)
         }
         if request.action != "snapshot" {
@@ -160,7 +168,13 @@ final class DesktopControlHost {
         FlowLog.shared.record(.desktopControl,reason:"failed",action:request.action)
         return ["id":request.id,"ok":false,"error":"invalid_request"]
     }
-    deinit { if descriptor>=0 { close(descriptor) };if let path=path { unlink(path) } }
+    private func shutdown() {
+        parentWatch?.invalidate()
+        model?.cancelSourceSignIn();model?.cancelAuthN8SignIn();model?.cancelProvisioning()
+        model?.cancelSourceScan();model?.cancelAccountInventory();model?.stopPollingChecks()
+        DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+    deinit { parentWatch?.invalidate();if descriptor>=0 { close(descriptor) };if let path=path { unlink(path) } }
 }
 
 extension DemoViewModel {

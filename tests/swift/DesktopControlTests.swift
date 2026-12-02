@@ -1,7 +1,16 @@
 import Foundation
+import AppKit
 
 @main struct DesktopControlTests {
     static func main() throws {
+        if ProcessInfo.processInfo.arguments.contains("--server-fixture") {
+            let app=NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            let model=DemoViewModel()
+            precondition(DesktopControlHost.shared.attach(model))
+            app.run()
+            return
+        }
         let request=try DesktopControlRequest.parse(Data(#"{"id":"fixture-1","action":"credentials","username":"fixture@example.invalid","password":"fixture-private"}"#.utf8))
         precondition(request.action=="credentials" && !request.description.contains("fixture-private"))
         for text in [#"{"id":"a","action":"shell","value":"rm -rf /"}"#,

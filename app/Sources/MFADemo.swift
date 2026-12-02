@@ -1696,8 +1696,13 @@ struct ContentView: View {
         .frame(width: 560, height: min(840, max(600, (NSScreen.main?.visibleFrame.height ?? 920) - 80)))
         .focusedSceneValue(\.openAssignedLink, { vm.showAssignedLinkPrompt() })
         .onAppear {
+            let attached = DesktopControlHost.shared.attach(vm)
+            if DesktopControlHost.requested && !attached {
+                NSApp.terminate(nil)
+                return
+            }
             vm.startPollingChecks()
-            if DesktopControlHost.shared.attach(vm) {
+            if attached {
                 DispatchQueue.main.async {
                     NSApp.setActivationPolicy(.accessory)
                     NSApp.windows.first(where:{$0.title == "MFA Onboarding"})?.orderOut(nil)
