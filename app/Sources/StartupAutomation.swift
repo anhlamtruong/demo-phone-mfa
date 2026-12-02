@@ -10,6 +10,11 @@ struct StartupAutomation {
     private var startedService = false
     private var stopped = false
 
+    init(enabled: Bool, service: SourceService? = nil) {
+        self.enabled = enabled
+        self.service = service
+    }
+
     mutating func next(permissionsReady: Bool, phoneReady: Bool, authN8Open: Bool,
                        authN8Verified: Bool, loginReady: Bool, sourceActive: Bool) -> Action? {
         guard enabled, !stopped, permissionsReady else { return nil }
