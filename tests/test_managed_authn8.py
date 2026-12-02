@@ -8,6 +8,32 @@ from backend.managed_authn8 import AuthN8Browser, main, safe_failure_reason, sou
 
 
 class ManagedBrowserTests(unittest.TestCase):
+    def test_replacement_credentials_clear_only_the_owned_runs_old_error(self):
+        browser = AuthN8Browser(); browser.source_run = "fixture"; browser.source_service = "github"
+        class Field:
+            def fill(self, value): self.value = value
+        field = Field()
+        class Page:
+            url = "https://github.com/login"
+            text = "Incorrect password"
+            submitted = False
+            def locator(self, value): return self
+            def inner_text(self): return self.text
+            def click(self, **kw): self.submitted = True; self.text = "Signed in"
+        page = Page(); browser.source_page = page
+        browser.source_form = lambda: None if page.submitted else ("password", [field], page)
+        browser.source_submission_issue = "credentialsRejected"
+        self.assertEqual(browser.source_observe("fixture"), {"state":"attention", "issue":"credentialsRejected"})
+        with self.assertRaises(ValueError): browser.source_call({"op":"source_prepare_credential_retry", "run":"other"})
+        self.assertEqual(browser.source_call({"op":"source_prepare_credential_retry", "run":"fixture"}), {"ok":True})
+        self.assertEqual(browser.source_observe("fixture"), {"state":"form", "kind":"password"})
+        with patch("backend.managed_authn8.time.monotonic", return_value=100):
+            self.assertEqual(browser.source_call({"op":"source_submit", "run":"fixture", "kind":"password", "values":["public-replacement"]}), {"ok":True})
+            self.assertEqual(browser.source_observe("fixture"), {"state":"waiting"})
+        with patch("backend.managed_authn8.time.monotonic", return_value=103):
+            self.assertEqual(browser.source_observe("fixture"), {"state":"session"})
+        self.assertFalse(browser.source_retrying_credentials)
+
     def aws_fixture(self):
         browser = AuthN8Browser(); browser.source_service = "aws"; browser.source_run = "fixture"
         browser.aws_account = {"kind":"iamUser", "accountID":"123456789012", "username":"tester"}

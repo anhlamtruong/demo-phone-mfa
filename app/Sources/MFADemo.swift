@@ -1201,7 +1201,7 @@ class DemoViewModel: ObservableObject {
                     self.requestMissingServiceCredential(service, controller: controller)
                     FlowLog.shared.record(.sourceState, service: service, run: controller.run.id, reason: "credentialsNeeded")
                 }
-                if state == .stopped(.credentialsRejected) {
+                if state == .paused(.credentialsRejected) || state == .stopped(.credentialsRejected) {
                     self.pendingCredentialSave.removeValue(forKey: service)
                     if let previous = self.sourceLogins[service], let scope = try? ServiceCredentialScope(service: service, identity: previous.identity, workspace: previous.workspaceHost) {
                         self.checkedCredentialScopes.insert(scope.key)
@@ -1210,16 +1210,11 @@ class DemoViewModel: ObservableObject {
                             Self.credentialWorker.async { try? store.remove(scope) }
                         }
                         self.sourceLogins[service] = SourceCredentials(username: previous.username, password: "", identity: previous.identity,
-                            totpAccount: previous.totpAccount, workspaceHost: previous.workspaceHost)
+                            totpAccount: previous.totpAccount, workspaceHost: previous.workspaceHost, awsAccount: previous.awsAccount)
                         self.credentialStorageMessage = service.name + " rejected the password. Enter an updated password."
-                        if service == .slack {
-                            DispatchQueue.main.async {
-                                guard self.sourceSignInController === controller else { return }
-                                self.beginSourceSignIn(service, managed: useManaged, transferAfterSignIn: transferAfterSignIn,
-                                    saveAutomatically: saveAutomatically, verification: verification, authenticatorForSignIn: authenticatorForSignIn)
-                            }
-                        }
                     }
+                    self.missingCredentialKind = controller.requestedForm ?? .password
+                    self.showSourceCredentials = true
                     return
                 }
                 if state == .readyForMFA { self.rememberAcceptedServiceCredential(service, controller: controller) }
