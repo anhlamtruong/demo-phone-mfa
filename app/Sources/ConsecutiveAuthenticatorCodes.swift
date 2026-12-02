@@ -10,7 +10,9 @@ struct ConsecutiveAuthenticatorCodes: Equatable, CustomStringConvertible, Custom
     var debugDescription: String { description }
 }
 
-struct AuthenticatorCodeSequence {
+struct AuthenticatorCodeSequence: CustomStringConvertible, CustomDebugStringConvertible {
+    var description: String { "AuthenticatorCodeSequence(redacted)" }
+    var debugDescription: String { description }
     enum Failure: Error { case invalidObservation, recordChanged }
     private struct Sample { let value: String; let period: Int64; let observedAt: Date }
     private let expectedName: String

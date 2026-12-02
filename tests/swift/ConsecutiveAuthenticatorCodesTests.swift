@@ -32,6 +32,7 @@ import Foundation
         precondition(add("123456", at: 903) == nil)
         precondition(add("654321", at: 932) == nil)
         let pair = add("654321", at: 933)
+        precondition(!String(describing: sequence).contains("123456") && !String(reflecting: sequence).contains("654321"))
         precondition(pair?.first == "123456" && pair?.second == "654321")
         precondition(pair?.expiresAt == Date(timeIntervalSince1970: 958))
         precondition(!String(describing: pair!).contains("123456"))
