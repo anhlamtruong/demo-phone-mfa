@@ -206,11 +206,16 @@ private final class ManagedSourceDriver: SourceEnrollmentDriving {
     func clearTransientPassword(run: SourceBrowserRun) { if run == self.run { _ = call("clear") } }
     func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("authenticator")?["ok"] as? Bool == true }
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { run == self.run && allowed() && call("next")?["ok"] as? Bool == true }
+    func prepareConfirmation(run: SourceBrowserRun, materialDigest: String, allowed: () -> Bool) -> Bool {
+        run == self.run && allowed() && call("prepare_confirmation", ["material_digest": materialDigest])?["ok"] as? Bool == true
+    }
     func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation {
         guard run == self.run, let result = call("setup") else { return .needsTester }
         if result["state"] as? String == "accepted" { return .accepted }
         if result["state"] as? String == "material", let uri = result["uri"] as? String,
            let material = try? AuthenticatorMaterial(uri: uri, service: run.service) { return .material(material) }
+        if result["state"] as? String == "confirmation", let digest = result["material_digest"] as? String,
+           digest.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil { return .confirmation(materialDigest: digest) }
         if case .form = page(result) { return .signIn(page(result)) }
         if page(result) == .emailVerification { return .signIn(.emailVerification) }
         return .waiting

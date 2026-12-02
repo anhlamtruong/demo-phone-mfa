@@ -31,6 +31,7 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
     private var diagnostic = "page"
     private var diagnosticCounts: [String: Int] = [:]
     private var capturedSetup = false
+    private var confirmationTransition: (run: UUID, digest: String, url: URL, page: AXUIElement)?
     private var didSave = false
     private var advancedSetup = Set<String>()
     private var choiceTarget: AXUIElement?
@@ -493,6 +494,46 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
               sameLocation(visible, page, service: run.service) else { return nil }
         return descendants(pages[0], web: true)
     }
+    private func setupPage(run: SourceBrowserRun) -> AXUIElement? {
+        guard let window = boundWindow else { return nil }
+        let pages = descendants(window, web: false).filter { role($0) == "AXWebArea" }
+        guard pages.count == 1, let page = url(pages[0]), run.permits(page) else { return nil }
+        return pages[0]
+    }
+    private func setupURL(run: SourceBrowserRun) -> URL? { setupPage(run: run).flatMap { url($0) } }
+    private var confirmationLabels: Set<String> {
+        ["verify the code from the app", "verification code", "authentication code", "code", "6-digit authentication code", "enter code", "enter the 6-digit code"]
+    }
+    private func saveLabel(_ service: SourceService) -> Set<String> {
+        service == .slack ? ["verify code"] : service == .google ? ["verify"] : ["save"]
+    }
+    private func googleConfirmationReady(run: SourceBrowserRun, content: [AXUIElement]) -> Bool {
+        guard run.service == .google, let binding = confirmationTransition, binding.run == run.id,
+              setupURL(run: run) == binding.url, same(setupPage(run: run), binding.page) else { return false }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && labelled($0, confirmationLabels) }
+        let buttons = content.filter { role($0) == kAXButtonRole && labelled($0, ["verify"]) }
+        return fields.count == 1 && buttons.count == 1
+    }
+    func prepareConfirmation(run: SourceBrowserRun, materialDigest: String, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }
+        guard run.service == .google else { return true }
+        var prepared = false
+        defer { FlowLog.shared.record(.browserDriver, service: run.service, run: run.id,
+                                      reason: "source_prepare_confirmation", counts: ["status": prepared ? 1 : 0]) }
+        guard let content = setupContent(run: run), let page = setupURL(run: run), let element = setupPage(run: run),
+              page.host == "myaccount.google.com", page.path.hasPrefix("/signinoptions/two-step-verification") else { return false }
+        if let binding = confirmationTransition, binding.run == run.id, binding.digest == materialDigest,
+           binding.url == page, same(element, binding.page) { prepared = true; return true }
+        guard case .material(let material) = observeSetup(run: run),
+              TransferConfirmationBinding.digest(material) == materialDigest else { return false }
+        confirmationTransition = (run.id, materialDigest, page, element)
+        if googleConfirmationReady(run: run, content: content) { prepared = true; return true }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, ["next"]) }
+        guard buttons.count == 1, clickCenter(buttons[0], allowed: allowed) else {
+            confirmationTransition = nil; return false
+        }
+        prepared = true; return true
+    }
     func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), let content = setupContent(run: run) else { return false }
         let labels: Set<String>
@@ -529,6 +570,12 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         if capturedSetup && (lower.contains("two-factor authentication updated") ||
             (lower.contains("successfully") && (lower.contains("authenticator") || lower.contains("two-factor")))) { return .accepted }
         if capturedSetup && didSave && run.service == .slack && lower.contains("backup codes") { return .accepted }
+        if let binding = confirmationTransition {
+            guard binding.run == run.id, setupURL(run: run) == binding.url, same(setupPage(run: run), binding.page) else {
+                confirmationTransition = nil; return .waiting
+            }
+            return googleConfirmationReady(run: run, content: content) ? .confirmation(materialDigest: binding.digest) : .waiting
+        }
         guard lower.contains("qr") || lower.contains("scan") else { return .waiting }
         guard let image = captureBoundWindow(), setupContent(run: run) != nil else { return .waiting }
         let request = VNDetectBarcodesRequest(); request.symbologies = [.qr]
@@ -539,31 +586,33 @@ final class NativeSourceSignInDriver: SourceEnrollmentDriving {
         return .material(materials[0])
     }
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool {
-        guard capturedSetup, let content = setupContent(run: run), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil else { return false }
+        guard capturedSetup, let content = setupContent(run: run), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil,
+              run.service != .google || googleConfirmationReady(run: run, content: content) else { return false }
         let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) }
         let matches = fields.filter { text($0, kAXValueAttribute).filter { !$0.isWhitespace } == code }
         return matches.count == 1
     }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool {
-        guard capturedSetup, [.github,.slack].contains(run.service), let content = setupContent(run: run) else { return false }
-        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && (run.service == .slack || !enabled($0)) &&
-            labelled($0, ["verify the code from the app", "verification code", "authentication code", "code", "6-digit authentication code"]) &&
+        guard capturedSetup, [.github,.slack,.google].contains(run.service), let content = setupContent(run: run),
+              run.service != .google || googleConfirmationReady(run: run, content: content) else { return false }
+        let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && (run.service != .github || !enabled($0)) &&
+            labelled($0, confirmationLabels) &&
             text($0, kAXValueAttribute).filter { !$0.isWhitespace }.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil }
-        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, run.service == .slack ? ["verify code"] : ["save"]) }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, saveLabel(run.service)) }
         return fields.count == 1 && buttons.count == 1
     }
     func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard allowed(), !didSave, confirmationLockedForSave(run: run), let content = setupContent(run: run) else { return false }
-        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, run.service == .slack ? ["verify code"] : ["save"]) }
+        let buttons = content.filter { role($0) == kAXButtonRole && enabled($0) && labelled($0, saveLabel(run.service)) }
         guard buttons.count == 1 else { return false }
         didSave = true
         return clickCenter(buttons[0], allowed: { allowed() && self.setupContent(run: run) != nil })
     }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool {
         guard capturedSetup, allowed(), code.range(of: #"^[0-9]{6}$"#, options: .regularExpression) != nil,
-              let content = setupContent(run: run) else { return false }
+              let content = setupContent(run: run), run.service != .google || googleConfirmationReady(run: run, content: content) else { return false }
         let fields = content.filter { [kAXTextFieldRole, "AXSecureTextField"].contains(role($0)) && enabled($0) &&
-            labelled($0, ["verify the code from the app", "verification code", "authentication code", "code", "6-digit authentication code"]) }
+            labelled($0, confirmationLabels) }
         guard fields.count == 1 else { return false }
         return type(code, into: fields[0], allowed: { allowed() && self.setupContent(run: run) != nil })
     }

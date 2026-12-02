@@ -30,18 +30,20 @@ struct AuthenticatorMaterial: CustomStringConvertible, CustomDebugStringConverti
 }
 
 enum SourceSetupObservation {
-    case waiting, material(AuthenticatorMaterial), signIn(SourceSignInPage), accepted, needsTester
+    case waiting, material(AuthenticatorMaterial), confirmation(materialDigest: String), signIn(SourceSignInPage), accepted, needsTester
 }
 protocol SourceEnrollmentDriving: SourceSignInDriving {
     func openAuthenticator(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func observeSetup(run: SourceBrowserRun) -> SourceSetupObservation
     func nextSetupStep(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
+    func prepareConfirmation(run: SourceBrowserRun, materialDigest: String, allowed: () -> Bool) -> Bool
     func confirmationContains(code: String, run: SourceBrowserRun) -> Bool
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool
     func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool
 }
 extension SourceEnrollmentDriving {
+    func prepareConfirmation(run: SourceBrowserRun, materialDigest: String, allowed: () -> Bool) -> Bool { allowed() }
     func fillConfirmationCode(_ code: String, run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
     func confirmationLockedForSave(run: SourceBrowserRun) -> Bool { false }
     func saveConfirmation(run: SourceBrowserRun, allowed: () -> Bool) -> Bool { false }
@@ -104,8 +106,13 @@ enum TransferConfirmationBinding {
         SHA256.hash(data: Data(material.uri.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     static func matches(createdDigest: String?, observed: SourceSetupObservation) -> Bool {
-        guard let createdDigest = createdDigest, case .material(let current) = observed else { return false }
-        return digest(current) == createdDigest
+        guard let createdDigest = createdDigest else { return false }
+        switch observed {
+        case .material(let current): return digest(current) == createdDigest
+        case .confirmation(let current):
+            return current.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil && current == createdDigest
+        default: return false
+        }
     }
 }
 
@@ -475,11 +482,19 @@ final class AuthenticatorTransferController {
             do { try store.save(updated, identity: credentials.receiptIdentity); self.receipt = updated }
             catch { update(.failed); return }
         }
-        if source.focus(run: sourceRun, allowed: { self.allowed }) {
-            confirmationIsBound = TransferConfirmationBinding.matches(
-                createdDigest: createdMaterialDigest, observed: source.observeSetup(run: sourceRun))
-            if observeLockedConfirmation() { return }
+        guard source.focus(run: sourceRun, allowed: { self.allowed }), let digest = createdMaterialDigest,
+              source.prepareConfirmation(run: sourceRun, materialDigest: digest, allowed: { self.allowed }) else {
+            update(.awaitingOriginalWindow); return
         }
+        let confirmationDeadline = Date().addingTimeInterval(10)
+        repeat {
+            confirmationIsBound = TransferConfirmationBinding.matches(
+                createdDigest: digest, observed: source.observeSetup(run: sourceRun))
+            if confirmationIsBound || !allowed { break }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < confirmationDeadline
+        guard allowed, confirmationIsBound else { update(.awaitingOriginalWindow); return }
+        if observeLockedConfirmation() { return }
         codeGeneration = UUID(); codeObservedAt = nil; codeExpiresAt = nil
         let generation = codeGeneration
         DispatchQueue.main.async { self.code = nil }

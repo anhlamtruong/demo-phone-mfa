@@ -3,6 +3,7 @@
 No arbitrary evaluation/navigation endpoint. No trace, screenshot, HAR, cookie
 export or credential-bearing log is produced. All values travel over stdio.
 """
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,8 @@ class AuthN8Browser:
         self.source_page = self.source_context = None
         self.source_run = self.source_service = None
         self.source_setup_seen = False
+        self.source_material_digest = None
+        self.source_confirmation_binding = None
         self.source_advanced = set()
         self.source_submission_issue = None
         self.source_settle_until = 0
@@ -307,6 +310,9 @@ class AuthN8Browser:
             raise ValueError("untrusted_source")
         if self.source_service == "slack" and urlsplit(self.source_page.url).hostname not in {self.source_workspace_host, "slack.com", "app.slack.com"}:
             raise ValueError("untrusted_source")
+        if self.source_confirmation_binding and self.source_confirmation_binding["url"] != self.source_page.url:
+            self.source_confirmation_binding = None
+            self.source_material_digest = None
 
     def source_form(self):
         page = self.source_page
@@ -417,24 +423,71 @@ class AuthN8Browser:
 
     def confirmation_field(self):
         field = self.source_page.get_by_label(re.compile(
-            r"^(?:Verify the code from the app|Verification code|Authentication code|Code)$", re.I)).filter(visible=True)
+            r"^(?:Verify the code from the app|Verification code|Authentication code|Code|Enter code|Enter the 6-digit code)$", re.I)).filter(visible=True)
         if field.count() == 0:
             field = self.source_page.locator(
                 'input[autocomplete="one-time-code"], input[name="otp"], input[name="app_otp"], input[inputmode="numeric"]').filter(visible=True)
         return field if field.count() == 1 else None
 
+    def confirmation_button_name(self):
+        return "Verify Code" if self.source_service == "slack" else "Verify" if self.source_service == "google" else "Save"
+
+    def google_confirmation_ready(self):
+        binding = self.source_confirmation_binding
+        if self.source_service != "google" or not binding or binding["run"] != self.source_run or binding["url"] != self.source_page.url:
+            return False
+        return (self.confirmation_field() is not None and
+                self.source_page.get_by_role("button", name="Verify", exact=True).filter(visible=True).count() == 1)
+
+    def capture_source_material(self):
+        import Foundation
+        import Vision
+        data = self.source_page.screenshot()
+        image = Foundation.NSData.dataWithBytes_length_(data, len(data))
+        reader = Vision.VNDetectBarcodesRequest.alloc().init()
+        reader.setSymbologies_([Vision.VNBarcodeSymbologyQR])
+        handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(image, None)
+        ok, error = handler.performRequests_error_([reader], None)
+        values = [str(v.payloadStringValue()) for v in (reader.results() or []) if str(v.payloadStringValue()).startswith("otpauth://totp/")]
+        return values[0] if ok and error is None and len(values) == 1 else None
+
+    def prepare_confirmation(self, material_digest):
+        if self.source_service != "google": return True
+        if not isinstance(material_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", material_digest): return False
+        location = urlsplit(self.source_page.url)
+        if location.hostname != "myaccount.google.com" or not location.path.startswith("/signinoptions/two-step-verification"):
+            return False
+        binding = self.source_confirmation_binding
+        if binding:
+            return binding == {"run": self.source_run, "url": self.source_page.url, "digest": material_digest}
+        if not self.source_setup_seen or self.source_material_digest != material_digest: return False
+        # Re-read the current QR before Next; the service may have regenerated it
+        # while the app was importing the first observation into AuthN8.
+        current = self.source_call({"op": "source_setup", "run": self.source_run})
+        if current.get("state") != "material" or hashlib.sha256(current["uri"].encode()).hexdigest() != material_digest:
+            return False
+        self.source_confirmation_binding = {"run": self.source_run, "url": self.source_page.url, "digest": material_digest}
+        if self.google_confirmation_ready(): return True
+        button = self.source_page.get_by_role("button", name="Next", exact=True).filter(visible=True)
+        if button.count() != 1 or not button.is_enabled():
+            self.source_confirmation_binding = None
+            return False
+        button.click()
+        return True
+
     def confirmation_locked_for_save(self):
         # A disabled field alone can mean loading or an error. Require the
         # same captured setup, a complete code, and an enabled final Save.
         # This is only readiness for the tester's Save, never success proof.
-        if not self.source_setup_seen or self.source_service not in {"github","slack"} or self.source_form() is not None:
+        if not self.source_setup_seen or self.source_service not in {"github","slack","google"} or self.source_form() is not None:
             return False
+        if self.source_service == "google" and not self.google_confirmation_ready(): return False
         field = self.confirmation_field()
         if field is None or not re.fullmatch(r"\d{6}", field.input_value().replace(" ", "")):
             return False
         if self.source_service == "github" and not field.is_disabled() and field.get_attribute("readonly") is None:
             return False
-        save = self.source_page.get_by_role("button", name="Verify Code" if self.source_service == "slack" else "Save", exact=True).filter(visible=True)
+        save = self.source_page.get_by_role("button", name=self.confirmation_button_name(), exact=True).filter(visible=True)
         return save.count() == 1 and save.is_enabled()
 
     def source_call(self, request):
@@ -448,6 +501,7 @@ class AuthN8Browser:
             if self.source_context: self.source_context.close()
             self.source_run, self.source_service = run, request["service"]
             self.source_setup_seen = False; self.source_advanced = set()
+            self.source_material_digest = None; self.source_confirmation_binding = None
             self.source_submission_issue = None; self.source_settle_until = 0
             self.source_save_attempted = False
             self.source_meta_scope_approved = False
@@ -456,6 +510,11 @@ class AuthN8Browser:
                 raise ValueError("invalid_workspace")
             self.source_context = self.browser.new_context(no_viewport=True, accept_downloads=False)
             self.source_page = self.source_context.new_page()
+            def navigation(frame):
+                if frame == self.source_page.main_frame:
+                    self.source_material_digest = None
+                    self.source_confirmation_binding = None
+            self.source_page.on("framenavigated", navigation)
             self.source_page.set_default_timeout(7000)
             def scope(route):
                 value = route.request
@@ -510,6 +569,7 @@ class AuthN8Browser:
             return {"ok": True}
         if op == "source_navigate":
             if not source_url_allowed(request["url"], self.source_service): raise ValueError("untrusted_destination")
+            self.source_material_digest = None; self.source_confirmation_binding = None
             page.goto(request["url"], wait_until="domcontentloaded")
             self.source_ensure(request); return {"ok": True}
         if op == "source_submit":
@@ -557,10 +617,13 @@ class AuthN8Browser:
         if op == "source_contains":
             code = request["code"]
             if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code): return {"matches": False}
+            if self.source_service == "google" and not self.google_confirmation_ready(): return {"matches": False}
             values = page.locator("input:visible").evaluate_all("els => els.map(el => el.value)")
             return {"matches": sum(v.replace(" ", "") == code for v in values) == 1}
         if op == "source_confirmation_locked":
             return {"locked": self.confirmation_locked_for_save()}
+        if op == "source_prepare_confirmation":
+            return {"ok": self.prepare_confirmation(request.get("material_digest"))}
         if op == "source_save_confirmation":
             if self.source_save_attempted or not self.confirmation_locked_for_save():
                 return {"ok": False}
@@ -568,11 +631,13 @@ class AuthN8Browser:
             # savePending first and verifies through a separate private login.
             self.source_save_attempted = True
             self.source_ensure(request)
-            page.get_by_role("button", name="Verify Code" if self.source_service == "slack" else "Save", exact=True).filter(visible=True).click()
+            page.get_by_role("button", name=self.confirmation_button_name(), exact=True).filter(visible=True).click()
             return {"ok": True}
         if op == "source_fill_confirmation":
             code = request.get("code", "")
             if not self.source_setup_seen or not re.fullmatch(r"\d{6}", code) or self.source_form() is not None:
+                raise ValueError("not_an_enrollment_confirmation")
+            if self.source_service == "google" and not self.google_confirmation_ready():
                 raise ValueError("not_an_enrollment_confirmation")
             field = self.confirmation_field()
             if field is None: raise ValueError("confirmation_not_unique")
@@ -593,19 +658,15 @@ class AuthN8Browser:
                 return {"state": "accepted"}
             form = self.source_form()
             if form: return {"state": "form", "kind": form[0]}
+            if self.source_confirmation_binding:
+                return ({"state": "confirmation", "material_digest": self.source_confirmation_binding["digest"]}
+                        if self.google_confirmation_ready() else {"state": "waiting"})
             if "qr" not in body and "scan" not in body: return {"state": "waiting"}
-            import Foundation
-            import Vision
-            data = page.screenshot()
-            image = Foundation.NSData.dataWithBytes_length_(data, len(data))
-            reader = Vision.VNDetectBarcodesRequest.alloc().init()
-            reader.setSymbologies_([Vision.VNBarcodeSymbologyQR])
-            handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(image, None)
-            ok, error = handler.performRequests_error_([reader], None)
-            values = [str(v.payloadStringValue()) for v in (reader.results() or []) if str(v.payloadStringValue()).startswith("otpauth://totp/")]
-            if ok and error is None and len(values) == 1:
+            material = self.capture_source_material()
+            if material is not None:
                 self.source_setup_seen = True
-                return {"state": "material", "uri": values[0]}
+                self.source_material_digest = hashlib.sha256(material.encode()).hexdigest()
+                return {"state": "material", "uri": material}
             return {"state": "waiting"}
         raise ValueError("unsupported_source_operation")
 
